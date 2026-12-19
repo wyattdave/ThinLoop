@@ -18,6 +18,7 @@ async function main() {
     'api-base': { type: 'string', default: process.env.THINLOOP_API_BASE },
     'api-key-env': { type: 'string' },
     model: { type: 'string', default: process.env.THINLOOP_MODEL },
+    'no-open': { type: 'boolean' },
     prompt: { type: 'string', short: 'p' },
     continue: { type: 'boolean', short: 'c' },
     resume: { type: 'string' },
@@ -25,7 +26,7 @@ async function main() {
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open]\nthinloop startmenu [remove]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -44,7 +45,19 @@ async function main() {
     console.log(`${sAction}: ${await changeTrust(sFolder, sAction === 'trust')}`);
     return;
   }
-  if (positionals.length && !(['skills', 'web'].includes(sAction) && positionals.length === 1)) throw new Error('Unknown arguments; see --help.');
+  if (sAction === 'startmenu' && (positionals.length === 1 || (positionals.length === 2 && sFolder === 'remove'))) {
+    const { startMenuShortcut } = await import('./web/startmenu.js');
+    if (positionals.length === 2) {
+      await startMenuShortcut('remove');
+      console.log('Removed the Start Menu shortcut.');
+    } else {
+      const oResult = await startMenuShortcut('create');
+      console.log(`Start Menu shortcut created.\nIt runs "${oResult.command.replace(/"/g, '')}" in a minimized console; the Edge app window opens automatically.`);
+    }
+    return;
+  }
+  if (positionals.length && !((['skills', 'web'].includes(sAction) && positionals.length === 1) ||
+      (sAction === 'startmenu' && positionals.length <= 2))) throw new Error('Unknown arguments; see --help.');
   if (sAction !== 'web') await installStarterSkill();
   if (sAction === 'skills') {
     const oDiscovery = await discover(process.cwd());
@@ -65,7 +78,13 @@ async function main() {
   if (sAction === 'web') {
     const { startWeb } = await import('./web/server.js');
     const { url } = await startWeb({ registry, prices: oPrices, model: selection.model });
-    console.log(`Open ${url}\nCtrl+C stops the local server.`);
+    if (values['no-open']) {
+      console.log(`UI launch skipped (--no-open).\nOpen ${url}\nCtrl+C stops the local server.`);
+    } else {
+      const { openAppWindow } = await import('./web/launch.js');
+      const sHow = await openAppWindow(url);
+      console.log(`${sHow === 'edge-app' ? 'Opened a standalone Edge app window.' : 'Opened the URL in your default browser.'}\n${url}\nCtrl+C stops the local server.`);
+    }
     return;
   }
   const backend = await resolveShell(await readConfig(harnessHome));
@@ -77,6 +96,7 @@ async function main() {
   console.error(`thinloop | ${selection.model}\nWorkspace: ${oSession.workspace}\nSession: ${oSession.directory}`);
   let sTheme = 'system';
   async function dispatch(sTask) {
+    let sEphemeral = '';
     if (sTask.startsWith('/')) {
       const [sCommand, ...aArgs] = sTask.split(/\s+/);
       const sArg = aArgs.join(' ');
@@ -100,12 +120,15 @@ async function main() {
         default: {
           const oSkill = oDiscovery.skills.get(sCommand.slice(1));
           if (!oSkill) throw new Error('Unknown command. Use /help or /skills.');
-          sTask = `${sTask}\n\n${oSkill.file}\n${await loadSkill(oSkill)}`;
+          const sBody = `${oSkill.file}\n${await loadSkill(oSkill)}`;
+          // One-shot skills inject for this turn only; the transcript keeps just the command line.
+          if (oSkill.mode === 'once') sEphemeral = sBody;
+          else sTask = `${sTask}\n\n${sBody}`;
         }
       }
     }
     const sReply = await runTurn({
-      session: oSession, provider: registry.build(selection), prices: oPrices, task: sTask, backend,
+      session: oSession, provider: registry.build(selection), prices: oPrices, task: sTask, ephemeral: sEphemeral, backend,
       onText: s => { if (!bHeadless) process.stdout.write(s); },
       onTool: s => console.error(`\n[shell] ${s}`),
       onMeter: m => console.error(`\n[${m.status} | context ${m.contextBytes} B | tokens ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out | ${m.estimatedUsd === null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`} | ${m.elapsedMs} ms]`)

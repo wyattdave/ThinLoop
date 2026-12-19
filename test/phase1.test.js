@@ -95,3 +95,21 @@ test('Windows streaming tool round trip, transcript edits, usage and detached ti
   }
   assert.fail('Detached job did not report its timeout');
 });
+
+test('ephemeral skill instructions reach inference but never the transcript', async oTest => {
+  const sRoot = await mkdtemp(path.join(tmpdir(), 'thinloop-ephemeral-'));
+  oTest.after(() => rm(sRoot, { recursive: true, force: true, maxRetries: 5 }));
+  const oSession = await createSession(sRoot, sRoot);
+  const aSeen = [];
+  const provider = { async *stream({ messages }) { aSeen.push(messages); yield { textDelta: 'done' }; } };
+  const sEphemeral = 'C:\\skills\\deploy-setup\\SKILL.md\nEPHEMERAL ONE-SHOT BODY';
+  await runTurn({ session: oSession, provider, task: '/deploy-setup check the deploy tools',
+    ephemeral: sEphemeral, onText() {}, onMeter() {} });
+  const sLast = aSeen[0].at(-1).content;
+  assert.match(sLast, /\/deploy-setup check the deploy tools/);
+  assert.match(sLast, /EPHEMERAL ONE-SHOT BODY/);
+  const aTranscript = await oSession.read();
+  assert.ok(aTranscript.every(oMessage => !String(oMessage.content ?? '').includes('EPHEMERAL ONE-SHOT BODY')),
+    'the one-shot body must not persist in the conversation');
+  assert.match(aTranscript.find(oMessage => oMessage.role === 'user').content, /\/deploy-setup check the deploy tools/);
+});

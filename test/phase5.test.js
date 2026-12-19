@@ -57,6 +57,38 @@ test('Windows CLI: trusted skill, Node CLI via Git Bash, headless continue/resum
   await assert.rejects(cli('--resume', '../outside', '-p', 'test'), /Invalid session ID/);
 });
 
+test('one-shot skills inject for a single CLI turn and stay out of later ones', { skip: process.platform !== 'win32', timeout: 120000 }, async t => {
+  const sRoot = await mkdtemp(path.join(tmpdir(), 'thinloop-once-cli-'));
+  t.after(() => rm(sRoot, { recursive: true, force: true, maxRetries: 5 }));
+  const sWorkspace = path.join(sRoot, 'project');
+  const sSkill = path.join(sWorkspace, '.agents', 'skills', 'once-skill');
+  await mkdir(sSkill, { recursive: true });
+  await writeFile(path.join(sSkill, 'SKILL.md'),
+    '---\nname: once-skill\ndescription: One-shot check.\nmode: once\n---\nONE-SHOT BODY MARKER');
+  const aRequests = [];
+  const oServer = createServer(async (req, res) => {
+    let sBody = '';
+    for await (const oChunk of req) sBody += oChunk;
+    aRequests.push(JSON.parse(sBody));
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      .end('data: {"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  });
+  oServer.listen(0, '127.0.0.1'); await once(oServer, 'listening');
+  t.after(() => oServer.close());
+  const oOptions = { cwd: sWorkspace, env: { ...process.env, USERPROFILE: sRoot,
+    THINLOOP_PROVIDER: 'compatible', THINLOOP_API_BASE: `http://127.0.0.1:${oServer.address().port}/v1`, OPENAI_API_KEY: '' } };
+  const cli = (...args) => exec(process.execPath, [sCli, ...args], oOptions);
+  await cli('trust', sWorkspace);
+  await cli('-p', '/once-skill check');
+  const sFirst = aRequests[0].messages.at(-1).content;
+  assert.match(sFirst, /\/once-skill check/);
+  assert.match(sFirst, /ONE-SHOT BODY MARKER/); // The invoking turn sees the body.
+  await cli('-c', '-p', 'Follow up');
+  assert.ok(aRequests.at(-1).messages.every(oMessage => !String(oMessage.content ?? '').includes('ONE-SHOT BODY MARKER')),
+    'later turns must not carry the one-shot body');
+  assert.match(aRequests.at(-1).messages.at(-1).content, /Follow up/);
+});
+
 test('picker connects to the configured compatible endpoint, discovers models and routes the selected ID', async t => {
   const oRegistry = providerRegistry({ provider: 'compatible', 'api-base': 'http://127.0.0.1:9999/v1', model: 'initial' });
   oRegistry.setKey('compatible', 'fixture-endpoint-key');

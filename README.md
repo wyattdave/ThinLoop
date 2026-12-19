@@ -1,2 +1,129 @@
 # ThinLoop
-Minimal Harness
+
+A Windows-native, single-tool agent harness with a local web workbench. One `shell` tool, your workspace, and a private UI served from `127.0.0.1` — no sandbox, no cloud middleman; the shell runs with your Windows account's permissions.
+
+## Requirements
+
+- Windows 10/11 and Node.js 22+
+- Optional: Git for Windows — the agent's `shell` tool prefers Git Bash and falls back to native PowerShell (telling the model to use PowerShell syntax) when it is missing. To pin a specific executable, add `"gitBashPath": "D:/Apps/Git/bin/bash.exe"` to `%USERPROFILE%\.myharness\config.json`.
+- Optional: GitHub CLI (`gh`) for the GitHub Copilot sign-in.
+
+## Install and launch
+
+Nothing installed? Run it straight from npm — the server starts and a **standalone Edge app window** (no tabs or address bar) opens automatically:
+
+```powershell
+npx thinloop web
+```
+
+Or install it globally:
+
+```powershell
+npm i -g thinloop
+thinloop web
+```
+
+Both bind to `127.0.0.1:4321` (falling back to later ports if busy) and print a private, token-bearing URL. `Ctrl+C` stops the server.
+
+**Start Menu icon** — create a clickable shortcut that starts the server and opens the standalone window:
+
+```powershell
+thinloop startmenu        # adds ThinLoop to the Start Menu
+thinloop startmenu remove # removes it
+```
+
+The shortcut prefers an installed copy and falls back to `npx thinloop web`, in a minimized console — the Edge app window is the UI.
+
+**Other launch modes:**
+
+```powershell
+npx -c "thinloop web --no-open"   # headless: skip opening a window (npm swallows the flag without -c)
+thinloop                         # interactive terminal CLI
+thinloop -p "Report the Node version using Git Bash."   # headless one-shot
+```
+
+Because the web UI ships a `manifest.json`, Edge can also pin it: open the URL in Edge and choose **Install** to keep a standalone app window of your own.
+
+## Sign in to a provider
+
+The default provider is **ChatGPT / Codex**:
+
+```powershell
+thinloop login   # OpenAI device flow: open the URL, enter the code, authorize
+```
+
+Alternatives, in the CLI (`thinloop login copilot`) or in the web UI under **Settings → Providers**:
+
+- **GitHub Copilot** — *Sign in with GitHub* through the installed `gh` CLI.
+- **OpenCode Go** — *Connect* for the OpenCode Console device PIN flow (the modal shows a one-time PIN and a *Copy PIN & Open Browser* button), or *Use an API key instead* to paste a key that is validated against `/v1/models` before it is saved. **Disconnect** removes the stored login.
+
+Credentials live in `%USERPROFILE%\.myharness\auth.json`, written through a user-only Windows ACL. Removing the file forgets the sign-ins.
+
+An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --provider compatible --api-base URL --api-key-env NAME` (or `THINLOOP_PROVIDER` / `THINLOOP_API_BASE`), useful for local model servers; it never appears in the web UI's provider list.
+
+## The web workbench
+
+- **Composer** — pick provider, model and reasoning effort, then send. `Enter` sends or steers a running turn; `Ctrl+Enter` queues a follow-up turn; `Shift+Enter` inserts a newline. Assistant replies render as Markdown (headings, lists, tables, fenced code, links).
+- **Inbox / Drafts / Archive / Projects** — the sidebar treats conversations like mail: the project is the sender, the opening prompt is the subject, the status line shows progress. The archive icon hides a conversation without deleting it; the **Archive** view restores it.
+- **Filter search** — `Ctrl+K` focuses the sidebar search; it matches conversation **prompt text** (not just titles), narrows by project, and shows a ten-row scrollable list with snippets.
+- **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** re-queues a turn automatically when the subscription allowance resets.
+- **Terminal** — `Ctrl+J` toggles a PowerShell panel docked to the bottom of the window. Type a command, press Enter; `Set-Location` persists between lines and the prompt shows the current directory. It follows the dark/light theme (light mode: light background, dark text). Shell commands the model runs during a turn are logged there too.
+- **Side panel** — tabs for **Changes**, **Files**, **Git** (staging and commits), **Usage** (subscription allowances), **Preview** (sandboxed localhost iframe) and **Conversation** (view context, copy transcript, export JSON).
+- **Settings** — provider accounts with status pills and live model discovery, model visibility per browser, skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt.
+
+Composer prefixes: `/<skill-name>` loads a skill, `!command` runs the workspace shell directly, `@path` attaches a file or folder listing, `@diff` attaches Git changes, `#rule` saves a project memory, `/mcp` lists configured MCP prompts.
+
+## CLI usage
+
+```powershell
+thinloop                       # interactive; /help lists commands
+thinloop -c -p "Follow up."    # continue the latest conversation in this folder
+thinloop --resume <session-id> -p "…"
+thinloop skills                # list discovered skills
+thinloop trust|untrust [folder]
+```
+
+Slash commands inside a session: `/model`, `/effort`, `/theme`, `/context`, `/undo`, `/skills`, `/<skill-name>`, `/quit`.
+
+## Skills, trust and instructions
+
+Global skills live in `%USERPROFILE%\.myharness\skills\<name>\SKILL.md`; trusted workspaces also scan `.agents\skills` and `.myharness\skills`. A skill is YAML frontmatter plus Markdown:
+
+```markdown
+---
+name: cli-version
+description: Check the version of an installed CLI.
+---
+Run the requested CLI's version command and report the output.
+```
+
+`thinloop trust <folder>` enables that folder's `AGENTS.md`/`CLAUDE.md` instructions and project skills (discovery only — it never restricts shell permissions). Optionally add `%USERPROFILE%\.myharness\tools.json` with one-line CLI notes, or `mcpServers` / custom `commands` entries in `config.json` for MCP prompts and slash-command macros.
+
+Two starter skills install to the global folder on first run: **windows-shell** (Git Bash guidance) and **deploy-setup** — a one-shot checklist for Cloudflare (`wrangler --version`, `wrangler whoami`) and GitHub (`gh --version`, `gh auth status`) deployment readiness that asks before installing anything. A skill whose frontmatter sets `mode: once` is one-shot: its instructions are attached only to the inference turn that invokes it (`/deploy-setup …`) and never persist in the conversation afterwards, so it does not occupy the context window on later turns.
+
+## Files and folders
+
+Everything ThinLoop keeps lives under `%USERPROFILE%\.myharness`:
+
+| Path | Purpose |
+| --- | --- |
+| `config.json` | Trust, projects, drafts, archived chats, memory, MCP servers, custom commands |
+| `auth.json` | Provider credentials (user-only ACL; never leaves the machine) |
+| `sessions\<id>\` | `transcript.json` (editable), `meters.jsonl`, detached job folders |
+| `skills\` | Global skills, including the bundled `windows-shell` starter |
+
+Delete the folder to reset everything.
+
+## Development
+
+```powershell
+npm ci
+npm test          # 28 tests; Windows with Git Bash installed
+npm pack --dry-run
+```
+
+The `files` allowlist ships runtime code, UI assets and the starter skill only — no tests, no local sessions, no credentials.
+
+## License
+
+[MIT](LICENSE) © David Wyatt

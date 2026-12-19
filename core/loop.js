@@ -6,7 +6,7 @@ export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
 }
 
-async function executeTurn({ session, provider, task, resume = false, backend, prices, onText, onTool, onMeter, onResult, takeSteering }) {
+async function executeTurn({ session, provider, task, resume = false, backend, prices, ephemeral = '', onText, onTool, onMeter, onResult, takeSteering }) {
   const iStart = performance.now();
   let iInput = 0;
   let iOutput = 0;
@@ -21,7 +21,11 @@ async function executeTurn({ session, provider, task, resume = false, backend, p
   if (!resume) await session.append([{ role: 'user', content: task }]);
   try {
     while (true) {
-      const aMessages = await session.read();
+      let aMessages = await session.read();
+      // One-shot skill bodies ride along for this turn's inference only —
+      // visible across the turn's tool iterations, never saved to the transcript.
+      if (ephemeral) aMessages = [...aMessages.slice(0, -1),
+        { ...aMessages.at(-1), content: `${aMessages.at(-1).content ?? ''}\n\n${ephemeral}` }];
       const system = aMessages[0];
       if (system?.role === 'system') {
         if (system.content.startsWith('Thinloop is ') && system.content.includes('one tool named powershell.')) {

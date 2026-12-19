@@ -53,3 +53,23 @@ test('discovery respects trust, precedence, repository boundaries and on-demand 
   await changeTrust(sRepo, false, sHome);
   assert.equal((await readConfig(sHome)).trustedFolders.length, 1);
 });
+
+test('one-shot skills carry mode: once and invalid modes are rejected', async oTest => {
+  const sTemp = await mkdtemp(path.join(tmpdir(), 'thinloop-once-'));
+  oTest.after(() => rm(sTemp, { recursive: true, force: true }));
+  const sHome = path.join(sTemp, 'home');
+  const sWorkspace = path.join(sTemp, 'project');
+  await mkdir(path.join(sWorkspace), { recursive: true });
+  async function put(sName, sFrontmatter) {
+    await mkdir(path.join(sHome, 'skills', sName), { recursive: true });
+    await writeFile(path.join(sHome, 'skills', sName, 'SKILL.md'),
+      `---\nname: ${sName}\ndescription: ${sName} skill.\n${sFrontmatter}\n---\nBody of ${sName}.`);
+  }
+  await put('once-demo', 'mode: once');
+  await put('bad-mode', 'mode: sometimes');
+  const oDiscovery = await discover(sWorkspace, sHome);
+  assert.equal(oDiscovery.skills.get('once-demo').mode, 'once');
+  assert.match(oDiscovery.context, /once-demo \| once-demo skill\./); // Still listed one-line.
+  assert.ok(!oDiscovery.skills.has('bad-mode'), 'an invalid mode must exclude the skill');
+  assert.ok(oDiscovery.warnings.some(sWarning => /mode must be 'once'/.test(sWarning)), oDiscovery.warnings.join('\n'));
+});

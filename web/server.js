@@ -9,6 +9,7 @@ import { discover, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, imp
 import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
+import { runTerminalCommand } from './terminal.js';
 import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
@@ -20,9 +21,10 @@ import { providerRegistry } from '../providers/registry.js';
 import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../providers/opencode-go.js';
 import { selectFolder } from './select-folder.js';
 
-const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
+const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
+  ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-export async function startWeb({ provider, prices, model, registry, port = 4317, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home) }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home) }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -34,6 +36,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
   const oChats = new Map();
   const oClients = new Set();
   const oLogins = new Map();
+  const oTerminals = new Map(); // Bottom-panel working directory per project.
   let drafts = oConfig.drafts ?? [];
   const archived = new Set(oConfig.archived ?? []);
   let mutation = Promise.resolve();
@@ -102,7 +105,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
     oChat.busy = true;
     try {
       while (oChat.queue.length) {
-        const { task: sTask, selection, shell, resume } = oChat.queue.shift();
+        const { task: sTask, selection, shell, resume, ephemeral } = oChat.queue.shift();
         let paused = false;
         oChat.live = [];
         oChat.error = '';
@@ -118,7 +121,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
               await oChat.session.append([{ role: 'user', content: sTask }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
             });
           } else {
-            const reply = await runTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, resume, backend,
+            const reply = await runTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, resume, ephemeral, backend,
             onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
             onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
             onMeter: o => {
@@ -278,6 +281,13 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
     const sProject = oChat?.session.workspace ?? oBody.project;
     if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
     if (oBody.action === 'mcp') return mcpCatalog(oConfig.mcpServers ?? {}, sProject);
+    if (oBody.action === 'terminal') {
+      const sCwd = oTerminals.get(sProject) ?? sProject;
+      const oResult = await runTerminalCommand(oBody.command, sCwd);
+      if (oResult.cwd && path.isAbsolute(oResult.cwd)) oTerminals.set(sProject, oResult.cwd);
+      else oResult.cwd = sCwd;
+      return oResult;
+    }
     if (oBody.action === 'discard-draft') {
       await editDrafts(rows => rows.filter(row => row.key !== oBody.key));
       return { removed: true };
@@ -329,6 +339,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
     const remote = /^\/([\w-]+):([\w.-]+)(?:\s+([\s\S]+))?$/.exec(sTask);
     const commandName = sTask.startsWith('/') ? sTask.slice(1).split(/\s/, 1)[0] : '';
     const custom = commandName && Object.hasOwn(oConfig.commands ?? {}, commandName) ? oConfig.commands[commandName] : null;
+    let sEphemeral = '';
     if (remote && !custom && !oDiscovery.skills.has(commandName)) {
       const args = remote[3] ? JSON.parse(remote[3]) : {};
       sTask += `\n\n${await mcpPrompt(oConfig.mcpServers ?? {}, sProject, remote[1], remote[2], args)}`;
@@ -338,7 +349,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
       const args = sTask.slice(sTask.split(/\s/, 1)[0].length).trim();
       const source = oSkill ? await loadSkill(oSkill) : custom;
       const template = source.replace(/\$ARGUMENTS\b|\$(\d+)\b/g, (_, n) => n ? args.split(/\s+/)[Number(n) - 1] ?? '' : args);
-      sTask += `\n\n${template}`;
+      // One-shot skills attach to this turn's inference only, never to the transcript.
+      if (oSkill?.mode === 'once') sEphemeral = `${oSkill.file}\n\n${template}`;
+      else sTask += `\n\n${template}`;
     } else if (sTask.startsWith('#') && sTask.slice(1).trim()) {
       await editDrafts((rows, config) => {
         if (oBody.key && !rows.some(d => d.key === oBody.key)) throw new Error('Draft already dispatched or changed.');
@@ -380,8 +393,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
     }
     if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(sTask);
-    else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, selection, resume: true });
-    else oChat.queue.push({ task: sTask, selection, shell });
+    else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, selection, resume: true, ephemeral: sEphemeral });
+    else oChat.queue.push({ task: sTask, selection, shell, ephemeral: sEphemeral });
     if (!oChat.busy) void drain(oChat).catch(error => { oChat.error = error.message; publish({ type: 'refresh', id: oChat.id }); });
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);
@@ -428,8 +441,19 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
     } catch (oError) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: oError.message })); }
   });
-  oServer.listen(port, '127.0.0.1');
-  await once(oServer, 'listening');
+  // Fixed default port with automatic fallback while it is busy.
+  for (let iOffset = 0; ; iOffset++) {
+    const oFailure = await new Promise(resolve => {
+      const onError = oError => { oServer.off('listening', onReady); resolve(oError); };
+      const onReady = () => { oServer.off('error', onError); resolve(null); };
+      oServer.once('error', onError);
+      oServer.once('listening', onReady);
+      oServer.listen(port + iOffset, '127.0.0.1');
+    });
+    if (!oFailure) break;
+    if (oFailure.code !== 'EADDRINUSE') throw oFailure;
+    if (iOffset >= 19) throw new Error(`Ports ${port} to ${port + 19} are all busy. Free one and retry.`);
+  }
   let dispatching = false;
   const timer = setInterval(async () => {
     if (dispatching) return;

@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>thinloop · workbench</title><link rel="stylesheet" href="/style.css">
+  <link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#151617">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
 </head>
 <body>
 <a class="skip" href="#task">Skip to composer</a>
@@ -46,7 +48,6 @@
       </div>
     </div>
     <div id="thread" hidden aria-label="Conversation"></div>
-    <div id="terminal" hidden><strong>SHELL OUTPUT</strong><pre id="output"></pre></div>
     <form id="composer">
       <textarea id="task" rows="2" aria-label="Message" placeholder="Ask anything about your workspace…"></textarea>
       <div class="composerFoot">
@@ -61,6 +62,13 @@
     </form>
     <div id="meter" aria-live="polite"></div>
   </section>
+  <div id="terminal" hidden>
+    <div class="terminalBar"><strong>TERMINAL</strong><span id="terminalCwd"></span>
+      <button type="button" id="terminalClear" title="Clear the terminal">clear</button>
+      <button type="button" id="terminalHide" title="Hide the terminal (Ctrl J)">×</button></div>
+    <pre id="output"></pre>
+    <form id="terminalForm"><span id="terminalPrompt">PS&gt;</span><input id="terminalInput" autocomplete="off" spellcheck="false" aria-label="PowerShell command" placeholder="PowerShell…"></form>
+  </div>
   <section id="settingsView" hidden aria-label="Settings"><div id="settingsInner"></div></section>
 </main>
 <aside id="panel" hidden aria-label="Workspace side panel">

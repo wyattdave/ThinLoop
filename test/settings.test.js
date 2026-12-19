@@ -67,7 +67,7 @@ test('skills can be created, edited, imported, listed and deleted from Settings'
     return oData;
   }
   const names = async () => (await call('skills-list')).skills.map(o => `${o.scope}:${o.name}`);
-  assert.deepEqual(await names(), ['global:windows-shell']);
+  assert.deepEqual(await names(), ['global:deploy-setup', 'global:windows-shell']);
   const { file } = await call('skills-save', { scope: 'global', name: 'release-check', description: 'Verify a release: "quoted" & safe', body: 'Run the tests.' });
   assert.equal(file, path.join(sHome, 'skills', 'release-check', 'SKILL.md'));
   assert.equal(await readFile(file, 'utf8'), '---\nname: release-check\ndescription: "Verify a release: \\"quoted\\" & safe"\n---\n\nRun the tests.\n');
@@ -76,7 +76,7 @@ test('skills can be created, edited, imported, listed and deleted from Settings'
   await call('skills-save', { scope: 'global', name: 'quit', description: 'd', body: 'b' }, 400);
   await call('skills-save', { scope: 'project', name: 'local', description: 'd', body: 'b' }, 400);
   await call('skills-import', { scope: 'global', folder: sSource });
-  assert.deepEqual(await names(), ['global:imported-skill', 'global:release-check', 'global:windows-shell']);
+  assert.deepEqual(await names(), ['global:deploy-setup', 'global:imported-skill', 'global:release-check', 'global:windows-shell']);
   assert.equal(await readFile(path.join(sHome, 'skills', 'imported-skill', 'reference', 'notes.md'), 'utf8'), 'notes');
   await call('skills-save', { file, description: 'Updated description', body: 'Run the tests twice.' });
   const oListed = (await call('skills-list')).skills.find(o => o.name === 'release-check');
@@ -88,6 +88,6 @@ test('skills can be created, edited, imported, listed and deleted from Settings'
   await call('skills-delete', { file: sLocal });
   await call('skills-delete', { file: path.join(sProject, 'package.json') }, 400);
   await call('skills-delete', { file });
-  assert.deepEqual(await names(), ['global:imported-skill', 'global:windows-shell']);
+  assert.deepEqual(await names(), ['global:deploy-setup', 'global:imported-skill', 'global:windows-shell']);
   await delay(10);
 });

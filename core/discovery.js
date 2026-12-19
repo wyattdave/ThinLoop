@@ -6,11 +6,13 @@ import { parse } from 'yaml';
 import { containsPath, harnessHome, readConfig, trustedChain } from './trust.js';
 
 export async function installStarterSkill(sHome = harnessHome) {
-  const sFolder = path.join(sHome, 'skills', 'windows-shell');
-  await mkdir(sFolder, { recursive: true });
-  try {
-    await copyFile(new URL('../skills/windows-shell/SKILL.md', import.meta.url), path.join(sFolder, 'SKILL.md'), constants.COPYFILE_EXCL);
-  } catch (oError) { if (oError.code !== 'EEXIST') throw oError; }
+  for (const sName of ['windows-shell', 'deploy-setup']) {
+    const sFolder = path.join(sHome, 'skills', sName);
+    await mkdir(sFolder, { recursive: true });
+    try {
+      await copyFile(new URL(`../skills/${sName}/SKILL.md`, import.meta.url), path.join(sFolder, 'SKILL.md'), constants.COPYFILE_EXCL);
+    } catch (oError) { if (oError.code !== 'EEXIST') throw oError; }
+  }
 }
 
 async function existingPath(sRoot, sCandidate, bDirectory = false) {
@@ -33,9 +35,9 @@ async function scanSkills(sRoot, sFolder, oSkills, aWarnings) {
     if (!sFile) continue;
     const sText = await readFile(sFile, 'utf8');
     try {
-      const { name, description } = parseSkillText(sText);
+      const { name, description, mode } = parseSkillText(sText);
       if (aReservedSkills.includes(name)) throw new Error('Reserved command name');
-      oSkills.set(name, { name, description, file: sFile, root: sRoot });
+      oSkills.set(name, { name, description, file: sFile, root: sRoot, ...(mode && { mode }) });
     } catch (oError) {
       aWarnings.push(`${sFile}: ${oError.message.split('\n')[0]}`);
     }
@@ -53,7 +55,9 @@ export function parseSkillText(sText) {
   const description = typeof oMeta?.description === 'string' ? oMeta.description.trim() : '';
   if (!sSkillName.test(name)) throw new Error('Skill name must use lowercase letters, digits and single hyphens');
   if (!description) throw new Error('Skill description is required');
-  return { name, description, body: sText.slice(aMatch[0].length) };
+  const sMode = oMeta?.mode;
+  if (sMode != null && sMode !== 'once') throw new Error("Skill mode must be 'once' when set");
+  return { name, description, body: sText.slice(aMatch[0].length), ...(sMode === 'once' && { mode: 'once' }) };
 }
 
 export async function managedSkillFolders(sHome, sWorkspace) {
@@ -94,12 +98,12 @@ async function newSkillFolder(sHome, sWorkspace, sScope, sName) {
   return sFolder;
 }
 
-async function writeSkill(sFolder, { name, description, body }) {
+async function writeSkill(sFolder, { name, description, body, mode }) {
   if (typeof description !== 'string' || !description.trim()) throw new Error('Enter a description.');
   if (typeof body !== 'string' || !body.trim()) throw new Error('Enter the skill instructions.');
   await mkdir(sFolder, { recursive: true });
   const sFile = path.join(sFolder, 'SKILL.md');
-  await writeFile(sFile, `---\nname: ${name}\ndescription: ${JSON.stringify(description.trim())}\n---\n\n${body.trim()}\n`, 'utf8');
+  await writeFile(sFile, `---\nname: ${name}\ndescription: ${JSON.stringify(description.trim())}${mode ? `\nmode: ${mode}` : ''}\n---\n\n${body.trim()}\n`, 'utf8');
   return sFile;
 }
 
@@ -118,7 +122,9 @@ export async function listSkills(sWorkspace, sHome = harnessHome) {
 export async function saveSkill(sHome, sWorkspace, { file, scope, name, description, body }) {
   if (file) {
     const sReal = await managedFile(sHome, sWorkspace, file);
-    return writeSkill(path.dirname(sReal), { name: parseSkillText(await readFile(sReal, 'utf8')).name, description, body });
+    // Keep the existing name and one-shot mode; the editor edits content only.
+    const oExisting = parseSkillText(await readFile(sReal, 'utf8'));
+    return writeSkill(path.dirname(sReal), { name: oExisting.name, description, body, mode: oExisting.mode });
   }
   return writeSkill(await newSkillFolder(sHome, sWorkspace, scope, name), { name, description, body });
 }

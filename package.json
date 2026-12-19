@@ -1,13 +1,21 @@
 {
   "name": "thinloop",
-  "version": "0.3.1",
+  "version": "0.6.0",
   "released": "2026-12-19",
-  "private": true,
   "type": "module",
   "description": "A Windows-native, single-tool agent CLI",
   "bin": {
     "thinloop": "./cli.js"
   },
+  "files": [
+    "cli.js",
+    "prompt.md",
+    "core/",
+    "providers/",
+    "tools/",
+    "web/",
+    "skills/"
+  ],
   "scripts": {
     "start": "node cli.js",
     "test": "node --test"

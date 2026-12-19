@@ -1104,17 +1104,64 @@ function sessionActions() {
   }
   return aItems;
 }
-function terminal() { byId('terminal').hidden = !byId('terminal').hidden; closeDialog(); }
+// ---- Bottom PowerShell terminal panel ----
+let sTermCwd = '';
+let bTermBusy = false;
+function renderTerminalPrompt() {
+  byId('terminalPrompt').textContent = `PS ${sTermCwd || '…'}>`;
+  byId('terminalCwd').textContent = sTermCwd;
+}
+function appendTerm(sText) {
+  const eOutput = byId('output');
+  eOutput.append(document.createTextNode(sText));
+  eOutput.scrollTop = eOutput.scrollHeight;
+}
+async function termInit() {
+  try { sTermCwd = (await api('terminal', { command: '$null' })).cwd || sProject; }
+  catch { sTermCwd = sProject; }
+  renderTerminalPrompt();
+}
+async function terminalToggle() {
+  const eTerminal = byId('terminal');
+  eTerminal.hidden = !eTerminal.hidden;
+  closeDialog();
+  if (eTerminal.hidden) return;
+  if (!sTermCwd || sTermProject !== sProject) await termInit();
+  sTermProject = sProject;
+  byId('terminalInput').focus();
+}
+let sTermProject = '';
+listen(byId('terminalForm'), 'submit', async oEvent => {
+  oEvent.preventDefault();
+  const eInput = byId('terminalInput');
+  const sCommand = eInput.value;
+  if (!sCommand.trim() || bTermBusy) return;
+  if (!sTermCwd) await termInit();
+  eInput.value = '';
+  bTermBusy = true;
+  appendTerm(`PS ${sTermCwd}> ${sCommand}\n`);
+  try {
+    const oResult = await api('terminal', { command: sCommand });
+    sTermCwd = oResult.cwd || sTermCwd;
+    sTermProject = sProject;
+    renderTerminalPrompt();
+    appendTerm(`${oResult.stdout ?? ''}${oResult.stderr ? `${oResult.stderr}\n` : ''}` +
+      `${oResult.timedOut ? '[terminal] timed out\n' : ''}${oResult.exitCode ? `[exit ${oResult.exitCode}]\n` : ''}\n`);
+  } catch (oError) { appendTerm(`[terminal] ${oError.message}\n`); }
+  finally { bTermBusy = false; byId('terminalInput').focus(); }
+});
+listen(byId('terminalClear'), 'click', () => { byId('output').textContent = ''; });
+listen(byId('terminalHide'), 'click', () => { byId('terminal').hidden = true; });
 document.addEventListener('keydown', oEvent => {
   if (oEvent.ctrlKey && ['k', 'j'].includes(oEvent.key.toLowerCase())) {
     oEvent.preventDefault();
     if (oEvent.key.toLowerCase() === 'k') byId('searchInput').focus();
-    else terminal();
+    else terminalToggle();
   }
   if (oEvent.key === 'Escape' && bSettings && !byId('dialog').open) closeSettings();
 });
 byId('workspaceMenu').onclick = () => dialog('Workspace overview',
-  ...['Files', 'Changes', 'Git'].map(s => button(s, () => showPanel(s))), button('Terminal · Ctrl J', terminal),
+  ...['Files', 'Changes', 'Git'].map(s => button(s, () => showPanel(s))), button('Terminal · Ctrl J', () => terminalToggle()),
   button('Open in Editor', async () => {
     if (!sFile) { await showPanel('Files'); notice('Select a file, then Open in Editor.'); return; }
     notice(await api('editor', { file: sFile })); closeDialog();

@@ -23,7 +23,7 @@ main{flex:1;min-width:0;display:flex;flex-direction:column}header,.panelTitle,.c
 header{height:57px;padding:0 20px;border-bottom:1px solid var(--line);justify-content:space-between}
 #crumb{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.actions button,.panelTitle button,#back{font-size:22px;line-height:1;width:36px;height:36px;text-align:center;padding:0}
 #canvas{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;gap:14px}
-#welcome,#composer,#meter,#thread,#terminal{width:min(100%,760px)}#welcome h1{font-size:clamp(50px,6vw,84px);letter-spacing:-.075em;line-height:1;margin:16px 0 8px}h1 .mark{margin-right:.14em}
+#welcome,#composer,#meter,#thread{width:min(100%,760px)}#welcome h1{font-size:clamp(50px,6vw,84px);letter-spacing:-.075em;line-height:1;margin:16px 0 8px}h1 .mark{margin-right:.14em}
 #welcome p{font-size:22px;color:var(--muted);margin:0 0 22px}label{color:var(--muted);font-size:13px}select,input,textarea{background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:7px}
 #projectRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#projectPath{font:13px Consolas,monospace;color:var(--muted);max-width:46%;overflow-wrap:anywhere}
 #project,#suggestions button{border:1px solid var(--line);font-size:13px}#project{background:var(--surface)}#suggestions{display:contents}
@@ -39,9 +39,19 @@ header{height:57px;padding:0 20px;border-bottom:1px solid var(--line);justify-co
 #canvas.active:not(.centerFocus) #composer,#canvas.active:not(.centerFocus) #meter{position:sticky}
 #canvas.active:not(.centerFocus) #composer{bottom:56px}
 #canvas.active:not(.centerFocus) #meter{bottom:24px;background:var(--bg)}
-article{margin:14px 0 24px}article strong,#terminal strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
+article{margin:14px 0 24px}article strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
 pre,.message{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}pre{font:13px/1.5 Consolas,monospace}
-#terminal,#panelBody pre,#dialogBody pre{background:var(--rail);padding:12px;overflow:auto}#terminal{max-height:28vh;border-top:1px solid var(--line)}#meter{min-height:18px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#panelBody pre,#dialogBody pre{background:var(--rail);padding:12px;overflow:auto}
+#terminal{flex:none;max-height:34vh;display:flex;flex-direction:column;background:var(--rail);border-top:1px solid var(--line)}
+.terminalBar{display:flex;align-items:center;gap:10px;padding:4px 12px;border-bottom:1px solid var(--line)}
+.terminalBar strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
+#terminalCwd{font:11px Consolas,monospace;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.terminalBar button{font:11px Consolas,monospace;color:var(--muted);padding:2px 6px}
+#output{flex:1;min-height:40px;overflow:auto;margin:0;padding:8px 12px;font:13px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+#terminalForm{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--line)}
+#terminalPrompt{font:13px Consolas,monospace;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
+#terminalInput{flex:1;min-width:0;font:13px Consolas,monospace;background:transparent;border:0;outline:none;color:var(--text);padding:0}
+#meter{min-height:18px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #panel{flex:0 0 min(36vw,530px);min-width:0;border-left:1px solid var(--line);padding:14px;background:var(--rail);display:flex;flex-direction:column}
 .panelTitle{justify-content:space-between;margin-bottom:14px}#tabs{border-bottom:1px solid var(--line);gap:1px}#tabs button{font-size:13px}
 #panelBody{min-height:0;flex:1;overflow:auto;margin-top:12px}#panelBody input{max-width:100%}iframe{width:100%;height:70%;border:1px solid var(--line);background:white}iframe.phone{max-width:375px}
@@ -78,7 +88,6 @@ dialog{width:clamp(360px,50vw,94vw);max-height:84vh;background:var(--bg);color:v
 #canvas.centerFocus.active:has(#composer:focus-within){display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);align-items:stretch;justify-items:center;justify-content:stretch}
 #canvas.centerFocus.active:has(#composer:focus-within) #composer{grid-row:2}
 #canvas.centerFocus.active:has(#composer:focus-within) #meter{grid-row:3;align-self:start}
-#canvas.centerFocus.active:has(#composer:focus-within) #terminal:not([hidden]){grid-row:3;align-self:end}
 #settingsInner{width:min(100%,1100px)}#skillEditor textarea:last-child{min-height:8rem}
 #skillEditor .field:last-of-type textarea{min-height:42vh}
 .skillRow>div:first-child{flex:1;white-space:pre-wrap}.skillRow pre{max-height:55vh;overflow:auto}
