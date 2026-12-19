@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createSession, openSession, sessionInfo, isSessionId } from '../core/session.js';
 import { discover, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
@@ -26,7 +26,7 @@ import { selectFolder } from './select-folder.js';
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -40,27 +40,37 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       .catch(() => null);
     return oUpdate.checking;
   }
-  void refreshUpdate();
-  const oUpdateTimer = setInterval(() => { void refreshUpdate(); }, 3600000);
-  oUpdateTimer.unref();
   const aProjects = [...new Set([await realpath(cwd), ...oConfig.trustedFolders.filter(s => path.relative(home, s) !== ''), ...(oConfig.projects ?? [])])];
   const sSessions = path.join(home, 'sessions');
   const oChats = new Map();
   const oClients = new Set();
+  let oIdleTimer;
+  function scheduleShutdown(iDelay) {
+    clearTimeout(oIdleTimer);
+    oIdleTimer = setTimeout(() => {
+      oServer.close();
+      oServer.closeAllConnections();
+    }, iDelay);
+    oIdleTimer.unref();
+  }
   const oLogins = new Map();
   const oTerminals = new Map(); // Bottom-panel working directory per project.
   let drafts = oConfig.drafts ?? [];
   const archived = new Set(oConfig.archived ?? []);
+  const hiddenProjects = new Set(oConfig.hiddenProjects ?? []);
   let mutation = Promise.resolve();
+  function serializeMutation(edit) {
+    const result = mutation.then(edit);
+    mutation = result.catch(() => {});
+    return result;
+  }
   function editDrafts(edit) {
-    const result = mutation.then(async () => {
+    return serializeMutation(async () => {
       let next;
       await updateConfig(home, config => { next = edit(config.drafts ?? [], config); config.drafts = next; });
       drafts = next;
       publish({ type: 'index' });
     });
-    mutation = result.catch(() => {});
-    return result;
   }
   let bChoosingFolder = false;
   function publish(oEvent) {
@@ -90,8 +100,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     const sDir = path.join(sSessions, id);
     try {
       const { workspace: sWorkspace, updated } = await sessionInfo(sDir);
-      if (!sWorkspace || !aProjects.some(s => !path.relative(s, sWorkspace))) return;
-      const oSession = openSession(sDir, sWorkspace);
+      const sProject = sWorkspace && aProjects.find(s => !path.relative(s, sWorkspace));
+      if (!sProject) return;
+      const oSession = openSession(sDir, sProject);
       const aMessages = await oSession.read();
       const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !(i === 1 &&
         /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(m.content)));
@@ -180,7 +191,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       await setBabysit(oChat, Boolean(oBody.babysit));
       return summary(oChat);
     }
-    if (oBody.action === 'state') return { projects: aProjects, drafts, chats: [...oChats.values()].map(summary), model,
+    if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)),
+      hiddenProjects: [...hiddenProjects], drafts, chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       opencodeGoConnected: Boolean(await readGoAuth(home)), opencodeGoKeysUrl: oOpenCodeGo.keysUrl,
@@ -198,9 +210,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (!(await stat(project)).isDirectory()) throw new Error('Choose a folder.');
         if (oBody.purpose === 'skill') return { folder: project };
         if (!aProjects.includes(project)) {
-          await updateConfig(home, o => { o.projects = [...new Set([...(o.projects ?? []), project])]; });
-          aProjects.push(project);
-          for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
+          await serializeMutation(async () => {
+            await updateConfig(home, o => { o.projects = [...new Set([...(o.projects ?? []), project])]; });
+            aProjects.push(project);
+            for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
+          });
           publish({ type: 'index' });
         }
         return { project };
@@ -272,8 +286,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'refresh', id: oChat.id });
       return { notice: 'Previous conversation context restored.' };
     }
-    if ((oBody.action === 'archive' || oBody.action === 'unarchive') && oChat) {
+    if ((oBody.action === 'archive' || oBody.action === 'unarchive') && oChat) return serializeMutation(async () => {
       const bArchived = oBody.action === 'archive';
+      if (!bArchived && hiddenProjects.has(oChat.session.workspace)) {
+        throw new Error('Start a new conversation in this project before restoring archived conversations.');
+      }
       await updateConfig(home, config => {
         const aIds = new Set(config.archived ?? []);
         if (bArchived) aIds.add(oChat.id); else aIds.delete(oChat.id);
@@ -282,7 +299,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (bArchived) archived.add(oChat.id); else archived.delete(oChat.id);
       publish({ type: 'index' });
       return summary(oChat);
-    }
+    });
     if (oBody.action === 'detail' && oChat) return { ...summary(oChat), messages: oChat.base ?? await oChat.session.read(), live: oChat.live, sequence: oChat.sequence ?? 0, meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, error: oChat.error };
     if (oBody.action === 'system-prompt') {
       return { prompt: await readFile(new URL('../prompt.md', import.meta.url), 'utf8') };
@@ -292,7 +309,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const aMatches = [];
       if (sQuery) {
         for (const oChat of [...oChats.values()].sort((a, b) => b.updated - a.updated)) {
-          if (archived.has(oChat.id) || (oBody.project && oChat.session.workspace !== oBody.project)) continue;
+          if (archived.has(oChat.id) || hiddenProjects.has(oChat.session.workspace) ||
+              (oBody.project && oChat.session.workspace !== oBody.project)) continue;
           let sSnippet = '';
           try {
             for (const oMessage of await oChat.session.read()) {
@@ -309,6 +327,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         }
       }
       return { matches: aMatches };
+    }
+    if (oBody.action === 'hide-project') {
+      const project = oBody.project;
+      if (!aProjects.includes(project)) throw new Error('Choose an available project.');
+      return serializeMutation(async () => {
+        const aIds = [...oChats.values()].filter(chat => project === chat.session.workspace).map(chat => chat.id);
+        await updateConfig(home, config => {
+          config.projects = [...new Set([...(config.projects ?? []), project])];
+          config.hiddenProjects = [...new Set([...(config.hiddenProjects ?? []), project])];
+          config.archived = [...new Set([...(config.archived ?? []), ...aIds])];
+        });
+        hiddenProjects.add(project);
+        aIds.forEach(id => archived.add(id));
+        publish({ type: 'index' });
+        return { hidden: true };
+      });
     }
     const sProject = oChat?.session.workspace ?? oBody.project;
     if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
@@ -405,22 +439,45 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         sTask += `\n\n${file}:\n${directory ? data.map(row => row.name).join('\n') : data}`;
       }
     }
-    if (!oChat) {
-      const oSession = await createSession(sProject, sSessions);
-      if (oDiscovery.context) await oSession.append([{ role: 'user', content: oDiscovery.context }]);
-      oChat = register(oSession, oBody.task.trim().split(/\r?\n/, 1)[0], Date.now());
-    }
     const shell = oBody.task.trimStart().startsWith('!');
     if (!shell) {
       const memory = (await readConfig(home)).memory?.[sProject];
       if (memory?.length) sTask += `\n\nProject memory:\n${memory.join('\n')}`;
     }
-    if (typeof oBody.babysit === 'boolean' && oBody.babysit !== oChat.babysit) await setBabysit(oChat, oBody.babysit);
-    if (oBody.key) await editDrafts(rows => {
+    function removeSentDraft(rows) {
       const row = rows.find(row => row.key === oBody.key);
       if (!row || (oBody.runAt && (row.runAt !== oBody.runAt || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
       return rows.filter(row => row.key !== oBody.key);
-    });
+    }
+    if (!oChat) {
+      oChat = await serializeMutation(async () => {
+        const bHidden = hiddenProjects.has(sProject);
+        if (oBody.key) removeSentDraft(drafts); // Validate before creating the session.
+        const oSession = await createSession(sProject, sSessions);
+        try {
+          if (oDiscovery.context) await oSession.append([{ role: 'user', content: oDiscovery.context }]);
+          if (bHidden || oBody.key || oBody.babysit) {
+            let aDrafts = drafts;
+            await updateConfig(home, config => {
+              if (bHidden) config.hiddenProjects = (config.hiddenProjects ?? []).filter(s => s !== sProject);
+              if (oBody.key) config.drafts = aDrafts = removeSentDraft(config.drafts ?? []);
+              if (oBody.babysit) (config.babysit ??= {})[path.basename(oSession.directory)] = true;
+            });
+            drafts = aDrafts;
+            hiddenProjects.delete(sProject);
+          }
+        } catch (error) {
+          await rm(oSession.directory, { recursive: true, force: true }).catch(cleanup => console.error(cleanup.message));
+          throw error;
+        }
+        const chat = register(oSession, oBody.task.trim().split(/\r?\n/, 1)[0], Date.now());
+        chat.babysit = Boolean(oBody.babysit);
+        return chat;
+      });
+    } else {
+      if (typeof oBody.babysit === 'boolean' && oBody.babysit !== oChat.babysit) await setBabysit(oChat, oBody.babysit);
+      if (oBody.key) await editDrafts(removeSentDraft);
+    }
     if (!oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id)) {
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
     }
@@ -432,10 +489,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     return summary(oChat);
   }
   async function setBabysit(chat, enabled) {
-    await updateConfig(home, config => {
+    await serializeMutation(() => updateConfig(home, config => {
       config.babysit ??= {};
       config.babysit[chat.id] = enabled;
-    });
+    }));
     chat.babysit = enabled;
     if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
     publish({ type: 'index', id: chat.id });
@@ -459,7 +516,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (req.url === '/events' && req.method === 'GET') {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write(': connected\n\n'); oClients.add(res);
-        res.on('close', () => oClients.delete(res)); return;
+        clearTimeout(oIdleTimer);
+        res.on('close', () => {
+          oClients.delete(res);
+          // Reloading briefly disconnects the stream; only stop after the last UI leaves.
+          if (stopWhenClosed && !oClients.size && oServer.listening) scheduleShutdown(8000);
+        }); return;
       }
       if (req.url !== '/api' || req.method !== 'POST') { res.writeHead(404).end(); return; }
       const aChunks = [];
@@ -508,7 +570,16 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     finally { dispatching = false; }
   }, 2000);
   timer.unref();
-  oServer.once('close', () => clearInterval(timer));
+  void refreshUpdate();
+  const oUpdateTimer = setInterval(() => { void refreshUpdate(); }, 3600000);
+  oUpdateTimer.unref();
+  oServer.once('close', () => {
+    clearInterval(timer);
+    clearInterval(oUpdateTimer);
+    clearTimeout(oIdleTimer);
+  });
+  // A hidden launch may fail to open a browser; don't leave an orphan server.
+  if (stopWhenClosed) scheduleShutdown(60000);
   const url = `http://127.0.0.1:${oServer.address().port}/#${sToken}`;
   return { url, server: oServer };
 }

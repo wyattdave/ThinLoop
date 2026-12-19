@@ -6,7 +6,7 @@ const aEdgeLocations = ['ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA']
   .map(sKey => process.env[sKey] && path.join(process.env[sKey], 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
 
 async function launch(start, sExe, aArgs) {
-  const oChild = start(sExe, aArgs, { detached: true, stdio: 'ignore' });
+  const oChild = start(sExe, aArgs, { detached: true, stdio: 'ignore', windowsHide: path.basename(sExe).toLowerCase() === 'cmd.exe' });
   try { await once(oChild, 'spawn'); } catch { return false; } // A missing executable rejects here.
   oChild.unref();
   return true;

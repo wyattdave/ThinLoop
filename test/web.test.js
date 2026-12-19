@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
 import { createServer } from 'node:http';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, mkdtemp, rm, readFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWeb } from '../web/server.js';
 import { openAppWindow } from '../web/launch.js';
@@ -98,6 +98,94 @@ test('folder selection remembers projects without trusting them; accounts are al
   assert.deepEqual(oConfig.trustedFolders, []);
 });
 
+test('hiding a project archives its chats until a new conversation brings back the project', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-hide-'));
+  const cwd = path.join(home, 'workspace');
+  const other = path.join(home, 'other');
+  await mkdir(cwd);
+  await mkdir(other);
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const provider = { async *stream() { yield { textDelta: 'Fixture reply.' }; } };
+  async function start() {
+    const { server, url } = await startWeb({ port: 0, home, cwd, provider, model: 'fixture',
+      pickFolder: async () => other, updateStatus: async () => null });
+    const stop = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    t.after(stop);
+    const { origin, hash } = new URL(url);
+    const call = async (action, fields = {}, status = 200) => {
+      const response = await fetch(`${origin}/api`, { method: 'POST',
+        headers: { Authorization: `Bearer ${hash.slice(1)}` }, body: JSON.stringify({ action, ...fields }) });
+      const data = await response.json();
+      assert.equal(response.status, status, JSON.stringify(data));
+      return data;
+    };
+    async function chat(project, task) {
+      const { id } = await call('send', { project, task });
+      for (let i = 0; i < 100; i++) {
+        if (!(await call('detail', { id })).busy) return id;
+        await delay(20);
+      }
+      assert.fail('Fixture conversation did not finish.');
+    }
+    return { call, stop, chat };
+  }
+  const first = await start();
+  const [project] = (await first.call('state')).projects;
+  const { project: secondary } = await first.call('choose-folder');
+  const previous = await first.chat(secondary, 'old prompt');
+  const otherPrevious = await first.chat(secondary, 'another old prompt');
+  const unrelated = await first.chat(project, 'unrelated prompt');
+  await first.call('archive', { id: otherPrevious });
+  await first.call('hide-project', { project: secondary, id: unrelated });
+  assert.deepEqual((await first.call('search', { query: 'old prompt' })).matches, []);
+  await first.stop();
+
+  const second = await start();
+  const hidden = await second.call('state');
+  assert.deepEqual(hidden.projects, [project]);
+  assert.deepEqual(hidden.hiddenProjects, [secondary]);
+  assert.deepEqual(hidden.chats.filter(chat => chat.archived).map(chat => chat.id).sort(), [previous, otherPrevious].sort());
+  await second.call('unarchive', { id: previous }, 400);
+  assert.equal((await second.call('choose-folder')).project, secondary);
+  await second.call('send', { project: secondary, task: '/skills' });
+  await second.call('send', { project: secondary, task: 'Invalid draft', key: 'missing' }, 400);
+  assert.deepEqual((await second.call('state')).projects, [project]);
+  const fresh = await second.chat(secondary, 'new prompt');
+  const visible = await second.call('state');
+  assert.deepEqual(visible.projects, [project, secondary]);
+  assert.deepEqual(visible.hiddenProjects, []);
+  assert.deepEqual(visible.chats.filter(chat => !chat.archived).map(chat => chat.id).sort(), [unrelated, fresh].sort());
+  assert.equal((await second.call('unarchive', { id: previous })).archived, false);
+});
+
+test('shortcut servers wait for reconnects and stop after the final UI stream closes', { timeout: 20000 }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-idle-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const services = await Promise.all([true, false].map(stopWhenClosed =>
+    startWeb({ port: 0, home, stopWhenClosed, updateStatus: async () => null })));
+  t.after(() => services.forEach(({ server }) => { server.close(); server.closeAllConnections(); }));
+  async function connect(url) {
+    const { origin, hash } = new URL(url);
+    const response = await fetch(`${origin}/events`, { headers: { Authorization: `Bearer ${hash.slice(1)}` } });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    await reader.read();
+    return reader;
+  }
+  const [shortcut, ordinary] = services;
+  const original = await connect(shortcut.url);
+  const terminal = await connect(ordinary.url);
+  await original.cancel();
+  await terminal.cancel();
+  const reopened = await connect(shortcut.url);
+  await delay(8200);
+  assert.ok(shortcut.server.listening);
+  const closed = once(shortcut.server, 'close');
+  await reopened.cancel();
+  await closed;
+  assert.ok(ordinary.server.listening);
+});
+
 test('the web port falls back when busy and the PWA manifest is served', async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-port-'));
   t.after(() => rm(sHome, { recursive: true, force: true }));
@@ -142,33 +230,45 @@ test('Edge app launcher prefers --app windows and falls back to the default brow
   assert.deepEqual(aMissing.at(-1)[1], ['/c', 'start', '', 'http://127.0.0.1:9/#token']);
 });
 
-test('Start Menu shortcut launches the web UI and can be removed', { skip: process.platform !== 'win32' }, async t => {
+test('Start Menu shortcut launches the web UI hidden and can be removed', { skip: process.platform !== 'win32' }, async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-startmenu-'));
   t.after(() => rm(sHome, { recursive: true, force: true }));
-  const sMenu = path.join(sHome, 'ThinLoop.lnk');
+  const sMenu = path.join(sHome, 'Start Menu', 'ThinLoop.lnk');
+  const sLauncher = path.join(sHome, 'Launcher files', 'thinloop-hidden.vbs');
+  const sShim = path.join(sHome, 'thinloop test.cmd');
+  const sMarker = path.join(sHome, 'launched.txt');
+  await writeFile(sShim, '@echo %*>"%~dp0launched.txt"\r\n');
   // where.exe lists the extensionless Git Bash shim before the Windows .cmd
-  // shim; the shortcut must target the one cmd.exe can actually run.
-  const aWhere = [
-    { stdout: 'C:\\tools\\thinloop\r\nC:\\tools\\thinloop.cmd\r\nC:\\tools\\thinloop.ps1\r\n' },
-    { stdout: '' }
-  ];
-  const oResult = await startMenuShortcut('create', { menuPath: sMenu,
-    where: async () => aWhere.shift() });
+  // shim; the hidden launcher must target the one cmd.exe can actually run.
+  const oResult = await startMenuShortcut('create', { menuPath: sMenu, scriptPath: sLauncher,
+    where: async () => ({ stdout: `C:\\cache\\_npx\\fixture\\thinloop.cmd\r\n${sShim.slice(0, -4)}\r\n${sShim}\r\n` }) });
   assert.equal(oResult.created, true);
-  assert.equal(oResult.command, '"C:\\tools\\thinloop.cmd" web');
-  assert.equal((await startMenuShortcut('remove', { menuPath: sMenu })).removed, true);
-  // Without a global install the shortcut falls back to the scoped npx package.
-  const oNpx = await startMenuShortcut('create', { menuPath: sMenu,
+  assert.equal(oResult.command, `"${sShim}" web --stop-when-closed`);
+  assert.equal(oResult.script, sLauncher);
+  const sVisualBasic = await readFile(sLauncher, 'utf16le');
+  assert.match(sVisualBasic, /WScript\.Shell"\)\.Run/);
+  assert.match(sVisualBasic, /, 0, False/); // Hidden: no console window at all.
+  const sLaunch = `Start-Process -FilePath '${sMenu.replaceAll("'", "''")}'`;
+  await exec('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(sLaunch, 'utf16le').toString('base64')]);
+  for (let i = 0; i < 100; i++) {
+    if (await stat(sMarker).then(() => true, () => false)) break;
+    await delay(50);
+  }
+  assert.equal((await readFile(sMarker, 'utf8')).trim(), 'web --stop-when-closed');
+  assert.equal((await startMenuShortcut('remove', { menuPath: sMenu, scriptPath: sLauncher })).removed, true);
+  // Without a global install the launcher falls back to the scoped npx package.
+  const oNpx = await startMenuShortcut('create', { menuPath: sMenu, scriptPath: sLauncher,
     where: async (sExe, aArgs) => { assert.deepEqual([sExe, ...aArgs], ['where.exe', 'thinloop']); throw new Error('not found'); } });
-  assert.equal(oNpx.command, 'npx @wyattdave/thinloop web');
-  const { stdout } = await exec('powershell.exe', ['-NoProfile', '-Command',
-    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${sMenu.replaceAll("'", "''")}'); Write-Output "$($s.TargetPath)|$($s.Arguments)|$($s.WindowStyle)"`]);
-  const [sTarget, sArguments, sStyle] = stdout.trim().split('|');
-  assert.match(sTarget, /cmd\.exe$/i);
-  assert.equal(sArguments, '/c npx @wyattdave/thinloop web');
-  assert.equal(sStyle, '7'); // Minimized console: the Edge app window is the visible UI.
-  assert.equal((await startMenuShortcut('remove', { menuPath: sMenu })).removed, true);
+  assert.equal(oNpx.command, 'npx --yes --package=@wyattdave/thinloop@latest -- thinloop web --stop-when-closed');
+  assert.match(await readFile(sLauncher, 'utf16le'), /thinloop web --stop-when-closed/);
+  const sRead = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${sMenu.replaceAll("'", "''")}'); Write-Output "$($s.TargetPath)|$($s.Arguments)"`;
+  const { stdout } = await exec('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(sRead, 'utf16le').toString('base64')]);
+  const [sTarget, sArguments] = stdout.trim().split('|');
+  assert.match(sTarget, /wscript\.exe$/i);
+  assert.equal(sArguments, `"${sLauncher}"`); // No console: wscript runs the VBScript launcher.
+  assert.equal((await startMenuShortcut('remove', { menuPath: sMenu, scriptPath: sLauncher })).removed, true);
   await assert.rejects(stat(sMenu), oError => oError.code === 'ENOENT');
+  await assert.rejects(stat(sLauncher), oError => oError.code === 'ENOENT'); // The launcher script goes with it.
 });
 
 test('state exposes shell backend and update status; npx runs cannot self-update', async t => {

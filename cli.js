@@ -19,6 +19,7 @@ async function main() {
     'api-key-env': { type: 'string' },
     model: { type: 'string', default: process.env.THINLOOP_MODEL },
     'no-open': { type: 'boolean' },
+    'stop-when-closed': { type: 'boolean' },
     prompt: { type: 'string', short: 'p' },
     continue: { type: 'boolean', short: 'c' },
     resume: { type: 'string' },
@@ -26,7 +27,7 @@ async function main() {
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open]\nthinloop startmenu [remove]\nthinloop setup-gitbash\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open] [--stop-when-closed]\nthinloop startmenu [remove]\nthinloop setup-gitbash\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -52,7 +53,7 @@ async function main() {
       console.log('Removed the Start Menu shortcut.');
     } else {
       const oResult = await startMenuShortcut('create');
-      console.log(`Start Menu shortcut created.\nIt runs "${oResult.command.replace(/"/g, '')}" in a minimized console; the Edge app window opens automatically.`);
+      console.log(`Start Menu shortcut created.\nIt runs thinloop web with no console window (via ${oResult.script}); closing the web UI window stops the server.`);
     }
     return;
   }
@@ -83,13 +84,14 @@ async function main() {
   let selection = registry.default;
   if (sAction === 'web') {
     const { startWeb } = await import('./web/server.js');
-    const { url } = await startWeb({ registry, prices: oPrices, model: selection.model });
+    const { url } = await startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'] });
+    const sStop = values['stop-when-closed'] ? 'Closing the last web UI window stops the local server.' : 'Ctrl+C stops the local server.';
     if (values['no-open']) {
-      console.log(`UI launch skipped (--no-open).\nOpen ${url}\nCtrl+C stops the local server.`);
+      console.log(`UI launch skipped (--no-open).\nOpen ${url}\n${sStop}`);
     } else {
       const { openAppWindow } = await import('./web/launch.js');
       const sHow = await openAppWindow(url);
-      console.log(`${sHow === 'edge-app' ? 'Opened a standalone Edge app window.' : 'Opened the URL in your default browser.'}\n${url}\nCtrl+C stops the local server.`);
+      console.log(`${sHow === 'edge-app' ? 'Opened a standalone Edge app window.' : 'Opened the URL in your default browser.'}\n${url}\n${sStop}`);
     }
     return;
   }

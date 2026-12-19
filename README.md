@@ -47,12 +47,13 @@ thinloop startmenu        # adds thinloop to the Start Menu
 thinloop startmenu remove # removes it
 ```
 
-The shortcut prefers an installed copy and falls back to `npx @wyattdave/thinloop web`, in a minimized console - the Edge app window is the UI.
+The shortcut starts ThinLoop without a console window and opens the standalone Edge app. After the last UI window closes, the local server stops after eight seconds so a reload can reconnect. A launch that never connects to the UI stops after one minute. The shortcut prefers an installed copy and falls back to the scoped npm package via `npx`. Run `thinloop startmenu` again from the updated copy to replace an older shortcut.
 
 **Other launch modes:**
 
 ```powershell
 npx --package=@wyattdave/thinloop -c "thinloop web --no-open"   # headless: skip opening a window
+thinloop web --stop-when-closed  # opt into automatic shutdown from a terminal launch
 thinloop                         # interactive terminal CLI
 thinloop -p "Report the Node version using Git Bash."   # headless one-shot
 ```
@@ -80,6 +81,7 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 
 - **Composer** — pick provider, model and reasoning effort, then send. `Enter` sends or steers a running turn; `Ctrl+Enter` queues a follow-up turn; `Shift+Enter` inserts a newline. Assistant replies render as Markdown (headings, lists, tables, fenced code, links).
 - **Inbox / Drafts / Archive / Projects** — the sidebar treats conversations like mail: the project is the sender, the opening prompt is the subject, the status line shows progress. The archive icon hides a conversation without deleting it; the **Archive** view restores it.
+- **Hide project** — expand a project under **Projects** and select **Hide project…** to archive all its conversations and hide the project. To bring it back, use **Choose folder…**, select the same folder, and send the first message in a new conversation. The previous conversations stay in **Archive**.
 - **Filter search** — `Ctrl+K` focuses the sidebar search; it matches conversation **prompt text** (not just titles), narrows by project, and shows a ten-row scrollable list with snippets.
 - **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** re-queues a turn automatically when the subscription allowance resets.
 - **Terminal** — `Ctrl+J` toggles a PowerShell panel docked to the bottom of the window. Type a command, press Enter; `Set-Location` persists between lines and the prompt shows the current directory. It follows the dark/light theme (light mode: light background, dark text). The panel is your own session: shell commands the model runs during a turn appear in the conversation thread instead.
@@ -122,7 +124,7 @@ Everything thinloop keeps lives under `%USERPROFILE%\.myharness`:
 
 | Path | Purpose |
 | --- | --- |
-| `config.json` | Trust, projects, drafts, archived chats, memory, MCP servers, custom commands |
+| `config.json` | Trust, projects and their visibility, drafts, archived chats, memory, MCP servers, custom commands |
 | `auth.json` | Provider credentials (user-only ACL; never leaves the machine) |
 | `sessions\<id>\` | `transcript.json` (editable), `meters.jsonl`, detached job folders |
 | `skills\` | Global skills, including the bundled `windows-shell` starter |

@@ -5,7 +5,7 @@ if (location.hash) {
   history.replaceState(null, '', location.pathname);
 }
 const aEfforts = ['low', 'medium', 'high', 'xhigh'];
-let oState = { chats: [], projects: [], providers: [] };
+let oState = { chats: [], projects: [], hiddenProjects: [], providers: [] };
 let sProject = '';
 let sId = '';
 let draftKey = '';
@@ -211,8 +211,23 @@ function chatRow(oChat) {
   eRow.append(chatButton(oChat), eArchive);
   return eRow;
 }
+function confirmHideProject(sFolder) {
+  const eHide = button('Hide project', async () => {
+    eHide.disabled = true;
+    try {
+      if (sProject === sFolder) await autosave();
+      await api('hide-project', { project: sFolder });
+      await index();
+      if (sProject === sFolder) await reset(oState.projects[0] ?? '', false);
+      closeDialog();
+      notice('Project hidden and conversations archived.');
+    } finally { eHide.disabled = false; }
+  });
+  dialog(`Hide ${basename(sFolder)}?`, element('p',
+    'This archives every conversation in this project. To bring it back, choose its folder and send a message in a new conversation.'), eHide);
+}
 function renderIndex() {
-  const aChats = [...oState.chats].filter(o => !o.archived).sort((a, b) => b.updated - a.updated);
+  const aChats = oState.chats.filter(o => !o.archived && !oState.hiddenProjects.includes(o.project)).sort((a, b) => b.updated - a.updated);
   for (const [sTarget, aItems] of [['pins', aChats.filter(o => aPins.has(o.id))]]) {
     const eList = byId(sTarget);
     eList.replaceChildren(...aItems.map(chatButton));
@@ -231,23 +246,26 @@ function renderIndex() {
     const list = element('div');
     list.className = 'projectChats';
     list.append(button('＋ New conversation', () => reset(s)), ...aChats.filter(c => c.project === s).map(chatRow),
-      ...(oState.drafts ?? []).filter(d => d.project === s).map(draftButton));
+      ...(oState.drafts ?? []).filter(d => d.project === s).map(draftButton),
+      button('Hide project…', () => confirmHideProject(s)));
     group.append(title, list);
     return group;
   }));
+  if (!oState.projects.length) byId('projects').append(Object.assign(
+    element('p', 'No visible projects. Use Choose folder… to start a conversation.'), { className: 'empty' }));
   mailbox(mailboxFolder);
   renderScheduleButton();
   renderSearchProject();
   byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
-  byId('projectPath').textContent = sProject;
+  byId('projectPath').textContent = sProject || 'No project selected';
   byId('settings').setAttribute('aria-current', String(bSettings));
   renderPicker();
-  if (!bSettings) byId('crumb').textContent = [basename(sProject), aChats.find(o => o.id === sId)?.title || 'New conversation'].join('  /  ');
+  if (!bSettings) byId('crumb').textContent = [basename(sProject), oState.chats.find(o => o.id === sId)?.title || 'New conversation'].filter(Boolean).join('  /  ');
 }
 async function index() {
   oState = await api('state');
   byId('settings').disabled = false;
-  sProject ||= oState.projects[0];
+  sProject ||= oState.projects[0] ?? '';
   renderIndex();
   byId('project').disabled = false;
   showConnections();
@@ -261,7 +279,8 @@ function layout() {
   byId('welcome').hidden = Boolean(sId);
   byId('thread').hidden = !sId;
   byId('canvas').classList.toggle('active', Boolean(sId));
-  byId('task').placeholder = oDetail?.busy ? 'Steer this turn, or Ctrl+Enter to queue…' : 'Ask anything about your workspace…';
+  byId('task').placeholder = !sProject ? 'Choose a project folder to start…' :
+    oDetail?.busy ? 'Steer this turn, or Ctrl+Enter to queue…' : 'Ask anything about your workspace…';
 }
 async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
@@ -474,6 +493,7 @@ async function send(bQueue) {
   const eTask = byId('task');
   const sText = eTask.value;
   if (!sText.trim() || bSending) return;
+  if (!sProject) throw new Error('Choose a project folder first.');
   bSending = true;
   try {
     const key = draftKey;
@@ -532,7 +552,7 @@ async function saveDraft(runAt = null) {
   await index();
 }
 async function autosave() {
-  if (byId('task').value.trim()) await saveDraft(draftRunAt);
+  if (sProject && byId('task').value.trim()) await saveDraft(draftRunAt);
 }
 function renderScheduleButton() {
   byId('schedule').textContent = draftRunAt ? 'Unschedule' : 'Schedule';
@@ -624,8 +644,8 @@ function mailbox(folder) {
   const list = byId('mailRows');
   if (list.hidden) return;
   const isDraft = folder === 'Drafts';
-  const rows = isDraft ? [...(oState.drafts ?? [])] :
-    [...oState.chats].filter(o => (folder === 'Archive') === Boolean(o.archived));
+  const rows = isDraft ? (oState.drafts ?? []).filter(o => !oState.hiddenProjects.includes(o.project)) :
+    oState.chats.filter(o => folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project));
   const ready = row => ['Completed', 'Needs input'].includes(row.status);
   rows.sort((a,b) => Number(ready(b)) - Number(ready(a)) || (b.updated || 0) - (a.updated || 0));
   list.setAttribute('aria-label', folder);
@@ -660,6 +680,10 @@ function mailbox(folder) {
       });
       action.className = 'mailAction';
       action.title = bRestore ? 'Restore to Inbox' : 'Archive conversation';
+      if (bRestore && oState.hiddenProjects.includes(row.project)) {
+        action.disabled = true;
+        action.title = 'Start a new conversation in this project before restoring';
+      }
       action.setAttribute('aria-label', action.title);
       item.append(action);
     }
