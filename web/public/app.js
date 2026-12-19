@@ -27,6 +27,10 @@ let sModelsProvider = '';
 let iSettingsVersion = 0;
 let oSkills = null;
 let oSkillDraft = null;
+let oPick = { open: false, items: [], index: 0, trigger: '', at: 0, word: '', reason: '' };
+const oPickerCache = new Map();
+let iPickerRequest = 0;
+let aAttachments = [];
 const aPins = new Set(JSON.parse(localStorage.getItem('thinloop.pins') || '[]'));
 const oScheme = matchMedia('(prefers-color-scheme: light)');
 const oPicker = JSON.parse(localStorage.getItem('thinloop.picker') || '{}');
@@ -97,6 +101,27 @@ function copyIconButton(sText, sLabel = 'Copy code') {
   return eCopy;
 }
 const basename = sPath => sPath.split(/[\\/]/).filter(Boolean).at(-1) || sPath;
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function fuzzyScore(sText, sNeedle) {
+  // Case-insensitive subsequence score: 0 = no match; exact-prefix scores highest,
+  // substring next, then the subsequence with a small bonus for consecutive runs.
+  const sHaystack = sText.toLowerCase();
+  const sWord = sNeedle.toLowerCase();
+  if (!sWord) return 1;
+  const iPrefix = sHaystack.startsWith(sWord) ? 1000 : 0;
+  const iSubstring = sHaystack.includes(sWord) ? 500 : 0;
+  let iIndex = 0;
+  let iRun = 0;
+  let iBestRun = 0;
+  for (const sChar of sWord) {
+    const iFound = sHaystack.indexOf(sChar, iIndex);
+    if (iFound === -1) return 0;
+    iRun = iFound === iIndex ? iRun + 1 : 1;
+    iBestRun = Math.max(iBestRun, iRun);
+    iIndex = iFound + 1;
+  }
+  return iPrefix + iSubstring + iBestRun * 2 + (1 - iIndex / sHaystack.length);
+}
 
 // ---- Provider connections and the composer picker ----
 const oConnections = new Map();
@@ -296,6 +321,7 @@ async function reset(sNew = sProject, save = true) {
   byId('meter').textContent = ''; byId('output').textContent = ''; byId('thread').replaceChildren();
   byId('canvas').scrollTop = 0;
   byId('task').value = '';
+  aAttachments = []; renderAttachments(); closePicker();
   closeDialog(); closeSettings(); layout(); renderIndex(); byId('task').focus();
   if (!byId('panel').hidden) return showPanel(sTab);
 }
@@ -425,12 +451,17 @@ function markdownBlocks(sSource) {
   }
   return aNodes;
 }
-function display(sType, sText, bContinue = false) {
+function scrollThread(eCanvas, eThread) {
+  eCanvas.scrollTop = eCanvas.scrollHeight;
+  eThread.scrollTop = eThread.scrollHeight;
+}
+function display(sType, sText, bContinue = false, oImages = null) {
   const eThread = byId('thread');
   const eCanvas = byId('canvas');
   // Model shell activity stays in the conversation thread; the terminal
   // panel is the user's own PowerShell session and stays clean.
   if (sType === 'result') return;
+  if (sType === 'user' && !sText.trim() && !(oImages ?? []).length) return;
   const eLast = eThread.lastElementChild;
   const bScroll = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
   if (bContinue && eLast?.dataset.type === sType && sType === 'text') {
@@ -440,6 +471,18 @@ function display(sType, sText, bContinue = false) {
     const eArticle = element('article');
     eArticle.dataset.type = sType;
     const eContent = element(sType === 'command' ? 'pre' : 'div');
+    if (sType === 'user' && oImages?.length) {
+      const eStrip = element('div');
+      eStrip.className = 'sentImages';
+      for (const oImage of oImages) {
+        const eImg = element('img');
+        eImg.src = oImage.url;
+        eImg.alt = 'Pasted image';
+        eStrip.append(eImg);
+      }
+      eArticle.append(eStrip);
+      if (!sText.trim()) { eThread.append(eArticle); scrollThread(eCanvas, eThread); return; }
+    }
     eContent.className = 'message';
     if (sType === 'text') {
       eContent.classList.add('markdown');
@@ -467,14 +510,14 @@ async function detail() {
   byId('thread').replaceChildren(); byId('output').textContent = '';
   oDetail.messages.forEach((o, i) => {
     if (o.role === 'system' || (i === 1 && o.role === 'user' && /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(o.content))) return;
-    if (o.content) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', o.content);
+    if (o.content || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', o.content ?? '', false, o.images);
     for (const oCall of o.tool_calls ?? []) {
       let sArgs = oCall.function.arguments;
       try { sArgs = JSON.parse(sArgs).command ?? sArgs; } catch { /* Preserve the original tool input. */ }
       display('command', sArgs);
     }
   });
-  oDetail.live.forEach(o => display(o.type, o.text));
+  oDetail.live.forEach(o => display(o.type, o.text, false, o.images));
   const m = oDetail.meter;
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
   byId('meter').textContent = oDetail.error || (oDetail.busy ? `Working · ${oDetail.queued} queued · ${oDetail.steering} steering` :
@@ -485,7 +528,8 @@ async function selectChat(id, save = true) {
   const oChat = oState.chats.find(o => o.id === id);
   if (!oChat) return;
   if (save) await autosave();
-  draftKey = ''; draftRunAt = null; byId('task').value = ''; byId('babysit').checked = Boolean(oChat.babysit);
+  draftKey = ''; draftRunAt = null; byId('task').value = ''; aAttachments = []; renderAttachments(); closePicker();
+  byId('babysit').checked = Boolean(oChat.babysit);
   closeDialog();
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
   sProject = oChat.project; sId = id; oDetail = null;
@@ -495,11 +539,227 @@ async function selectChat(id, save = true) {
   await detail();
   if (!byId('panel').hidden) await showPanel(sTab);
 }
+// ---- Pasted images: thumbnail strip + @image-N tokens, as opencode does it ----
+const aImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+function addAttachment(sToken, sUrl, sName = '', iBytes = 0) {
+  aAttachments.push({ token: sToken, url: sUrl, name: sName, bytes: iBytes });
+  renderAttachments();
+}
+function removeAttachment(sToken) {
+  const iRemoved = Number(sToken.slice(7));
+  byId('task').value = byId('task').value.replace(/@image-(\d+)\b/g, (token, n) =>
+    Number(n) === iRemoved ? '' : Number(n) > iRemoved ? `@image-${Number(n) - 1}` : token);
+  aAttachments = aAttachments.filter(o => o.token !== sToken);
+  aAttachments.forEach((o, i) => { o.token = `@image-${i + 1}`; });
+  renderAttachments();
+}
+function renderAttachments() {
+  const eBox = byId('attachments');
+  eBox.replaceChildren(...aAttachments.map(o => {
+    const eItem = element('div');
+    eItem.className = 'attachment';
+    const eImg = element('img');
+    eImg.src = o.url;
+    eImg.alt = o.name || 'Pasted image';
+    const eMeta = element('small', o.name ? `${o.name.slice(0, 40)}${o.bytes ? ` · ${(o.bytes / 1024).toFixed(0)} KB` : ''}` : o.token);
+    eMeta.title = o.name || o.token;
+    const eRemove = button('×', () => { removeAttachment(o.token); focusComposer(); });
+    eRemove.type = 'button';
+    eRemove.title = 'Remove this image';
+    eRemove.setAttribute('aria-label', `Remove ${o.token}`);
+    eItem.append(eImg, eMeta, eRemove);
+    return eItem;
+  }));
+  eBox.hidden = !aAttachments.length;
+}
+function attachmentUrls() { return aAttachments.map(o => ({ url: o.url })); }
+async function acceptPaste(oEvent) {
+  const aFiles = [...(oEvent.clipboardData?.files ?? [])];
+  const aImages = aFiles.filter(oFile => aImageTypes.includes(oFile.type));
+  const bHtmlImage = oEvent.clipboardData?.getData?.('text/html')?.includes('<img');
+  if (!aImages.length && !bHtmlImage) return false;
+  oEvent.preventDefault();
+  for (const oFile of aImages) await attachImageFile(oFile);
+  if (!aImages.length && bHtmlImage) notice('The clipboard did not include image data. Copy the image itself or drag the image file here.');
+  return true;
+}
+async function attachImageFile(oFile) {
+  if (!aImageTypes.includes(oFile.type)) { notice(`Thinloop cannot send ${oFile.type || 'this file'} yet — only PNG, JPEG, WebP and GIF images.`); return; }
+  if (aAttachments.length >= 8) { notice('Up to eight images per message.'); return; }
+  let sName = oFile.name || '';
+  if (!sName) {
+    const sExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[oFile.type] || 'png';
+    sName = `pasted-image.${sExt}`;
+  }
+  const iBytes = oFile.size;
+  if (iBytes > 10 * 1024 * 1024) { notice(`${sName} is over 10 MB.`); return; }
+  const aCurrent = aAttachments;
+  let sUrl;
+  try { sUrl = await new Promise((resolve, reject) => {
+    const oReader = new FileReader();
+    oReader.onload = () => resolve(oReader.result);
+    oReader.onerror = () => reject(oReader.error || new Error('The image could not be read.'));
+    oReader.readAsDataURL(oFile);
+  }); }
+  catch (oError) { notice(oError.message); return; }
+  if (aAttachments !== aCurrent || aAttachments.length >= 8) return;
+  if (aAttachments.reduce((sum, o) => sum + o.bytes, iBytes) > 12 * 1024 * 1024) { notice('Attachments together must stay under 12 MB.'); return; }
+  const sToken = `@image-${aAttachments.length + 1}`;
+  addAttachment(sToken, sUrl, sName, iBytes);
+  insertTextAtCursor(` ${sToken} `);
+  focusComposer();
+}
+function insertTextAtCursor(sText) {
+  const eTask = byId('task');
+  const iStart = eTask.selectionStart ?? eTask.value.length;
+  const iEnd = eTask.selectionEnd ?? iStart;
+  eTask.value = eTask.value.slice(0, iStart) + sText + eTask.value.slice(iEnd);
+  const iCursor = iStart + sText.length;
+  eTask.setSelectionRange(iCursor, iCursor);
+}
+function focusComposer() {
+  if (!byId('popup').hidden) return;
+  byId('task').focus();
+}
+
+// ---- Composer autocomplete: / skills, @ files ----
+function pickerData(action) {
+  const key = `${sProject}:${action}`;
+  if (!oPickerCache.has(key)) oPickerCache.set(key, api(action).catch(error => {
+    oPickerCache.delete(key); throw error;
+  }));
+  return oPickerCache.get(key);
+}
+function pickerTrigger() {
+  const eTask = byId('task');
+  const sUpToCursor = eTask.value.slice(0, eTask.selectionStart ?? eTask.value.length);
+  const oSlash = /^\s*\/([\w-]*)$/.exec(sUpToCursor);
+  if (oSlash) return { trigger: '/', at: eTask.selectionStart - oSlash[0].length + (oSlash[0].length - oSlash[1].length - 1), word: oSlash[1] };
+  const oAt = /(?:^|\s)@([^\s@"]*)$/.exec(sUpToCursor);
+  if (oAt && !/image-\d+$|attachment-\d+$|diff$/i.test(oAt[1])) return { trigger: '@', at: eTask.selectionStart - oAt[0].length + (oAt[0].length - oAt[1].length - 1), word: oAt[1] };
+  return null;
+}
+async function applyPickerTrigger() {
+  const request = ++iPickerRequest;
+  const oTrigger = pickerTrigger();
+  if (!oTrigger) { closePicker(); return; }
+  oPick.trigger = oTrigger.trigger;
+  oPick.at = oTrigger.at;
+  oPick.word = oTrigger.word;
+  if (oTrigger.trigger === '@') {
+    const files = await pickerData('workspace-files');
+    if (request !== iPickerRequest) return;
+    oPick.items = scoreItems(files.map(o => ({ label: o.file })), oPick.word);
+  } else {
+    const { skills } = await pickerData('skills-list');
+    if (request !== iPickerRequest) return;
+    const aBuiltin = [
+      { name: 'help', description: 'List composer commands and prefixes' },
+      { name: 'model', description: 'Pick or switch the model' },
+      { name: 'theme', description: 'dark · light · system' },
+      { name: 'context', description: 'Show the full session context' },
+      { name: 'undo', description: 'Restore the previous conversation state' },
+      { name: 'skills', description: 'List active skills' },
+      { name: 'mcp', description: 'List configured MCP prompts' },
+      { name: 'clear', description: 'Start a new conversation' },
+      { name: 'quit', description: 'Start a new conversation' }
+    ];
+    oPick.items = scoreItems([...skills, ...aBuiltin], oPick.word);
+  }
+  if (!oPick.items.length) { closePicker(); return; }
+  oPick.index = 0;
+  oPick.reason = oPick.trigger === '/' ? 'Skills' : 'Project files';
+  renderPickerPopup();
+}
+function scoreItems(aItems, sWord) {
+  const aScored = aItems.map(o => ({ item: o, score: fuzzyScore(o.label ?? o.name, sWord) }))
+    .filter(o => o.score > 0);
+  aScored.sort((a, b) => b.score - a.score || String(a.item.label ?? a.item.name).localeCompare(String(b.item.label ?? b.item.name)));
+  return aScored.slice(0, 30).map(o => o.item);
+}
+function renderPickerPopup() {
+  const ePopup = byId('popup');
+  if (!oPick.items.length) { closePicker(); return; }
+  const aRows = oPick.items.map((o, i) => {
+    const eLi = element('li');
+    eLi.setAttribute('aria-selected', String(i === oPick.index));
+    if (i === oPick.index) eLi.id = 'popupActive';
+    const eLabel = element('strong');
+    eLabel.innerHTML = escapeHtml(oPick.trigger === '/' ? `/${o.name}` : o.label);
+    eLi.append(eLabel);
+    const sDetail = oPick.trigger === '/' ? o.description : basename(o.label);
+    if (sDetail) eLi.append(element('small', sDetail));
+    eLi.onclick = () => { commitPick(i); };
+    return eLi;
+  });
+  const eList = element('ul');
+  eList.append(...aRows);
+  const eHint = element('div');
+  eHint.className = 'pickerHint';
+  eHint.innerHTML = `<span>${escapeHtml(oPick.reason)}</span><span><kbd>↑↓</kbd> choose <kbd>Enter</kbd> insert <kbd>Esc</kbd> close</span>`;
+  ePopup.replaceChildren(eHint, eList);
+  ePopup.hidden = false;
+  const eActive = ePopup.querySelector('#popupActive');
+  if (eActive) eActive.scrollIntoView({ block: 'nearest' });
+}
+function commitPick(iIndex) {
+  const oItem = oPick.items[iIndex];
+  if (!oItem) return;
+  const eTask = byId('task');
+  const sValue = eTask.value;
+  let sInsert;
+  if (oPick.trigger === '@') sInsert = /\s/.test(oItem.label) ? `@"${oItem.label}" ` : `@${oItem.label} `;
+  else sInsert = `/${oItem.name} `;
+  const iBefore = oPick.at;
+  const sBefore = sValue.slice(0, iBefore);
+  const sAfter = sValue.slice(iBefore + oPick.word.length + 1);
+  eTask.value = sBefore + sInsert + sAfter;
+  const iCursor = (sBefore + sInsert).length;
+  eTask.setSelectionRange(iCursor, iCursor);
+  closePicker();
+  focusComposer();
+}
+function closePicker() {
+  iPickerRequest++;
+  oPick = { open: false, items: [], index: 0, trigger: '', at: 0, word: '', reason: '' };
+  byId('popup').hidden = true;
+}
+function moveSelection(iStep) {
+  if (!oPick.items.length) return;
+  oPick.index = (oPick.index + iStep + oPick.items.length) % oPick.items.length;
+  renderPickerPopup();
+}
+function interceptKeys(oEvent) {
+  const ePopup = byId('popup');
+  const bActive = !ePopup.hidden;
+  if (bActive) {
+    if (oEvent.key === 'ArrowDown') { oEvent.preventDefault(); moveSelection(1); return true; }
+    if (oEvent.key === 'ArrowUp') { oEvent.preventDefault(); moveSelection(-1); return true; }
+    if (oEvent.key === 'Tab') { oEvent.preventDefault(); commitPick(oPick.index); return true; }
+    if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.ctrlKey && !oEvent.isComposing) {
+      oEvent.preventDefault();
+      commitPick(oPick.index);
+      return true;
+    }
+    if (oEvent.key === 'Escape') { oEvent.preventDefault(); closePicker(); return true; }
+  }
+  if (oEvent.key === 'Escape' && aAttachments.length) {
+    oEvent.preventDefault();
+    [...aAttachments].reverse().forEach(o => removeAttachment(o.token));
+    notice('Removed all pasted images.');
+    return true;
+  }
+  return false;
+}
+
 let bSending = false;
 async function send(bQueue) {
   const eTask = byId('task');
   const sText = eTask.value;
-  if (!sText.trim() || bSending) return;
+  const aImages = attachmentUrls();
+  if (bSending) return;
+  if (!sText.trim() && !aImages.length) return;
+  if (aImages.length && !sText.trim()) throw new Error('Add a message describing the pasted images.');
   if (!sProject) throw new Error('Choose a project folder first.');
   bSending = true;
   try {
@@ -512,9 +772,11 @@ async function send(bQueue) {
     const oProfile = currentProfile();
     if (oProfile && !model) throw new Error('Select a model in Settings first.');
     const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
-    const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key: draftKey });
+    const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key: draftKey, ...(aImages.length && { images: aImages }) });
     draftKey = ''; draftRunAt = null; renderScheduleButton();
     if (eTask.value === sText) eTask.value = '';
+    aAttachments = [];
+    renderAttachments();
     if (oReply.notice) { dialog('Workbench', element('pre', oReply.notice)); return; }
     await index();
     await selectChat(oReply.id, false);
@@ -529,10 +791,24 @@ listen(byId('babysit'), 'change', async () => {
   }
 });
 byId('task').onkeydown = oEvent => {
+  if (interceptKeys(oEvent)) return;
   if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
     oEvent.preventDefault(); send(oEvent.ctrlKey).catch(o => notice(o.message));
   }
 };
+byId('task').oninput = () => { void applyPickerTrigger().catch(o => notice(o.message)); };
+byId('task').onpaste = oEvent => { void acceptPaste(oEvent).catch(o => notice(o.message)); };
+// Dragging image files onto the composer attaches them like a paste.
+byId('composer').addEventListener('dragover', oEvent => oEvent.preventDefault());
+byId('composer').addEventListener('drop', oEvent => {
+  const aFiles = [...(oEvent.dataTransfer?.files ?? [])];
+  if (!aFiles.length) return;
+  oEvent.preventDefault();
+  for (const oFile of aFiles) void attachImageFile(oFile).catch(o => notice(o.message));
+});
+byId('composer').addEventListener('click', oEvent => {
+  if (oEvent.target === oEvent.currentTarget) byId('task').focus();
+});
 listen(byId('new'), 'click', () => reset());
 async function chooseFolder(purpose) {
   const eButton = byId('project');
@@ -552,7 +828,7 @@ listen(byId('project'), 'click', async () => {
 });
 async function saveDraft(runAt = null) {
   const result = await api('draft', { key: draftKey, task: byId('task').value, provider: byId('provider').value,
-    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, runAt });
+    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, runAt, images: attachmentUrls() });
   draftKey = result.key;
   draftRunAt = result.runAt ?? null;
   renderScheduleButton();
@@ -583,7 +859,7 @@ listen(byId('schedule'), 'click', async () => {
 });
 function draftButton(draft) {
   const prefix = draft.runAt ? `◷ ${new Date(draft.runAt).toLocaleString()}` : '✎ Draft';
-  return button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
+  const main = button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
     if (draftKey === draft.key) { closeDialog(); byId('task').focus(); return; }
     await autosave();
     if (draft.id) await selectChat(draft.id, false); else await reset(draft.project, false);
@@ -596,10 +872,31 @@ function draftButton(draft) {
     if (![...byId('model').options].some(o => o.value === draft.model)) byId('model').add(new Option(draft.model));
     byId('model').value = draft.model; renderEffort();
     byId('task').value = draft.task; byId('babysit').checked = draft.babysit;
+    aAttachments = (draft.images ?? []).map((o, i) => ({ ...o, token: `@image-${i + 1}`, bytes: Math.ceil(o.url.split(',')[1].length * 3 / 4) }));
+    renderAttachments();
     renderScheduleButton();
     if (mailboxFolder === 'Drafts') mailbox('Drafts');
     byId('task').focus();
   });
+  main.className = 'mailMain';
+  const remove = button('🗑', async () => {
+    await api('discard-draft', { key: draft.key });
+    if (draftKey === draft.key) {
+      draftKey = ''; draftRunAt = null;
+      byId('task').value = ''; byId('babysit').checked = false;
+      aAttachments = []; renderAttachments(); closePicker();
+      renderScheduleButton();
+      notice('Draft deleted.');
+    }
+    await index();
+  });
+  remove.className = 'mailAction';
+  remove.title = 'Delete this draft';
+  remove.setAttribute('aria-label', 'Delete this draft');
+  const row = element('div');
+  row.className = 'draftRow';
+  row.append(main, remove);
+  return row;
 }
 
 // ---- Sidebar filter search over conversation prompt text ----
@@ -662,7 +959,7 @@ function mailbox(folder) {
     const status = isDraft ? row.error || (row.runAt ? `Scheduled · ${new Date(row.runAt).toLocaleString()}` : 'Draft') :
       ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
     const main = isDraft ? draftButton(row) : chatButton(row);
-    main.className = 'mailMain';
+    if (!isDraft) main.className = 'mailMain';
     const item = element('div');
     item.className = 'mailRow';
     item.title = `${row.project}\n${subject}\n${status}`;
@@ -677,7 +974,8 @@ function mailbox(folder) {
       time.textContent = date.toDateString() === new Date().toDateString() ?
         date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
-    main.replaceChildren(element('strong', sender), element('b', subject), element('small', status));
+    (isDraft ? main.querySelector('.mailMain') : main)
+      ?.replaceChildren(element('strong', sender), element('b', subject), element('small', status));
     item.append(avatar, main, time);
     if (!isDraft) {
       const bRestore = folder === 'Archive';
@@ -1017,6 +1315,7 @@ function skillsCard() {
       const { folder } = await api('choose-folder', { purpose: 'skill' });
       if (!folder) return;
       await api('skills-import', { scope: eScope.value, folder });
+      oPickerCache.clear();
       notice('Skill imported.');
       renderSettings();
     }));
@@ -1074,6 +1373,7 @@ function renderSkills() {
       const eDelete = button('Delete', async () => {
         if (eDelete.textContent !== 'Confirm delete') { eDelete.textContent = 'Confirm delete'; return; }
         await api('skills-delete', { file: oSkill.file });
+        oPickerCache.clear();
         notice(`Deleted skill "${oSkill.name}".`);
         renderSettings();
       });
@@ -1110,6 +1410,7 @@ function renderSkillEditor() {
   eButtons.append(button(bNew ? 'Create skill' : 'Save skill', async () => {
     await api('skills-save', { file: oSkillDraft.file, scope: byId('skillScope').value, name: oSkillDraft.name,
       description: oSkillDraft.description, body: oSkillDraft.body });
+    oPickerCache.clear();
     notice(bNew ? 'Skill created.' : 'Skill saved.');
     oSkillDraft = null;
     renderSettings();
@@ -1392,7 +1693,7 @@ async function events() {
           if (o.type === 'refresh' || o.type === 'index') {
             await index(); if (o.id === sId) await detail();
           } else if (o.id === sId && oDetail && o.sequence > oDetail.sequence) {
-            display(o.type, o.text, o.type === 'text'); oDetail.sequence = o.sequence;
+            display(o.type, o.text, o.type === 'text', o.images); oDetail.sequence = o.sequence;
           }
         }
       }

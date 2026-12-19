@@ -6,7 +6,8 @@ export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
 }
 
-async function executeTurn({ session, provider, task, resume = false, backend, prices, ephemeral = '', onText, onTool, onMeter, onResult, takeSteering }) {
+async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onTool, onMeter, onResult, takeSteering }) {
+  const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
   let iOutput = 0;
@@ -18,7 +19,7 @@ async function executeTurn({ session, provider, task, resume = false, backend, p
   const bFallback = backend.kind !== 'bash';
   const tool = bFallback ? { ...shellTool, function: { ...shellTool.function,
     description: shellTool.function.description.replace('a Git Bash script', 'a native PowerShell script (Git Bash unavailable)') } } : shellTool;
-  if (!resume) await session.append([{ role: 'user', content: task }]);
+  if (!resume) await session.append([{ role: 'user', ...oUser }]);
   try {
     while (true) {
       let aMessages = await session.read();
@@ -38,12 +39,20 @@ async function executeTurn({ session, provider, task, resume = false, backend, p
         if (bFallback) system.content = system.content.replace(/^The shell runs Git Bash on Windows[^\n]*/m,
           'Git Bash is unavailable. The shell runs native PowerShell on Windows; submit PowerShell syntax and invoke Windows CLIs on PATH directly.');
       }
-      iContextBytes = Buffer.byteLength(JSON.stringify(aMessages));
+      // Pasted images travel as OpenAI-style content parts; the transcript keeps a
+      // compact { content, images } pair instead of duplicating the base64 payload.
+      const aWire = aMessages.map(({ images, ...oMessage }) => images?.length
+        ? { ...oMessage, content: [
+            ...(oMessage.content ? [{ type: 'text', text: oMessage.content }] : []),
+            ...images.map(oImage => ({ type: 'image_url', image_url: { url: oImage.url } }))
+          ] }
+        : oMessage);
+      iContextBytes = Buffer.byteLength(JSON.stringify(aWire));
       const aCalls = [];
       let sText = '';
       let oUsage;
       try {
-        for await (const oEvent of provider.stream({ messages: aMessages, tools: [tool] })) {
+        for await (const oEvent of provider.stream({ messages: aWire, tools: [tool] })) {
           if (oEvent.textDelta) {
             sText += oEvent.textDelta;
             onText(oEvent.textDelta);
@@ -73,7 +82,9 @@ async function executeTurn({ session, provider, task, resume = false, backend, p
       }
       await session.append(aBatch);
       const aSteering = takeSteering?.() ?? [];
-      if (aSteering.length) await session.append(aSteering.map(content => ({ role: 'user', content })));
+      if (aSteering.length) await session.append(aSteering.map(task => ({
+        role: 'user', ...(typeof task === 'string' ? { content: task } : task)
+      })));
       if (!aCalls.length && !aSteering.length) { sFinal = sText; break; }
     }
     bFinished = true;

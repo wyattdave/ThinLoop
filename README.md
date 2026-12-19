@@ -88,6 +88,10 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 - **Side panel** — tabs for **Changes**, **Files**, **Git** (staging and commits), **Usage** (subscription allowances; the top-bar percentage is the premium-interactions window, matching the ChatGPT UI), **Preview** (sandboxed localhost iframe) and **Conversation** (view context, copy transcript, export JSON).
 - **Settings** — provider accounts with status pills and live model discovery, model visibility per browser, skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt.
 
+Type `/` at the start of a prompt to filter skills and commands, or `@` to filter project files. Use ↑/↓ and Enter or Tab to insert a match; Esc dismisses the list. Paste an image into the composer to see its thumbnail and an `@image-1` reference. Images are numbered in order and saved with drafts. Use a draft’s delete button to discard it or cancel its scheduled send.
+
+The Windows Start Menu shortcut reopens the workbench that owns a running turn. Closing the last window lets active and queued turns finish before automatic shutdown.
+
 Composer prefixes: `/<skill-name>` loads a skill, `!command` runs the workspace shell directly, `@path` attaches a file or folder listing, `@diff` attaches Git changes, `#rule` saves a project memory, `/mcp` lists configured MCP prompts.
 
 ## CLI usage
@@ -147,7 +151,7 @@ If `where thinloop` still finds a command afterwards, delete the `thinloop*` fil
 
 ```powershell
 npm ci
-npm test          # 41 tests; Windows with Git Bash installed
+npm test          # Windows with Git Bash installed
 npm pack --dry-run
 ```
 
