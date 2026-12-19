@@ -686,6 +686,7 @@ function field(sLabel, eInput) {
 }
 function openSettings() {
   closeDialog();
+  byId('terminal').hidden = true; // Settings replaces the conversation view; the panel should not linger.
   bSettings = true;
   sModelsProvider ||= currentProfile()?.id ?? '';
   layout(); renderIndex(); void renderSettings();
