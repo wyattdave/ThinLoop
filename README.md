@@ -1,12 +1,16 @@
 # thinloop
 
-A Windows-native, single-tool agent harness with a local web workbench. One `shell` tool, your workspace, and a private UI served from `127.0.0.1` — no sandbox, no cloud middleman; the shell runs with your Windows account's permissions.
+A lightweight CLI focused harness for Windows. One `shell` tool, your workspace, and a private web UI served from `127.0.0.1` - no sandbox, no cloud middleman; the shell runs with your Windows account's permissions.
 
 ## Requirements
 
 - Windows 10/11 and Node.js 22+
-- Optional: Git for Windows — the agent's `shell` tool prefers Git Bash and falls back to native PowerShell (telling the model to use PowerShell syntax) when it is missing. To pin a specific executable, add `"gitBashPath": "D:/Apps/Git/bin/bash.exe"` to `%USERPROFILE%\.myharness\config.json`.
+- Optional: Git for Windows - the agent's `shell` tool prefers Git Bash and falls back to native PowerShell (telling the model to use PowerShell syntax) when it is missing. Git Bash is not bundled (PortableGit is ~300 MB and GPL-licensed); instead thinloop installs it on demand, per-user and without admin rights: **Settings → Shell → Install Git Bash** in the web UI, or `thinloop setup-gitbash` from a terminal (downloads the official PortableGit release into `%LOCALAPPDATA%\thinloop` and pins it via `gitBashPath`). To point at an existing install, add `"gitBashPath": "D:/Apps/Git/bin/bash.exe"` to `%USERPROFILE%\.myharness\config.json`.
 - Optional: GitHub CLI (`gh`) for the GitHub Copilot sign-in.
+
+## Updates
+
+thinloop checks npm for a newer version when it starts (and hourly afterwards). When one is available, a small **↑** badge appears next to the Settings button and the **Update** card at the top of Settings shows the current vs. new version with a link to [npm](https://www.npmjs.com/package/@wyattdave/thinloop) to read the release notes. A globally installed thinloop updates itself with one click (`npm install -g @wyattdave/thinloop@latest`, then restart). npx runs have nothing on disk to update: the card tells you to relaunch with `npx @wyattdave/thinloop@latest web` instead.
 
 ## Install and launch
 
@@ -101,7 +105,7 @@ Run the requested CLI's version command and report the output.
 
 `thinloop trust <folder>` enables that folder's `AGENTS.md`/`CLAUDE.md` instructions and project skills (discovery only — it never restricts shell permissions). Optionally add `%USERPROFILE%\.myharness\tools.json` with one-line CLI notes, or `mcpServers` / custom `commands` entries in `config.json` for MCP prompts and slash-command macros.
 
-Two starter skills install to the global folder on first run: **windows-shell** (Git Bash guidance) and **deploy-setup** — a one-shot checklist for Cloudflare (`wrangler --version`, `wrangler whoami`) and GitHub (`gh --version`, `gh auth status`) deployment readiness that asks before installing anything. A skill whose frontmatter sets `mode: once` is one-shot: its instructions are attached only to the inference turn that invokes it (`/deploy-setup …`) and never persist in the conversation afterwards, so it does not occupy the context window on later turns.
+Two starter skills install to the global folder on first run: **windows-shell** (Git Bash guidance) and **playwright** (zero-MCP browser automation: availability check, one-off temp scripts, headless Chromium with `try/finally` cleanup). A skill whose frontmatter sets `mode: once` is one-shot: its instructions are attached only to the inference turn that invokes it (`/<skill-name> …`) and never persist in the conversation afterwards, so it does not occupy the context window on later turns.
 
 ## Files and folders
 

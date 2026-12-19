@@ -1,0 +1,49 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+
+// All update-check wiring in one place: the published package, the registry
+// document, and the human page for reading release notes.
+export const oPackageInfo = {
+  name: '@wyattdave/thinloop',
+  registry: 'https://registry.npmjs.org/@wyattdave/thinloop',
+  npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop'
+};
+
+export function isNewer(sLatest, sCurrent) {
+  const aLatest = String(sLatest).split('.').map(Number);
+  const aCurrent = String(sCurrent).split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if ((aLatest[i] || 0) !== (aCurrent[i] || 0)) return (aLatest[i] || 0) > (aCurrent[i] || 0);
+  }
+  return false;
+}
+
+// How this instance was launched: a global `thinloop` install can update
+// itself in place; an npx run always fetches fresh, so the "update" is simply
+// relaunching with @latest.
+async function installKind(run) {
+  try {
+    const { stdout } = await run('where.exe', ['thinloop']);
+    return stdout.trim().split(/\r?\n/).some(sLine => /\.(cmd|bat|exe)$/i.test(sLine)) ? 'global' : 'npx';
+  } catch { return 'npx'; }
+}
+
+export async function updateStatus(sCurrent, { fetchImpl = fetch, run = exec } = {}) {
+  let sLatest = null;
+  try {
+    const oResponse = await fetchImpl(oPackageInfo.registry, { headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000) });
+    if (oResponse.ok) sLatest = (await oResponse.json())['dist-tags']?.latest ?? null;
+  } catch { /* Offline or blocked: the card offers a manual retry. */ }
+  return { current: sCurrent, latest: sLatest,
+    upToDate: sLatest === null ? null : !isNewer(sLatest, sCurrent),
+    install: await installKind(run), npmUrl: oPackageInfo.npmUrl };
+}
+
+export async function runGlobalUpdate(run = exec) {
+  const { stdout } = await run('npm.cmd', ['install', '--global', `${oPackageInfo.name}@latest`],
+    { timeout: 600000, windowsHide: true });
+  return stdout;
+}

@@ -6,7 +6,7 @@ import { parse } from 'yaml';
 import { containsPath, harnessHome, readConfig, trustedChain } from './trust.js';
 
 export async function installStarterSkill(sHome = harnessHome) {
-  for (const sName of ['windows-shell', 'deploy-setup']) {
+  for (const sName of ['windows-shell', 'playwright']) {
     const sFolder = path.join(sHome, 'skills', sName);
     await mkdir(sFolder, { recursive: true });
     try {

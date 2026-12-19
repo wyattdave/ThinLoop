@@ -238,6 +238,7 @@ function renderIndex() {
   mailbox(mailboxFolder);
   renderScheduleButton();
   renderSearchProject();
+  byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
   byId('projectPath').textContent = sProject;
   byId('settings').setAttribute('aria-current', String(bSettings));
   renderPicker();
@@ -799,6 +800,61 @@ function goApiKeyDialog(bOpenKeysPage = false) {
     button('Open the key page', () => window.open(oState.opencodeGoKeysUrl, '_blank', 'noopener,noreferrer')), eError, eSave);
   eKey.focus();
 }
+function updateCard() {
+  const oUpdate = oState.update;
+  if (!oUpdate) return section('Update', element('p', 'Checking npm for a newer thinloop…'),
+    button('Check now', async () => { oState.update = await api('check-update'); renderSettings(); }));
+  const sText = oUpdate.upToDate === false ?
+    `Current ${oUpdate.current} → available ${oUpdate.latest}.` + (oUpdate.install === 'npx' ?
+      ' npx runs always fetch the latest: relaunch with npx @wyattdave/thinloop@latest web.' : '') :
+    oUpdate.upToDate === null ? 'The npm registry could not be reached. Retry in a moment.' :
+    `thinloop ${oUpdate.current} is up to date.`;
+  const eRow = element('div');
+  eRow.className = 'row';
+  if (oUpdate.upToDate === false && oUpdate.install === 'global') {
+    const eUpdate = button(`Update to ${oUpdate.latest}`, async () => {
+      eUpdate.disabled = true;
+      eUpdate.textContent = 'Updating…';
+      try {
+        const oResult = await api('update-app');
+        notice(oResult.note);
+        eUpdate.textContent = 'Updated — restart thinloop';
+      } catch (oError) {
+        eUpdate.disabled = false;
+        eUpdate.textContent = `Update to ${oUpdate.latest}`;
+        throw oError;
+      }
+    });
+    eRow.append(eUpdate);
+  }
+  if (oUpdate.upToDate !== true) eRow.append(button('Check now', async () => { oState.update = await api('check-update'); renderSettings(); }));
+  const eLink = element('a', 'View versions on npm');
+  eLink.href = oUpdate.npmUrl;
+  eLink.target = '_blank';
+  eLink.rel = 'noopener noreferrer';
+  return section('Update', element('p', sText), ...(eRow.children.length ? [eRow] : []), eLink);
+}
+function shellCard() {
+  const bBash = oState.shell === 'bash';
+  const eRow = element('div');
+  if (!bBash) {
+    const eInstall = button('Install Git Bash', async () => {
+      eInstall.disabled = true;
+      eInstall.textContent = 'Downloading and installing Git Bash…';
+      try {
+        await api('setup-gitbash');
+        notice('Git Bash installed. The shell tool now uses it.');
+        await index();
+      } finally {
+        eInstall.disabled = false;
+        eInstall.textContent = 'Install Git Bash';
+      }
+    });
+    eRow.append(eInstall);
+  }
+  return section('Shell', element('p', bBash ? 'The shell tool runs Git Bash.' :
+    'The shell tool is using native PowerShell because Git Bash was not found. Install Git for Windows per-user (no admin rights needed) to enable the full Git Bash experience.'), eRow);
+}
 function accountControls(oProfile) {
   if (oProfile.id === 'opencode-go') return goAccountCard(oProfile);
   const eCard = element('div');
@@ -1057,7 +1113,7 @@ async function renderSettings() {
   eCenter.className = 'inlineCheck';
   center.setAttribute('aria-label', 'Center message input while composing');
   eCenter.append(center, 'Center message input while composing');
-  eView.replaceChildren(element('h1', 'Settings'), eAccounts, modelsCard(oProfile), skillsCard(),
+  eView.replaceChildren(element('h1', 'Settings'), updateCard(), shellCard(), eAccounts, modelsCard(oProfile), skillsCard(),
     section('Appearance', field('Theme', eTheme), eCenter), eConversation, eAbout);
   let oData;
   try { oData = await api('skills-list'); }

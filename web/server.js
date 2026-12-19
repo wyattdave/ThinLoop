@@ -10,6 +10,8 @@ import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
 import { runTerminalCommand } from './terminal.js';
+import { installGitBash } from '../tools/setup-gitbash.js';
+import { runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.js';
 import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
@@ -24,13 +26,23 @@ import { selectFolder } from './select-folder.js';
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home) }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
   const oConfig = await readConfig(home);
-  const backend = await resolveShell(oConfig);
+  let backend = await resolveShell(oConfig);
   await installStarterSkill(home);
+  const oUpdate = { status: null, checking: null };
+  function refreshUpdate() {
+    oUpdate.checking = updateStatus(oPackage.version)
+      .then(oStatus => { oUpdate.status = oStatus; publish({ type: 'index' }); return oStatus; })
+      .catch(() => null);
+    return oUpdate.checking;
+  }
+  void refreshUpdate();
+  const oUpdateTimer = setInterval(() => { void refreshUpdate(); }, 3600000);
+  oUpdateTimer.unref();
   const aProjects = [...new Set([await realpath(cwd), ...oConfig.trustedFolders.filter(s => path.relative(home, s) !== ''), ...(oConfig.projects ?? [])])];
   const sSessions = path.join(home, 'sessions');
   const oChats = new Map();
@@ -169,7 +181,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return summary(oChat);
     }
     if (oBody.action === 'state') return { projects: aProjects, drafts, chats: [...oChats.values()].map(summary), model,
-      version: oPackage.version, released: oPackage.released,
+      version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       opencodeGoConnected: Boolean(await readGoAuth(home)), opencodeGoKeysUrl: oOpenCodeGo.keysUrl,
       codexLoginSaved: await readFile(path.join(home, 'auth.json'), 'utf8')
@@ -205,6 +217,26 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             o => oLogins.set(id, { status: 'failed', error: o.message }));
       }
       return oLogins.get(id) ?? { status: 'idle' };
+    }
+    if (oBody.action === 'check-update') {
+      oUpdate.status = await refreshUpdate();
+      if (!oUpdate.status) throw new Error('The npm registry could not be reached. Retry in a moment.');
+      return oUpdate.status;
+    }
+    if (oBody.action === 'update-app') {
+      const oStatus = oUpdate.status ?? await refreshUpdate();
+      if (!oStatus || oStatus.install !== 'global') {
+        throw new Error('This instance was not installed globally (npx runs always fetch fresh). ' +
+          'Relaunch with: npx @wyattdave/thinloop@latest web');
+      }
+      await runGlobalUpdate();
+      return { updated: true, latest: oStatus.latest, note: 'Updated. Restart thinloop to run the new version.' };
+    }
+    if (oBody.action === 'setup-gitbash') {
+      const oResult = await installGitBash(home, { log: () => {} });
+      backend = await resolveShell(await readConfig(home));
+      publish({ type: 'index' });
+      return oResult;
     }
     if (oBody.action === 'opencode-go-key') {
       const aModels = await goSaveApiKey(oBody.key, home);

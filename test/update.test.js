@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isNewer, runGlobalUpdate, updateStatus } from '../web/update.js';
+
+test('version comparison only flags genuinely newer releases', () => {
+  assert.equal(isNewer('0.8.0', '0.7.0'), true);
+  assert.equal(isNewer('1.0.0', '0.9.9'), true);
+  assert.equal(isNewer('0.7.0', '0.7.0'), false);
+  assert.equal(isNewer('0.7.0', '0.8.0'), false);
+  assert.equal(isNewer('0.10.0', '0.9.0'), true);
+});
+
+test('update status reads dist-tags and detects the install kind', async () => {
+  const oGlobal = await updateStatus('0.8.0', {
+    fetchImpl: async sUrl => {
+      assert.equal(sUrl, 'https://registry.npmjs.org/@wyattdave/thinloop');
+      return Response.json({ 'dist-tags': { latest: '0.9.0' } });
+    },
+    run: async (sExe, aArgs) => {
+      assert.deepEqual([sExe, aArgs], ['where.exe', ['thinloop']]);
+      return { stdout: 'C:\\tools\\thinloop\r\nC:\\tools\\thinloop.cmd\r\n' };
+    }
+  });
+  assert.deepEqual(oGlobal, { current: '0.8.0', latest: '0.9.0', upToDate: false, install: 'global',
+    npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop' });
+
+  const oNpx = await updateStatus('0.8.0', {
+    fetchImpl: async () => Response.json({ 'dist-tags': { latest: '0.8.0' } }),
+    run: async () => { throw new Error('not found'); }
+  });
+  assert.equal(oNpx.upToDate, true);
+  assert.equal(oNpx.install, 'npx');
+
+  const oOffline = await updateStatus('0.8.0', {
+    fetchImpl: async () => new Response('unavailable', { status: 503 }),
+    run: async () => { throw new Error('not found'); }
+  });
+  assert.equal(oOffline.latest, null);
+  assert.equal(oOffline.upToDate, null); // Unknown, not silently up to date.
+});
+
+test('the global update runs npm against the scoped package', async () => {
+  const aRuns = [];
+  const sStdout = await runGlobalUpdate(async (sExe, aArgs, oOptions) => {
+    aRuns.push([sExe, aArgs, oOptions.windowsHide]);
+    return { stdout: 'added 1 package' };
+  });
+  assert.deepEqual(aRuns, [['npm.cmd', ['install', '--global', '@wyattdave/thinloop@latest'], true]]);
+  assert.match(sStdout, /added 1 package/);
+});

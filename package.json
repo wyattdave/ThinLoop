@@ -1,11 +1,14 @@
 {
   "name": "@wyattdave/thinloop",
-  "version": "0.7.0",
+  "version": "0.8.1",
+  "publishConfig": {
+    "access": "public"
+  },
   "released": "2026-12-19",
   "type": "module",
   "description": "A Windows-native, single-tool agent CLI",
   "bin": {
-    "thinloop": "./cli.js"
+    "thinloop": "cli.js"
   },
   "files": [
     "cli.js",

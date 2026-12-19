@@ -155,5 +155,7 @@ progress{width:100%;accent-color:var(--accent)}
 @keyframes spin{to{transform:rotate(360deg)}}
 .inlineError{color:#e06c60;margin:0}
 :root[data-theme=light] .inlineError{color:#b3261e}
+#updateDot{display:inline-block;margin-left:8px;font:11px Consolas,monospace;color:var(--accent);border:1px solid var(--accent);border-radius:50%;width:15px;height:15px;line-height:13px;text-align:center;padding:0;vertical-align:middle}
+.card a{color:var(--accent)}
 .statusPill{display:inline-block;font:11px Consolas,monospace;border:1px solid var(--line);border-radius:10px;padding:1px 8px;color:var(--muted)}
 .statusPill.on{border-color:var(--accent);color:var(--accent)}

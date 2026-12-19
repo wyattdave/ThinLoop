@@ -1,7 +1,7 @@
 {
   "name": "thinloop",
   "short_name": "thinloop",
-  "description": "One shell. Your workspace.",
+  "description": "Lightweight CLI focused harness",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#151617",

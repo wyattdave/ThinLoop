@@ -171,6 +171,35 @@ test('Start Menu shortcut launches the web UI and can be removed', { skip: proce
   await assert.rejects(stat(sMenu), oError => oError.code === 'ENOENT');
 });
 
+test('state exposes shell backend and update status; npx runs cannot self-update', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-update-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  const { server, url } = await startWeb({ port: 0, home: sHome, cwd: sProject, pickFolder: async () => null,
+    updateStatus: async () => ({ current: '0.8.0', latest: '0.9.0', upToDate: false, install: 'npx',
+      npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop' }) });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const call = async (action, oFields = {}, iStatus = 200) => {
+    const oResponse = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}` },
+      body: JSON.stringify({ action, project: sProject, ...oFields }) });
+    const oData = await oResponse.json();
+    assert.equal(oResponse.status, iStatus, JSON.stringify(oData));
+    return oData;
+  };
+  let oState;
+  for (let iAttempt = 0; iAttempt < 50 && !oState?.update; iAttempt++) {
+    oState = await call('state');
+    if (!oState.update) await delay(100);
+  }
+  assert.equal(oState.update.latest, '0.9.0');
+  assert.equal(oState.update.upToDate, false);
+  assert.ok(['bash', 'powershell'].includes(oState.shell), oState.shell);
+  const oRefusal = await call('update-app', {}, 400);
+  assert.match(oRefusal.error, /npx @wyattdave\/thinloop@latest/);
+});
+
 test('the bottom terminal runs PowerShell and keeps its working directory', { skip: process.platform !== 'win32' }, async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-term-'));
   t.after(() => rm(sHome, { recursive: true, force: true }));

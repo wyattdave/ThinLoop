@@ -26,7 +26,7 @@ async function main() {
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open]\nthinloop startmenu [remove]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open]\nthinloop startmenu [remove]\nthinloop setup-gitbash\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -56,7 +56,13 @@ async function main() {
     }
     return;
   }
-  if (positionals.length && !((['skills', 'web'].includes(sAction) && positionals.length === 1) ||
+  if (sAction === 'setup-gitbash' && positionals.length === 1) {
+    const { installGitBash } = await import('./tools/setup-gitbash.js');
+    const oResult = await installGitBash(harnessHome, { log: sMessage => console.log(sMessage) });
+    console.log(`Git Bash installed: ${oResult.bashPath}\nThe shell tool uses it on the next start, or immediately in a restarted thinloop web.`);
+    return;
+  }
+  if (positionals.length && !((['skills', 'web', 'setup-gitbash'].includes(sAction) && positionals.length === 1) ||
       (sAction === 'startmenu' && positionals.length <= 2))) throw new Error('Unknown arguments; see --help.');
   if (sAction !== 'web') await installStarterSkill();
   if (sAction === 'skills') {
