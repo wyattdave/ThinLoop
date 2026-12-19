@@ -38,15 +38,16 @@ export function responseInput(aMessages) {
   });
 }
 
-export function responsesProvider(sModel, getCredentials = credentials, { url = 'https://chatgpt.com/backend-api/codex/responses', headers = {}, effort } = {}) {
+export function responsesProvider(sModel, getCredentials = credentials, { url = 'https://chatgpt.com/backend-api/codex/responses', headers = {}, effort, supportsSummary = aEfforts.includes(effort) } = {}) {
   return {
-    async *stream({ messages, tools }) {
+    async *stream({ messages, tools, showSummary = false }) {
       const oAuth = await getCredentials();
+      const reasoning = { ...(aEfforts.includes(effort) && { effort }), ...(showSummary && supportsSummary && { summary: 'auto' }) };
       const oResponse = await fetch(url, {
         method: 'POST', redirect: 'error',
         headers: { ...headers, ...accountHeaders(oAuth), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ model: expand(sModel), stream: true, store: false,
-          ...(aEfforts.includes(effort) && { reasoning: { effort } }),
+          ...(Object.keys(reasoning).length && { reasoning }),
           instructions: messages.filter(o => o.role === 'system').map(o => o.content).join('\n'),
           input: responseInput(messages), tools: tools.map(o => ({ type: 'function', ...o.function })) })
       });
@@ -57,6 +58,7 @@ export function responsesProvider(sModel, getCredentials = credentials, { url = 
       }
       for await (const sEvent of eventData(oResponse.body)) {
         const oEvent = JSON.parse(sEvent);
+        if (showSummary && oEvent.type === 'response.reasoning_summary_text.delta') yield { summaryDelta: oEvent.delta };
         if (oEvent.type === 'response.output_text.delta') yield { textDelta: oEvent.delta };
         if (oEvent.type === 'response.output_item.done' && oEvent.item.type === 'function_call') {
           const { name, arguments: sArgs, call_id } = oEvent.item;

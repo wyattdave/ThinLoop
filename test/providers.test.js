@@ -15,20 +15,23 @@ test('Codex maps transcript, tool calls and usage across Responses SSE', async t
     const oBody = JSON.parse(oRequest.body);
     assert.equal(oBody.tools[0].name, 'shell');
     assert.equal(oBody.instructions, 'runtime');
+    assert.deepEqual(oBody.reasoning, { summary: 'auto' });
     assert.equal(oBody.input.at(-1).type, 'function_call_output');
     const aEvents = [
+      { type: 'response.reasoning_summary_text.delta', delta: 'Checking the workspace.' },
       { type: 'response.output_text.delta', delta: 'hello' },
       { type: 'response.output_item.done', item: { type: 'function_call', name: 'shell', arguments: '{}', call_id: 'second' } },
       { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 9 } } }
     ];
     return new Response(aEvents.map(o => `data: ${JSON.stringify(o)}\n\n`).join(''));
   });
-  const oProvider = responsesProvider('test', async () => ({ accessToken: 'fixture' }));
+  const oProvider = responsesProvider('test', async () => ({ accessToken: 'fixture' }), { supportsSummary: true });
   const aEvents = await Array.fromAsync(oProvider.stream({
     messages: [{ role: 'system', content: 'runtime' }, { role: 'user', content: 'test' },
       { role: 'assistant', tool_calls: [{ id: 'first', function: { name: 'powershell', arguments: '{}' } }] },
-      { role: 'tool', tool_call_id: 'first', content: '{}' }], tools: [shellTool]
+      { role: 'tool', tool_call_id: 'first', content: '{}' }], tools: [shellTool], showSummary: true
   }));
+  assert.deepEqual(aEvents.shift(), { summaryDelta: 'Checking the workspace.' });
   assert.equal(aEvents[0].textDelta, 'hello');
   assert.equal(aEvents[1].toolCall.id, 'second');
   assert.deepEqual(aEvents[2].usage, { prompt_tokens: 12, completion_tokens: 9 });

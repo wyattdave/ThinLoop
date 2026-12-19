@@ -6,7 +6,7 @@ export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
 }
 
-async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onTool, onMeter, onResult, takeSteering }) {
+async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onTool, onMeter, onResult, takeSteering }) {
   const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
@@ -52,7 +52,8 @@ async function executeTurn({ session, provider, task, userContent = null, resume
       let sText = '';
       let oUsage;
       try {
-        for await (const oEvent of provider.stream({ messages: aWire, tools: [tool] })) {
+        for await (const oEvent of provider.stream({ messages: aWire, tools: [tool], showSummary: Boolean(onSummary) })) {
+          if (oEvent.summaryDelta) onSummary?.(oEvent.summaryDelta);
           if (oEvent.textDelta) {
             sText += oEvent.textDelta;
             onText(oEvent.textDelta);

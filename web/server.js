@@ -125,7 +125,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function appendLive(oChat, type, text, images = null) {
     oChat.sequence = (oChat.sequence ?? 0) + 1;
     const oLast = oChat.live.at(-1);
-    if (type === 'text' && oLast?.type === type) oLast.text += text;
+    if ((type === 'text' || type === 'summary') && oLast?.type === type) oLast.text += text;
     else oChat.live.push({ type, text, ...(images?.length && { images }) });
     publish({ id: oChat.id, type, text, sequence: oChat.sequence, ...(images?.length && { images }) });
   }
@@ -151,6 +151,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           } else {
             const reply = await runTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend,
             onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
+            onSummary: s => appendLive(oChat, 'summary', s),
             onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
             onMeter: o => {
               oChat.meter = o;
