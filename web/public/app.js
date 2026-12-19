@@ -402,9 +402,8 @@ function markdownBlocks(sSource) {
 function display(sType, sText, bContinue = false) {
   const eThread = byId('thread');
   const eCanvas = byId('canvas');
-  if (sType === 'result' || sType === 'command') {
-    byId('output').append(document.createTextNode(`${sType === 'command' ? '> ' : ''}${sText}\n`));
-  }
+  // Model shell activity stays in the conversation thread; the terminal
+  // panel is the user's own PowerShell session and stays clean.
   if (sType === 'result') return;
   const eLast = eThread.lastElementChild;
   const bScroll = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
