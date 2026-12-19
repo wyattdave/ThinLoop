@@ -9,7 +9,8 @@ import { promisify } from 'node:util';
 import { mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWeb } from '../web/server.js';
-import { openAppWindow } from '../web/launch.js';
+import { workspaceIndex } from '../web/workspace.js';
+import { launchWorkbench, openAppWindow } from '../web/launch.js';
 import { startMenuShortcut } from '../web/startmenu.js';
 
 const exec = promisify(execFile);
@@ -158,11 +159,13 @@ test('hiding a project archives its chats until a new conversation brings back t
   assert.equal((await second.call('unarchive', { id: previous })).archived, false);
 });
 
-test('shortcut servers wait for reconnects and stop after the final UI stream closes', { timeout: 20000 }, async t => {
+test('shortcut servers keep active turns available for reconnect and stop when idle', { timeout: 30000 }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-idle-'));
   t.after(() => rm(home, { recursive: true, force: true }));
+  const gate = Promise.withResolvers();
+  const provider = { async *stream() { await gate.promise; yield { textDelta: 'Finished.' }; } };
   const services = await Promise.all([true, false].map(stopWhenClosed =>
-    startWeb({ port: 0, home, stopWhenClosed, updateStatus: async () => null })));
+    startWeb({ port: 0, home, model: 'fixture', provider, stopWhenClosed, updateStatus: async () => null })));
   t.after(() => services.forEach(({ server }) => { server.close(); server.closeAllConnections(); }));
   async function connect(url) {
     const { origin, hash } = new URL(url);
@@ -175,8 +178,17 @@ test('shortcut servers wait for reconnects and stop after the final UI stream cl
   const [shortcut, ordinary] = services;
   const original = await connect(shortcut.url);
   const terminal = await connect(ordinary.url);
+  const { origin, hash } = new URL(shortcut.url);
+  const call = async body => (await fetch(`${origin}/api`, { method: 'POST',
+    headers: { Authorization: `Bearer ${hash.slice(1)}` }, body: JSON.stringify(body) })).json();
+  const { id } = await call({ action: 'send', project: (await call({ action: 'state' })).projects[0], task: 'keep working' });
+  assert.ok(id);
   await original.cancel();
   await terminal.cancel();
+  try {
+    await delay(8300);
+    assert.equal((await call({ action: 'detail', id })).busy, true);
+  } finally { gate.resolve(); }
   const reopened = await connect(shortcut.url);
   await delay(8200);
   assert.ok(shortcut.server.listening);
@@ -326,4 +338,140 @@ test('the bottom terminal runs PowerShell and keeps its working directory', { sk
   const oFail = await call({ action: 'terminal', command: 'exit 7' });
   assert.equal(oFail.exitCode, 7);
   assert.equal(path.relative(sHome, oFail.cwd), ''); // A failing line keeps the directory.
+});
+
+test('pasted images ride the transcript and reach the provider as content parts', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-images-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sPng = 'data:image/png;base64,iVBORw0KGgo=';
+  const aSeen = [];
+  const provider = { async *stream({ messages }) {
+    aSeen.push(messages);
+    yield { textDelta: 'Seen.' };
+  } };
+  const { url, server } = await startWeb({ provider, port: 0, home: sHome, cwd: process.cwd(), model: 'fixture' });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const headers = { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' };
+  const call = async oBody => {
+    const oResponse = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers, body: JSON.stringify(oBody) });
+    const oData = await oResponse.json();
+    assert.equal(oResponse.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+  const project = (await call({ action: 'state' })).projects[0];
+  const { id } = await call({ action: 'send', project, task: 'What is in @image-1?', images: [{ url: sPng }] });
+  for (let i = 0; i < 100; i++) {
+    const oDetail = await call({ action: 'detail', id });
+    if (!oDetail.busy) break;
+    await delay(20);
+  }
+  const aMessages = (await call({ action: 'detail', id })).messages;
+  const message = aMessages.find(o => o.images);
+  assert.equal(message.content, 'What is in @image-1?');
+  assert.deepEqual(message.images, [{ url: sPng }]);
+  const oLast = aSeen.at(-1).find(o => Array.isArray(o.content));
+  assert.ok(Array.isArray(oLast.content));
+  assert.deepEqual(oLast.content.at(-1), { type: 'image_url', image_url: { url: sPng } });
+  await assert.rejects(() => call({ action: 'send', id, task: 'What is in @image-1?' }), /paste the image again/);
+  await assert.rejects(() => call({ action: 'send', id, task: 'nope', images: [{ url: 'https://example.com/cat.png' }] }),
+    /PNG, JPEG, WebP or GIF/);
+  await assert.rejects(() => call({ action: 'send', id, task: 'nope', images: Array.from({ length: 9 }, () => ({ url: sPng })) }),
+    /eight/);
+});
+
+test('the @ file picker index skips noise and stays inside the project', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-index-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sProject = path.join(sHome, 'Workspace');
+  const put = async sRel => mkdir(path.dirname(path.join(sProject, sRel)), { recursive: true })
+    .then(() => writeFile(path.join(sProject, sRel), 'x'));
+  for (const sRel of ['README.md', 'web/public/app.js', 'web/public/index.html', 'core/loop.js', 'package.json',
+    'package-lock.json', 'node_modules/express/index.js', '.git/config', 'build/app.min.js', 'logo.svg', 'docs/guide.pdf']) {
+    await put(sRel);
+  }
+  const aIndex = await workspaceIndex(sProject);
+  const aNames = aIndex.map(o => o.file);
+  assert.deepEqual(aNames, ['core/loop.js', 'logo.svg', 'package.json', 'README.md',
+    'web/public/app.js', 'web/public/index.html']);
+  const aServer = await (async () => {
+    const provider = { async *stream() { yield { textDelta: 'ok' }; } };
+    const { url, server } = await startWeb({ provider, port: 0, home: sHome, cwd: sProject, model: 'fixture' });
+    t.after(() => { server.closeAllConnections(); server.close(); });
+    const oUrl = new URL(url);
+    const r = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}` },
+      body: JSON.stringify({ action: 'workspace-files', project: sProject }) });
+    assert.equal(r.status, 200);
+    return r.json();
+  })();
+  assert.deepEqual(aServer, aIndex);
+});
+
+test('a queued image message survives the steer/requeue path with its images', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-steerimg-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sPng = 'data:image/png;base64,iVBORw0KGgo=';
+  const aSeen = [];
+  const oGate = Promise.withResolvers();
+  let i = 0;
+  const provider = { async *stream({ messages }) {
+    aSeen.push(messages);
+    if (++i === 1) { await oGate.promise; }
+    yield { textDelta: 'done' };
+  } };
+  const { url, server } = await startWeb({ provider, port: 0, home: sHome, cwd: process.cwd(), model: 'fixture' });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const headers = { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' };
+  const call = async oBody => {
+    const oResponse = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers, body: JSON.stringify(oBody) });
+    const oData = await oResponse.json();
+    assert.equal(oResponse.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+  const project = (await call({ action: 'state' })).projects[0];
+  const { id } = await call({ action: 'send', project, task: 'first' });
+  await delay(100);
+  try { await call({ action: 'send', id, task: 'look at @image-1', images: [{ url: sPng }] }); }
+  finally { oGate.resolve(); }
+  for (let iAttempt = 0; iAttempt < 200; iAttempt++) {
+    if (!(await call({ action: 'detail', id })).busy) break;
+    await delay(20);
+  }
+  const aDetail = await call({ action: 'detail', id });
+  const aUser = aDetail.messages.filter(o => o.role === 'user');
+  assert.equal(aUser.at(-1).content, 'look at @image-1');
+  assert.deepEqual(aUser.at(-1).images, [{ url: sPng }]);
+  const oSteered = aSeen.at(-1).find(o => o.role === 'user' && Array.isArray(o.content));
+  assert.equal(oSteered.content.at(0).text, 'look at @image-1');
+  assert.deepEqual(oSteered.content.at(-1).image_url, { url: sPng });
+});
+
+test('drafts can be discarded through the mail action endpoint', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-draftdel-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const { url, server } = await startWeb({ port: 0, home: sHome, updateStatus: async () => null });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const call = async oBody => {
+    const oResponse = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`,
+      'Content-Type': 'application/json' }, body: JSON.stringify(oBody) });
+    return { status: oResponse.status, data: await oResponse.json() };
+  };
+  const project = (await call({ action: 'state' })).data.projects[0];
+  const draft = (await call({ action: 'draft', project, task: 'to delete' })).data;
+  assert.equal((await call({ action: 'discard-draft', project, key: draft.key })).status, 200);
+  const oState = (await call({ action: 'state' })).data;
+  assert.deepEqual(oState.drafts, []);
+  assert.equal((await call({ action: 'discard-draft', project, key: draft.key })).status, 200);
+});
+
+test('a second shortcut opens the owning workbench', { skip: process.platform !== 'win32' }, async t => {
+  const server = new EventEmitter();
+  const home = `test-${process.pid}`;
+  const windows = [];
+  t.after(() => server.emit('close'));
+  await launchWorkbench(home, async () => ({ server, url: 'private-url' }), url => windows.push(url));
+  await launchWorkbench(home, () => assert.fail('started a second server'), () => assert.fail('wrong owner'));
+  assert.deepEqual(windows, ['private-url', 'private-url']);
 });

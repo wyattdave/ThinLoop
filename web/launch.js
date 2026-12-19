@@ -1,6 +1,41 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import path from 'node:path';
+import { createConnection, createServer } from 'node:net';
+import { createHash } from 'node:crypto';
+
+// A second Start Menu launch asks the owner to open its own private URL.
+// The listener never sends a workbench token across the pipe.
+export async function launchWorkbench(sHome, start, openWindow = openAppWindow) {
+  const sKey = createHash('sha256').update(sHome).digest('hex').slice(0, 32);
+  const sPipe = `\\\\.\\pipe\\thinloop-workbench-${sKey}`;
+  const ready = Promise.withResolvers();
+  const listener = createServer(async socket => {
+    socket.on('error', () => {});
+    try { await openWindow((await ready.promise).url); socket.end('opened'); }
+    catch { socket.end('failed'); }
+  });
+  listener.listen(sPipe);
+  try { await once(listener, 'listening'); }
+  catch (error) {
+    if (error.code !== 'EADDRINUSE') throw error;
+    const client = createConnection(sPipe);
+    let reply = '';
+    for await (const data of client) reply += data;
+    if (reply !== 'opened') throw new Error('Could not reopen the running workbench.');
+    return;
+  }
+  try {
+    const workbench = await start();
+    workbench.server.once('close', () => listener.close());
+    ready.resolve(workbench);
+    await openWindow(workbench.url);
+  } catch (error) {
+    ready.resolve(null);
+    listener.close();
+    throw error;
+  }
+}
 
 const aEdgeLocations = ['ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA']
   .map(sKey => process.env[sKey] && path.join(process.env[sKey], 'Microsoft', 'Edge', 'Application', 'msedge.exe'));

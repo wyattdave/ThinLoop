@@ -105,8 +105,13 @@ async function main() {
   let selection = registry.default;
   if (sAction === 'web') {
     const { startWeb } = await import('./web/server.js');
-    const { url } = await startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'] });
-    const sStop = values['stop-when-closed'] ? 'Closing the last web UI window stops the local server.' : 'Ctrl+C stops the local server.';
+    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'] });
+    if (process.platform === 'win32' && values['stop-when-closed'] && !values['no-open']) {
+      const { launchWorkbench } = await import('./web/launch.js');
+      return launchWorkbench(harnessHome, start);
+    }
+    const { url } = await start();
+    const sStop = values['stop-when-closed'] ? 'Closing the last window stops the server once active turns finish.' : 'Ctrl+C stops the local server.';
     if (values['no-open']) {
       console.log(`UI launch skipped (--no-open).\nOpen ${url}\n${sStop}`);
     } else {

@@ -24,7 +24,13 @@ export function responseInput(aMessages) {
   return aMessages.flatMap(oMessage => {
     if (oMessage.role === 'system') return [];
     if (oMessage.role === 'tool') return [{ type: 'function_call_output', call_id: oMessage.tool_call_id, output: oMessage.content }];
-    const aItems = oMessage.content ? [{ role: oMessage.role, content: oMessage.content }] : [];
+    // A user message may carry pasted images as OpenAI-style content parts.
+    const content = Array.isArray(oMessage.content)
+      ? oMessage.content.map(oPart => oPart.type === 'image_url'
+        ? { type: 'input_image', image_url: oPart.image_url.url }
+        : { type: 'input_text', text: oPart.text })
+      : oMessage.content;
+    const aItems = content ? [{ role: oMessage.role, content }] : [];
     for (const oCall of oMessage.tool_calls ?? []) {
       aItems.push({ type: 'function_call', call_id: oCall.id, ...oCall.function });
     }

@@ -7,6 +7,32 @@ import { containsPath } from '../core/trust.js';
 
 const exec = promisify(execFile);
 
+const sSkipFolder = /^(?:\$RECYCLE\.BIN|System Volume Information|node_modules|[.](?:git|hg|svn|next|cache|venv|env|venvs?))$/i;
+const sSkipFile = /(?:^package-lock\.json|^pnpm-lock\.yaml|\.lock|\.min\.(?:js|css)|\.(?:map|exe|dll|obj|zip|gz|msi|pdf|woff2?|png|jpe?g|gif|webp|wasm|node))$/i;
+
+// Bound autocomplete results and never follow links outside the workspace.
+export async function workspaceIndex(sRoot, iLimit = 4000) {
+  const aFiles = [];
+  async function scan(sDirectory, sPrefix) {
+    const aEntries = await readdir(sDirectory, { withFileTypes: true }).catch(() => []);
+    aEntries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const oEntry of aEntries) {
+      if (aFiles.length >= iLimit) return;
+      const sName = oEntry.name;
+      if (oEntry.isDirectory()) {
+        if (sSkipFolder.test(sName)) continue;
+        const sSub = path.join(sDirectory, sName);
+        await scan(sSub, sPrefix ? `${sPrefix}/${sName}` : sName);
+      } else {
+        if (!oEntry.isFile() || sSkipFile.test(sName)) continue;
+        aFiles.push({ name: sName, file: sPrefix ? `${sPrefix}/${sName}` : sName });
+      }
+    }
+  }
+  await scan(await realpath(sRoot), '');
+  return aFiles;
+}
+
 // Launch the file in VS Code when it is installed, otherwise fall back to Notepad.
 async function openInEditor(sPath) {
   const aCandidates = ['LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)']

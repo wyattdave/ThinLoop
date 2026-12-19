@@ -16,7 +16,7 @@ import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { runTurn } from '../core/loop.js';
-import { workspaceAction } from './workspace.js';
+import { workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
 import { copilotAccount, copilotLogin } from '../providers/copilot.js';
 import { providerRegistry } from '../providers/registry.js';
@@ -48,6 +48,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function scheduleShutdown(iDelay) {
     clearTimeout(oIdleTimer);
     oIdleTimer = setTimeout(() => {
+      if (oClients.size) return;
+      if ([...oChats.values()].some(oChat => oChat.busy)) {
+        scheduleShutdown(8000);
+        return;
+      }
       oServer.close();
       oServer.closeAllConnections();
     }, iDelay);
@@ -88,7 +93,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       archived: archived.has(oChat.id),
       busy: oChat.busy, babysit: oChat.babysit, status: oChat.busy ? 'Working' :
         drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
-        oChat.error || oChat.meter?.status === 'failed' || oChat.needsInput ? 'Needs input' : 'Completed',
+        oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
       queued: oChat.queue.length, steering: oChat.steer.length };
   }
   const aSessionIds = await readdir(sSessions).catch(oError => {
@@ -107,7 +112,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !(i === 1 &&
         /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(m.content)));
       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated);
-      oChat.needsInput = /\?\s*$/.test(aMessages.at(-1)?.content ?? '');
+      oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && /\?\s*$/.test(aMessages.at(-1).content ?? '');
       const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
       if (sMeters.trim()) {
         const meters = sMeters.trim().split('\n').map(line => JSON.parse(line));
@@ -117,24 +122,24 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     } catch (oError) { console.error(`Skipping session ${id}: ${oError.message}`); }
   }
   for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
-  function appendLive(oChat, type, text) {
+  function appendLive(oChat, type, text, images = null) {
     oChat.sequence = (oChat.sequence ?? 0) + 1;
     const oLast = oChat.live.at(-1);
     if (type === 'text' && oLast?.type === type) oLast.text += text;
-    else oChat.live.push({ type, text });
-    publish({ id: oChat.id, type, text, sequence: oChat.sequence });
+    else oChat.live.push({ type, text, ...(images?.length && { images }) });
+    publish({ id: oChat.id, type, text, sequence: oChat.sequence, ...(images?.length && { images }) });
   }
   async function drain(oChat) {
     oChat.busy = true;
     try {
       while (oChat.queue.length) {
-        const { task: sTask, selection, shell, resume, ephemeral } = oChat.queue.shift();
+        const { task: sTask, userContent, selection, shell, resume, ephemeral } = oChat.queue.shift();
         let paused = false;
         oChat.live = [];
         oChat.error = '';
         try {
           oChat.base = await oChat.session.read();
-          appendLive(oChat, 'user', sTask);
+          appendLive(oChat, 'user', sTask, userContent?.images);
           publish({ type: 'refresh', id: oChat.id });
           const bFixed = provider && selection.provider === registry.default.provider && selection.model === registry.default.model;
           if (shell) {
@@ -144,7 +149,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               await oChat.session.append([{ role: 'user', content: sTask }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
             });
           } else {
-            const reply = await runTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, resume, ephemeral, backend,
+            const reply = await runTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend,
             onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
             onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
             onMeter: o => {
@@ -153,7 +158,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             },
             takeSteering: () => {
               const aTasks = oChat.steer.splice(0);
-              aTasks.forEach(s => appendLive(oChat, 'user', s));
+              aTasks.forEach(o => appendLive(oChat, 'user', o.content ?? o, o.images));
               return aTasks;
             }
           });
@@ -173,7 +178,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             }
           }
         }
-        oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task, selection })));
+        oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task: task.content ?? task, userContent: typeof task === 'string' ? undefined : task, selection })));
         oChat.updated = Date.now();
         if (paused) break;
       }
@@ -183,6 +188,25 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.base = null;
       publish({ type: 'refresh', id: oChat.id });
     }
+  }
+  // Pasted images arrive as data: URLs from the workbench composer. Allow only
+  // the types providers accept as vision input, and cap both count and size.
+  function validateImages(aImages) {
+    if (aImages == null) return [];
+    if (!Array.isArray(aImages)) throw new Error('Images must be an array.');
+    if (!aImages.length) return [];
+    if (aImages.length > 8) throw new Error('Attach up to eight images per message.');
+    let iTotal = 0;
+    return aImages.map(oImage => {
+      const sUrl = typeof oImage === 'object' && oImage !== null && typeof oImage.url === 'string' ? oImage.url : '';
+      const oMatch = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/]+={0,2})$/.exec(sUrl);
+      if (!oMatch) throw new Error('Each attachment must be a PNG, JPEG, WebP or GIF image.');
+      const iBytes = Buffer.byteLength(oMatch[2], 'base64');
+      if (iBytes > 10 * 1024 * 1024) throw new Error('Each image must be under 10 MB.');
+      iTotal += iBytes;
+      if (iTotal > 12 * 1024 * 1024) throw new Error('Attachments together must stay under 12 MB.');
+      return { url: sUrl };
+    });
   }
   async function action(oBody) {
     let oChat = oChats.get(oBody.id);
@@ -365,7 +389,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (oBody.runAt && (!Number.isFinite(oBody.runAt) || oBody.runAt <= Date.now())) throw new Error('Choose a future time.');
       if (oBody.runAt && /^\/(?:skills|help|model|theme|context|undo|clear|quit|mcp)(?:\s|$)/.test(oBody.task.trim())) throw new Error('This command is interactive; save it as an unscheduled draft.');
       const draft = { key: oBody.key || randomUUID(), project: sProject, id: oBody.id || '', task: oBody.task,
-        ...selection, updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
+        ...selection, ...(oBody.images?.length && { images: validateImages(oBody.images) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
       await editDrafts(rows => {
         if (oBody.key && !rows.some(row => row.key === oBody.key)) throw new Error('Draft already dispatched or removed.');
         return [...rows.filter(row => row.key !== draft.key), draft];
@@ -382,6 +406,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { opened: true, folder };
     }
     if (oBody.action === 'skills-list') return listSkills(sProject, home);
+    if (oBody.action === 'workspace-files') return workspaceIndex(sProject);
     if (oBody.action === 'skills-save') return { file: await saveSkill(home, sProject, oBody) };
     if (oBody.action === 'skills-delete') { await deleteSkill(home, sProject, oBody.file); return { deleted: true }; }
     if (oBody.action === 'skills-import') return { file: await importSkill(home, sProject, { scope: oBody.scope, source: oBody.folder }) };
@@ -395,6 +420,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.id && !oChat) throw new Error('Unknown conversation.');
     let sTask = oBody.task?.trim();
     if (!sTask) throw new Error('Enter a message.');
+    const aImages = validateImages(oBody.images);
     const selection = registry?.selection(oBody.provider, oBody.model, oBody.effort);
     let oDiscovery;
     if (!oChat || sTask.startsWith('/')) oDiscovery = await discover(sProject, home);
@@ -428,8 +454,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { notice: 'Project memory saved for future turns.' };
     } else if (!sTask.startsWith('!')) {
       const mentions = [...sTask.matchAll(/(?:^|\s)@(?:"([^"]+)"|([^\s@]+))/g)];
-      if (mentions.length > 12) throw new Error('Attach up to twelve workspace paths.');
-      for (const [, quoted, plain] of mentions) {
+      const paths = mentions.filter(([, , plain]) => {
+        const token = /^image-(\d+)[.,!?:;)]*$/.exec(plain ?? '');
+        if (!token) return true;
+        if (Number(token[1]) < 1 || Number(token[1]) > aImages.length) throw new Error('Missing attachment: paste the image again.');
+        return false;
+      });
+      if (paths.length > 12) throw new Error('Attach up to twelve workspace paths.');
+      for (const [, quoted, plain] of paths) {
         const file = quoted || plain;
         if (file === 'diff') { sTask += `\n\nGit diff:\n${(await workspaceAction(sProject, { action: 'changes' })).slice(0, 65536)}`; continue; }
         const resource = /^mcp:([\w-]+):(.+)$/.exec(file);
@@ -481,9 +513,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id)) {
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
     }
-    if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(sTask);
-    else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, selection, resume: true, ephemeral: sEphemeral });
-    else oChat.queue.push({ task: sTask, selection, shell, ephemeral: sEphemeral });
+    const oUser = { content: sTask, ...(aImages.length && { images: aImages }) };
+    if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(aImages.length ? oUser : sTask);
+    else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
+    else oChat.queue.push({ task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral });
     if (!oChat.busy) void drain(oChat).catch(error => { oChat.error = error.message; publish({ type: 'refresh', id: oChat.id }); });
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);
@@ -505,7 +538,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
     try {
       if (req.method === 'GET' && oAssets.has(req.url)) {
         const [sFile, sType] = oAssets.get(req.url);
@@ -528,7 +561,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       let iSize = 0;
       for await (const oChunk of req) {
         iSize += oChunk.length;
-        if (iSize > 1024 * 1024) throw new Error('Request too large.');
+        if (iSize > 20 * 1024 * 1024) throw new Error('Request too large.'); // One image can exceed 1 MB.
         aChunks.push(oChunk);
       }
       const oResult = await action(JSON.parse(Buffer.concat(aChunks).toString()));
