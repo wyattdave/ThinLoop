@@ -12,15 +12,15 @@ export function shortcutPath() {
 }
 
 // A Start Menu icon that launches the harness: the shortcut runs `thinloop web`
-// (or `npx thinloop web` when the package is not installed globally) in a
-// minimized console, which starts the server and opens the Edge app window.
+// (or `npx @wyattdave/thinloop web` when the package is not installed globally)
+// in a minimized console, which starts the server and opens the Edge app window.
 export async function startMenuShortcut(mode = 'create', { menuPath = shortcutPath(), run = exec, where = exec } = {}) {
   if (process.platform !== 'win32') throw new Error('Start Menu shortcuts require Windows.');
   if (mode === 'remove') {
     await rm(menuPath, { force: true });
     return { removed: true, path: menuPath };
   }
-  let sCommand = 'npx thinloop web';
+  let sCommand = 'npx @wyattdave/thinloop web';
   try {
     const { stdout } = await where('where.exe', ['thinloop']);
     // where.exe lists the extensionless Git Bash shim first; cmd.exe can only

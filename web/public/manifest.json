@@ -1,6 +1,6 @@
 {
-  "name": "ThinLoop",
-  "short_name": "ThinLoop",
+  "name": "thinloop",
+  "short_name": "thinloop",
   "description": "One shell. Your workspace.",
   "start_url": "/",
   "display": "standalone",

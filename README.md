@@ -1,4 +1,4 @@
-# ThinLoop
+# thinloop
 
 A Windows-native, single-tool agent harness with a local web workbench. One `shell` tool, your workspace, and a private UI served from `127.0.0.1` — no sandbox, no cloud middleman; the shell runs with your Windows account's permissions.
 
@@ -10,16 +10,18 @@ A Windows-native, single-tool agent harness with a local web workbench. One `she
 
 ## Install and launch
 
-Nothing installed? Run it straight from npm — the server starts and a **standalone Edge app window** (no tabs or address bar) opens automatically:
+Nothing installed? Run it straight from npm - the server starts and a **standalone Edge app window** (no tabs or address bar) opens automatically:
 
 ```powershell
-npx thinloop web
+npx @wyattdave/thinloop web
 ```
+
+The package is **scoped** (`@wyattdave/thinloop`), so the installed command is simply `thinloop`. (Never `npx thinloop` without the scope - that name belongs to a different package on npm.)
 
 Or install it globally:
 
 ```powershell
-npm i -g thinloop
+npm i -g @wyattdave/thinloop
 thinloop web
 ```
 
@@ -28,16 +30,16 @@ Both bind to `127.0.0.1:4321` (falling back to later ports if busy) and print a 
 **Start Menu icon** — create a clickable shortcut that starts the server and opens the standalone window:
 
 ```powershell
-thinloop startmenu        # adds ThinLoop to the Start Menu
+thinloop startmenu        # adds thinloop to the Start Menu
 thinloop startmenu remove # removes it
 ```
 
-The shortcut prefers an installed copy and falls back to `npx thinloop web`, in a minimized console — the Edge app window is the UI.
+The shortcut prefers an installed copy and falls back to `npx @wyattdave/thinloop web`, in a minimized console - the Edge app window is the UI.
 
 **Other launch modes:**
 
 ```powershell
-npx -c "thinloop web --no-open"   # headless: skip opening a window (npm swallows the flag without -c)
+npx --package=@wyattdave/thinloop -c "thinloop web --no-open"   # headless: skip opening a window
 thinloop                         # interactive terminal CLI
 thinloop -p "Report the Node version using Git Bash."   # headless one-shot
 ```
@@ -103,7 +105,7 @@ Two starter skills install to the global folder on first run: **windows-shell** 
 
 ## Files and folders
 
-Everything ThinLoop keeps lives under `%USERPROFILE%\.myharness`:
+Everything thinloop keeps lives under `%USERPROFILE%\.myharness`:
 
 | Path | Purpose |
 | --- | --- |

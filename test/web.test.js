@@ -157,15 +157,15 @@ test('Start Menu shortcut launches the web UI and can be removed', { skip: proce
   assert.equal(oResult.created, true);
   assert.equal(oResult.command, '"C:\\tools\\thinloop.cmd" web');
   assert.equal((await startMenuShortcut('remove', { menuPath: sMenu })).removed, true);
-  // Without a global install the shortcut falls back to npx.
+  // Without a global install the shortcut falls back to the scoped npx package.
   const oNpx = await startMenuShortcut('create', { menuPath: sMenu,
     where: async (sExe, aArgs) => { assert.deepEqual([sExe, ...aArgs], ['where.exe', 'thinloop']); throw new Error('not found'); } });
-  assert.equal(oNpx.command, 'npx thinloop web');
+  assert.equal(oNpx.command, 'npx @wyattdave/thinloop web');
   const { stdout } = await exec('powershell.exe', ['-NoProfile', '-Command',
     `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${sMenu.replaceAll("'", "''")}'); Write-Output "$($s.TargetPath)|$($s.Arguments)|$($s.WindowStyle)"`]);
   const [sTarget, sArguments, sStyle] = stdout.trim().split('|');
   assert.match(sTarget, /cmd\.exe$/i);
-  assert.equal(sArguments, '/c npx thinloop web');
+  assert.equal(sArguments, '/c npx @wyattdave/thinloop web');
   assert.equal(sStyle, '7'); // Minimized console: the Edge app window is the visible UI.
   assert.equal((await startMenuShortcut('remove', { menuPath: sMenu })).removed, true);
   await assert.rejects(stat(sMenu), oError => oError.code === 'ENOENT');
