@@ -1,9 +1,10 @@
-import { appendFile, mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import path from 'node:path';
+import { savedJobResult } from '../tools/shell.js';
 
 export async function createSession(sWorkspace, sSessionsRoot = path.join(homedir(), '.myharness', 'sessions')) {
   const sDirectory = path.join(sSessionsRoot, randomUUID());
@@ -20,6 +21,11 @@ export async function createSession(sWorkspace, sSessionsRoot = path.join(homedi
 export function openSession(sDirectory, sWorkspace) {
   const sTranscript = path.join(sDirectory, 'transcript.json');
   const sCheckpoint = path.join(sDirectory, 'undo.json');
+  const sActive = path.join(sDirectory, 'active-turn.json');
+  async function activeTurn() {
+    try { return JSON.parse(await readFile(sActive, 'utf8')); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  }
   async function save(aMessages, sTarget = sTranscript) {
     const sTemp = `${sTarget}.${randomUUID()}.tmp`;
     await writeFile(sTemp, JSON.stringify(aMessages, null, 2), 'utf8');
@@ -38,19 +44,81 @@ export function openSession(sDirectory, sWorkspace) {
     const oLock = createServer(oSocket => oSocket.destroy());
     oLock.listen(process.platform === 'win32' ? `\\\\.\\pipe\\${sName}` : path.join(tmpdir(), `${sName}.sock`));
     try { await once(oLock, 'listening'); } catch (oError) {
-      if (oError.code === 'EADDRINUSE') throw new Error('This conversation already has a running turn.');
+      if (oError.code === 'EADDRINUSE') throw Object.assign(new Error('This conversation already has a running turn.'), { code: 'TURN_BUSY' });
       throw oError;
     }
     try { return await fn(); } finally { await new Promise(resolve => oLock.close(resolve)); }
   }
   return {
-    directory: sDirectory, workspace: sWorkspace, read, append,
-    turn: fn => exclusive(async () => { await save(await read(), sCheckpoint); return fn(); }),
+    directory: sDirectory, workspace: sWorkspace, read, append, activeTurn,
+    turn: fn => exclusive(async () => {
+      await save(await read(), sCheckpoint);
+      await rm(sActive, { force: true });
+      return fn();
+    }),
+    workbenchTurn: (task, recoveryId, run) => exclusive(async () => {
+      let messages = await read();
+      let marker;
+      let resume = Boolean(task.resume);
+      if (recoveryId) {
+        marker = await activeTurn();
+        if (marker?.id !== recoveryId) return; // Another owner already handled this turn.
+        if (marker.command !== undefined && messages.length <= marker.beforeShell) {
+          let result;
+          try { result = await savedJobResult(path.join(sDirectory, 'jobs', marker.jobId)); }
+          catch (cause) {
+            const error = new Error(`Interrupted shell command; verify its outcome before continuing:\n${marker.command}`, { cause });
+            error.code = 'UNCERTAIN_COMMAND';
+            throw error;
+          }
+          if (task.shell) {
+            await append([{ role: 'user', content: task.task }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
+          } else {
+            const batch = marker.batch;
+            const remaining = batch[0].tool_calls.slice(batch.length - 1);
+            // Only this job was launched. Let the model reconsider later calls after recovery.
+            await append([...batch, ...remaining.map((call, i) => ({ role: 'tool', tool_call_id: call.id,
+              content: JSON.stringify(i === 0 ? result : { error: 'Not executed before the workbench stopped.' }) }))]);
+          }
+          messages = await read();
+        }
+        if (messages.length > marker.startLength) {
+          if (messages.at(-1).role === 'assistant') {
+            await rm(sActive);
+            return messages.at(-1).content; // Final reply was committed before exit.
+          }
+          resume = true;
+        }
+      } else {
+        await save(messages, sCheckpoint);
+        marker = { id: randomUUID(), startLength: messages.length, task };
+        await save(marker, sActive);
+      }
+      async function beforeShell(command, jobId, batch) {
+        marker.command = command;
+        marker.jobId = jobId;
+        marker.batch = batch;
+        marker.beforeShell = (await read()).length;
+        await save(marker, sActive);
+      }
+      let result;
+      try { result = await run({ resume, beforeShell }); }
+      catch (error) {
+        if (error.code === 'RETRY_LATER') {
+          marker.retryAt = Date.now() + 300000;
+          await save(marker, sActive);
+        } else await rm(sActive, { force: true });
+        throw error;
+      }
+      await rm(sActive, { force: true });
+      return result;
+    }),
     undo: () => exclusive(async () => {
       try { await rename(sCheckpoint, sTranscript); } catch (oError) {
         if (oError.code === 'ENOENT') throw new Error('No turn checkpoint is available.');
         throw oError;
       }
+      await rm(sActive, { force: true });
     }),
     recordMeter: oMeter => appendFile(path.join(sDirectory, 'meters.jsonl'), `${JSON.stringify(oMeter)}\n`)
   };

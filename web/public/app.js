@@ -458,7 +458,7 @@ function scrollThread(eCanvas, eThread) {
 }
 function showActivity(type, text = '') {
   const labels = { user: 'Waiting for model', summary: 'Model summary', command: 'Running shell command', result: 'Waiting for model', text: 'Writing reply' };
-  const label = labels[type];
+  const label = type === 'recovery' ? text : labels[type];
   if (!label) return;
   const summary = byId('activitySummary');
   if (type === 'summary') summary.append(document.createTextNode(text));
@@ -483,7 +483,7 @@ function display(sType, sText, bContinue = false, oImages = null) {
   const eCanvas = byId('canvas');
   // Model shell activity stays in the conversation thread; the terminal
   // panel is the user's own PowerShell session and stays clean.
-  if (sType === 'result' || sType === 'summary') return;
+  if (sType === 'result' || sType === 'summary' || sType === 'recovery') return;
   if (sType === 'user' && !sText.trim() && !(oImages ?? []).length) return;
   const eLast = eThread.lastElementChild;
   const bScroll = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
@@ -549,10 +549,12 @@ async function detail() {
     display(o.type, o.text, false, o.images);
     if (oDetail.busy) showActivity(o.type, o.text);
   });
+  if (oDetail.uncertain) byId('thread').append(element('pre', oDetail.error));
   byId('thread').querySelectorAll('.shellGroup').forEach((group, i) => { group.open = Boolean(openGroups[i]); });
   const m = oDetail.meter;
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
-  byId('meter').textContent = oDetail.error || (oDetail.busy ? `Working · ${oDetail.queued} queued · ${oDetail.steering} steering` :
+  byId('meter').textContent = oDetail.retryAt ? `Waiting for connection · retry at ${new Date(oDetail.retryAt).toLocaleTimeString()}` :
+    oDetail.error || (oDetail.busy ? `Working · ${oDetail.queued} queued · ${oDetail.steering} steering` :
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
 }

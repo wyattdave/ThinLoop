@@ -40,11 +40,11 @@ export function responseInput(aMessages) {
 
 export function responsesProvider(sModel, getCredentials = credentials, { url = 'https://chatgpt.com/backend-api/codex/responses', headers = {}, effort, supportsSummary = aEfforts.includes(effort) } = {}) {
   return {
-    async *stream({ messages, tools, showSummary = false }) {
+    async *stream({ messages, tools, showSummary = false, signal, onActivity }) {
       const oAuth = await getCredentials();
       const reasoning = { ...(aEfforts.includes(effort) && { effort }), ...(showSummary && supportsSummary && { summary: 'auto' }) };
       const oResponse = await fetch(url, {
-        method: 'POST', redirect: 'error',
+        method: 'POST', redirect: 'error', signal,
         headers: { ...headers, ...accountHeaders(oAuth), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ model: expand(sModel), stream: true, store: false,
           ...(Object.keys(reasoning).length && { reasoning }),
@@ -56,7 +56,7 @@ export function responsesProvider(sModel, getCredentials = credentials, { url = 
         const code = data?.error?.type ?? data?.error?.code;
         throw new Error(`Responses HTTP ${oResponse.status}${typeof code === 'string' ? ` (${code.slice(0, 80)})` : ''}. Check sign-in, subscription and model.`);
       }
-      for await (const sEvent of eventData(oResponse.body)) {
+      for await (const sEvent of eventData(oResponse.body, onActivity)) {
         const oEvent = JSON.parse(sEvent);
         if (showSummary && oEvent.type === 'response.reasoning_summary_text.delta') yield { summaryDelta: oEvent.delta };
         if (oEvent.type === 'response.output_text.delta') yield { textDelta: oEvent.delta };

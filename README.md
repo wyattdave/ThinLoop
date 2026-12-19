@@ -92,6 +92,10 @@ Type `/` at the start of a prompt to filter skills and commands, or `@` to filte
 
 The Windows Start Menu shortcut reopens the workbench that owns a running turn. Closing the last window lets active and queued turns finish before automatic shutdown.
 
+**Interrupted workbench turns recover automatically, even with Babysit off.** If a model connection drops or sends no data for two minutes, ThinLoop retries transient failures after 2, 8 and 30 seconds. If the connection is still unavailable, it saves the turn and waits five minutes before trying again. The chat shows the next retry time; `/undo` cancels a waiting retry.
+
+After a process exit, opening ThinLoop resumes a checkpointed turn in its original conversation with the same model. Finished replies and confirmed shell commands are not replayed. If a shell command was launched but its result cannot be verified, the conversation shows **Input required** and identifies the command. Babysit remains optional for exhausted subscription credits. Recovery begins with turns started on this version; it does not launch ThinLoop while Windows is asleep or the application is closed.
+
 The chat groups consecutive shell commands into a collapsed row. Expand it to read the full commands. During a turn the composer shows the current activity: waiting for the model, running a command, or writing a reply. Models that stream a public reasoning summary can also show that summary here while they work.
 
 Composer prefixes: `/<skill-name>` loads a skill, `!command` runs the workspace shell directly, `@path` attaches a file or folder listing, `@diff` attaches Git changes, `#rule` saves a project memory, `/mcp` lists configured MCP prompts.
