@@ -966,6 +966,8 @@ function renderSkills() {
   if (oSkills.error) eBody.append(element('p', oSkills.error));
   if (!oSkills.skills.length) eBody.append(element('p', 'No skills yet. Create one, or import a folder that contains a SKILL.md.'));
   for (const oSkill of oSkills.skills) {
+    // While the editor is open, the list shows only the skill being edited.
+    if (oSkillDraft && oSkill.file !== oSkillDraft.file) continue;
     const eRow = element('div');
     eRow.className = 'skillRow';
     const eText = element('div');
@@ -993,6 +995,10 @@ function renderSkills() {
     }
     eRow.append(eText, eActions);
     eBody.append(eRow);
+  }
+  if (oSkillDraft && oSkills.skills.some(o => o.file !== oSkillDraft.file)) {
+    eBody.append(Object.assign(element('p', oSkillDraft.file ? 'Other skills are hidden while you edit.' :
+      'Skills are hidden while you write a new one.'), { className: 'empty' }));
   }
   renderSkillEditor();
 }
