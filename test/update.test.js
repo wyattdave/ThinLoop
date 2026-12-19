@@ -31,6 +31,16 @@ test('update status reads dist-tags and detects the install kind', async () => {
   assert.equal(oNpx.upToDate, true);
   assert.equal(oNpx.install, 'npx');
 
+  // A copy running from the npx cache stays an npx run even when a global
+  // install also exists: restarting re-enters the same cache.
+  const oNpxCache = await updateStatus('0.8.0', {
+    fetchImpl: async () => Response.json({ 'dist-tags': { latest: '0.9.0' } }),
+    run: async () => ({ stdout: 'C:\\tools\\thinloop.cmd\r\n' }),
+    selfUrl: 'file:///C:/Users/x/AppData/Local/npm-cache/_npx/a1b2c3/node_modules/@wyattdave/thinloop/web/update.js'
+  });
+  assert.equal(oNpxCache.upToDate, false);
+  assert.equal(oNpxCache.install, 'npx');
+
   const oOffline = await updateStatus('0.8.0', {
     fetchImpl: async () => new Response('unavailable', { status: 503 }),
     run: async () => { throw new Error('not found'); }

@@ -47,9 +47,9 @@ thinloop startmenu        # adds thinloop to the Start Menu
 thinloop startmenu remove # removes it
 ```
 
-The shortcut starts ThinLoop without a console window and opens the standalone Edge app. After the last UI window closes, the local server stops after eight seconds so a reload can reconnect. A launch that never connects to the UI stops after one minute. The shortcut prefers an installed copy and falls back to the scoped npm package via `npx`. Run `thinloop startmenu` again from the updated copy to replace an older shortcut.
+The shortcut starts ThinLoop without a console window and opens the standalone Edge app. After the last UI window closes, the local server stops after eight seconds so a reload can reconnect. A launch that never connects to the UI stops after one minute. The shortcut always targets an installed copy — `thinloop startmenu` refuses to create one while thinloop is only available through npx, because npx reuses its local cache without re-checking the registry and a pinned shortcut would keep launching a stale version. Install first (`npm i -g @wyattdave/thinloop`); if your shortcut predates the hidden launcher, regenerate it once from the updated install.
 
-**Other launch modes:**
+**Other launch modes** (npx is fine for a try-out; install globally before creating a Start Menu shortcut):
 
 ```powershell
 npx --package=@wyattdave/thinloop -c "thinloop web --no-open"   # headless: skip opening a window

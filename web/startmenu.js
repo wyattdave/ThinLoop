@@ -30,15 +30,19 @@ export async function startMenuShortcut(mode = 'create', { menuPath = shortcutPa
     await rm(scriptPath, { force: true });
     return { removed: true, path: menuPath };
   }
-  let sCommand = 'npx --yes --package=@wyattdave/thinloop@latest -- thinloop web --stop-when-closed';
+  let sCommand = null;
   try {
     const { stdout } = await where('where.exe', ['thinloop']);
     // where.exe lists the extensionless Git Bash shim first; only the Windows
-    // shims can actually execute here.
+    // shims can actually execute here, and never a copy from the npx cache.
     const sInstalled = stdout.trim().split(/\r?\n/).find(sLine =>
       /\.(cmd|bat|exe)$/i.test(sLine) && !/[\\/]_npx[\\/]/i.test(sLine));
-    if (sInstalled) sCommand = `"${sInstalled}" web --stop-when-closed`; // Prefer an installed copy over an npx fetch.
-  } catch { /* Not installed globally; the shortcut falls back to npx. */ }
+    if (sInstalled) sCommand = `"${sInstalled}" web --stop-when-closed`;
+  } catch { /* Not installed globally. */ }
+  // Never bake an npx command into the shortcut: npx reuses its local cache
+  // without re-checking the registry, so the shortcut would keep launching
+  // whatever version was cached on the day it was created.
+  if (!sCommand) throw new Error('No installed thinloop found. Install it first with "npm install --global @wyattdave/thinloop", then rerun "thinloop startmenu" so the shortcut runs an installed copy that follows npm updates.');
   const sScript = [
     "' Written by thinloop; regenerate with: thinloop startmenu",
     `CreateObject("WScript.Shell").Run ${vbsString(`"${path.join(process.env.SystemRoot, 'System32', 'cmd.exe')}" /d /s /c "${sCommand}"`)}, 0, False`

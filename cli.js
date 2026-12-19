@@ -55,7 +55,7 @@ async function main() {
       console.log('Removed the Start Menu shortcut.');
     } else {
       const oResult = await startMenuShortcut('create');
-      console.log(`Start Menu shortcut created.\nIt runs thinloop web with no console window (via ${oResult.script}); closing the web UI window stops the server.`);
+      console.log(`Start Menu shortcut created.\nIt runs ${oResult.command.replaceAll('"', '')} with no console window (via ${oResult.script}); closing the web UI window stops the server.`);
     }
     return;
   }

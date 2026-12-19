@@ -255,18 +255,18 @@ test('Start Menu shortcut launches the web UI hidden and can be removed', { skip
     await delay(50);
   }
   assert.equal((await readFile(sMarker, 'utf8')).trim(), 'web --stop-when-closed');
-  assert.equal((await startMenuShortcut('remove', { menuPath: sMenu, scriptPath: sLauncher })).removed, true);
-  // Without a global install the launcher falls back to the scoped npx package.
-  const oNpx = await startMenuShortcut('create', { menuPath: sMenu, scriptPath: sLauncher,
-    where: async (sExe, aArgs) => { assert.deepEqual([sExe, ...aArgs], ['where.exe', 'thinloop']); throw new Error('not found'); } });
-  assert.equal(oNpx.command, 'npx --yes --package=@wyattdave/thinloop@latest -- thinloop web --stop-when-closed');
-  assert.match(await readFile(sLauncher, 'utf16le'), /thinloop web --stop-when-closed/);
   const sRead = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${sMenu.replaceAll("'", "''")}'); Write-Output "$($s.TargetPath)|$($s.Arguments)"`;
   const { stdout } = await exec('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(sRead, 'utf16le').toString('base64')]);
   const [sTarget, sArguments] = stdout.trim().split('|');
   assert.match(sTarget, /wscript\.exe$/i);
   assert.equal(sArguments, `"${sLauncher}"`); // No console: wscript runs the VBScript launcher.
   assert.equal((await startMenuShortcut('remove', { menuPath: sMenu, scriptPath: sLauncher })).removed, true);
+  // Without a global install the shortcut refuses rather than bake an npx
+  // command: npx reuses its cache without re-checking the registry, so a
+  // pinned npx shortcut would keep launching a stale version.
+  await assert.rejects(startMenuShortcut('create', { menuPath: sMenu, scriptPath: sLauncher,
+    where: async (sExe, aArgs) => { assert.deepEqual([sExe, ...aArgs], ['where.exe', 'thinloop']); throw new Error('not found'); } }),
+    /npm install --global @wyattdave\/thinloop/);
   await assert.rejects(stat(sMenu), oError => oError.code === 'ENOENT');
   await assert.rejects(stat(sLauncher), oError => oError.code === 'ENOENT'); // The launcher script goes with it.
 });

@@ -24,14 +24,17 @@ export function isNewer(sLatest, sCurrent) {
 // How this instance was launched: a global `thinloop` install can update
 // itself in place; an npx run always fetches fresh, so the "update" is simply
 // relaunching with @latest.
-async function installKind(run) {
+async function installKind(run, sSelfUrl = import.meta.url) {
+  // A copy running from the npx cache cannot update itself in place, even
+  // when a global install also exists: restarting re-enters the same cache.
+  if (sSelfUrl && /[/\\]_npx[/\\]/i.test(sSelfUrl)) return 'npx';
   try {
     const { stdout } = await run('where.exe', ['thinloop']);
     return stdout.trim().split(/\r?\n/).some(sLine => /\.(cmd|bat|exe)$/i.test(sLine)) ? 'global' : 'npx';
   } catch { return 'npx'; }
 }
 
-export async function updateStatus(sCurrent, { fetchImpl = fetch, run = exec } = {}) {
+export async function updateStatus(sCurrent, { fetchImpl = fetch, run = exec, selfUrl = import.meta.url } = {}) {
   let sLatest = null;
   try {
     const oResponse = await fetchImpl(oPackageInfo.registry, { headers: { Accept: 'application/json' },
@@ -40,7 +43,7 @@ export async function updateStatus(sCurrent, { fetchImpl = fetch, run = exec } =
   } catch { /* Offline or blocked: the card offers a manual retry. */ }
   return { current: sCurrent, latest: sLatest,
     upToDate: sLatest === null ? null : !isNewer(sLatest, sCurrent),
-    install: await installKind(run), npmUrl: oPackageInfo.npmUrl };
+    install: await installKind(run, selfUrl), npmUrl: oPackageInfo.npmUrl };
 }
 
 export async function runGlobalUpdate(run = exec) {
