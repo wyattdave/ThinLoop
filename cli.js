@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
+import path from 'node:path';
 import { createSession, resumeSession } from './core/session.js';
 import { runTurn } from './core/loop.js';
 import { discover, loadSkill, skillLine, installStarterSkill } from './core/discovery.js';
@@ -20,6 +21,7 @@ async function main() {
     model: { type: 'string', default: process.env.THINLOOP_MODEL },
     'no-open': { type: 'boolean' },
     'stop-when-closed': { type: 'boolean' },
+    yes: { type: 'boolean' },
     prompt: { type: 'string', short: 'p' },
     continue: { type: 'boolean', short: 'c' },
     resume: { type: 'string' },
@@ -27,7 +29,7 @@ async function main() {
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open] [--stop-when-closed]\nthinloop startmenu [remove]\nthinloop setup-gitbash\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open] [--stop-when-closed]\nthinloop startmenu [remove]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -63,7 +65,26 @@ async function main() {
     console.log(`Git Bash installed: ${oResult.bashPath}\nThe shell tool uses it on the next start, or immediately in a restarted thinloop web.`);
     return;
   }
-  if (positionals.length && !((['skills', 'web', 'setup-gitbash'].includes(sAction) && positionals.length === 1) ||
+  if (sAction === 'uninstall' && positionals.length === 1) {
+    const { uninstallThinloop } = await import('./core/uninstall.js');
+    const { startMenuShortcut } = await import('./web/startmenu.js');
+    const oResult = await uninstallThinloop({
+      home: harnessHome,
+      portableRoot: path.join(process.env.LOCALAPPDATA ?? '.', 'thinloop'),
+      removeShortcut: () => startMenuShortcut('remove'),
+      log: sMessage => console.log(sMessage),
+      confirm: async () => {
+        if (values.yes) return true;
+        if (!process.stdin.isTTY) { console.error('Nothing was deleted. Re-run from a terminal to confirm, or pass --yes.'); return false; }
+        const oAsk = createInterface({ input: process.stdin, output: process.stdout });
+        try { return ['y', 'yes'].includes((await oAsk.question('Delete these now? [y/N] ')).trim().toLowerCase()); }
+        finally { oAsk.close(); }
+      }
+    });
+    if (!oResult.cancelled) console.log('Uninstall complete: sign-ins, conversations and settings are gone.');
+    return;
+  }
+  if (positionals.length && !((['skills', 'web', 'setup-gitbash', 'uninstall'].includes(sAction) && positionals.length === 1) ||
       (sAction === 'startmenu' && positionals.length <= 2))) throw new Error('Unknown arguments; see --help.');
   if (sAction !== 'web') await installStarterSkill();
   if (sAction === 'skills') {

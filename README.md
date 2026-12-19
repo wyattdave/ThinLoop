@@ -131,11 +131,23 @@ Everything thinloop keeps lives under `%USERPROFILE%\.myharness`:
 
 Delete the folder to reset everything.
 
+## Uninstall
+
+`thinloop uninstall` is the complete path: it lists everything it will delete, asks for confirmation (pass `--yes` to skip the prompt), then removes the Start Menu shortcut, `%USERPROFILE%\.myharness` and `%LOCALAPPDATA%\thinloop` (the on-demand Git Bash download). Close any running thinloop window first — Windows locks files in use, and a half-removed install is what leaves broken `thinloop` shims behind.
+
+One step must be done by hand, because a running program cannot delete itself on Windows. After the command, from a fresh terminal:
+
+```powershell
+npm uninstall -g @wyattdave/thinloop
+```
+
+If `where thinloop` still finds a command afterwards, delete the `thinloop*` files in `%APPDATA%\npm`. If you installed the web UI as an Edge app, remove it under `edge://apps`.
+
 ## Development
 
 ```powershell
 npm ci
-npm test          # 37 tests; Windows with Git Bash installed
+npm test          # 41 tests; Windows with Git Bash installed
 npm pack --dry-run
 ```
 
