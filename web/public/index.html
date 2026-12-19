@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>thinloop · workbench</title><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<a class="skip" href="#task">Skip to composer</a>
+<aside id="sidebar" aria-label="Navigation">
+  <div class="brand"><span class="mark" aria-hidden="true">∞</span> thinloop</div>
+  <nav>
+    <button id="new">＋　 New conversation</button>
+    <button id="search">⌕　 Search <kbd>Ctrl K</kbd></button>
+  </nav>
+  <div id="mailFolders" role="group" aria-label="Sidebar view">
+    <button aria-pressed="true">Inbox</button><button aria-pressed="false">Drafts</button><button aria-pressed="false">Archive</button><button aria-pressed="false">Projects</button>
+  </div>
+  <div id="mailRows" aria-label="Inbox conversations"></div>
+  <div class="lists" id="projectTree" hidden>
+    <details open><summary>Pinned</summary><div id="pins"></div></details>
+    <details open><summary>Projects</summary><div id="projects"></div></details>
+  </div>
+  <button id="settings" disabled>⚙　 Settings</button>
+</aside>
+<main>
+  <header>
+    <button id="back" hidden aria-label="Back to conversation">←</button>
+    <span id="crumb">Workbench</span>
+    <div class="actions">
+      <button id="creditSummary" hidden title="Subscription usage"></button>
+      <button id="workspaceMenu" title="Workspace overview" aria-label="Workspace overview">▦</button>
+      <button id="sideToggle" title="Side panel" aria-label="Side panel">◨</button>
+    </div>
+  </header>
+  <section id="canvas">
+    <div id="welcome">
+      <h1><span class="mark" aria-hidden="true">∞</span>thinloop</h1>
+      <p>One shell. Your workspace.</p>
+      <div id="projectRow">
+        <span id="projectPath"></span>
+        <button id="project" disabled>Choose folder…</button>
+      </div>
+    </div>
+    <div id="thread" hidden aria-label="Conversation"></div>
+    <div id="terminal" hidden><strong>SHELL OUTPUT</strong><pre id="output"></pre></div>
+    <form id="composer">
+      <textarea id="task" rows="2" aria-label="Message" placeholder="Ask anything about your workspace…"></textarea>
+      <div class="composerFoot">
+        <select id="provider" aria-label="Provider"></select>
+        <select id="model" aria-label="Model"></select>
+        <select id="effort" aria-label="Reasoning effort"></select>
+        <button type="button" id="draft">Draft</button>
+        <button type="button" id="schedule">Schedule</button>
+        <label title="Continue after subscription credits reset"><input type="checkbox" id="babysit"> Babysit</label>
+        <span id="keyHint">Ctrl Enter · queue</span><button type="submit" title="Send" aria-label="Send">↑</button>
+      </div>
+    </form>
+    <div id="meter" aria-live="polite"></div>
+  </section>
+  <section id="settingsView" hidden aria-label="Settings"><div id="settingsInner"></div></section>
+</main>
+<aside id="panel" hidden aria-label="Workspace side panel">
+  <div class="panelTitle"><span class="eyebrow">WORKSPACE</span><button id="closePanel" aria-label="Close side panel">×</button></div>
+  <div id="tabs"><button>Changes</button><button>Files</button><button>Git</button><button>Usage</button><button>Preview</button></div>
+  <div id="panelBody"></div>
+</aside>
+<dialog id="dialog"><div class="panelTitle"><h2 id="dialogTitle"></h2><button id="closeDialog" aria-label="Close dialog">×</button></div><div id="dialogBody"></div></dialog>
+<div id="notice" role="status" hidden></div>
+<script type="module" src="/app.js"></script>
+</body></html>

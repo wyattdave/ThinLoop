@@ -1,0 +1,430 @@
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { once } from 'node:events';
+import { createSession, openSession, sessionInfo, isSessionId } from '../core/session.js';
+import { discover, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
+import { usageReader } from '../providers/usage.js';
+import { runShell } from '../tools/shell.js';
+import { resolveShell } from '../tools/shell-backend.js';
+import { installStarterSkill } from '../core/discovery.js';
+import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
+import { harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
+import { runTurn } from '../core/loop.js';
+import { workspaceAction } from './workspace.js';
+import { login } from '../providers/codex-auth.js';
+import { copilotAccount, copilotLogin } from '../providers/copilot.js';
+import { providerRegistry } from '../providers/registry.js';
+import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../providers/opencode-go.js';
+import { selectFolder } from './select-folder.js';
+
+const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']]]);
+
+export async function startWeb({ provider, prices, model, registry, port = 4317, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home) }) {
+  registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
+  const sToken = randomBytes(32).toString('hex');
+  const oConfig = await readConfig(home);
+  const backend = await resolveShell(oConfig);
+  await installStarterSkill(home);
+  const aProjects = [...new Set([await realpath(cwd), ...oConfig.trustedFolders.filter(s => path.relative(home, s) !== ''), ...(oConfig.projects ?? [])])];
+  const sSessions = path.join(home, 'sessions');
+  const oChats = new Map();
+  const oClients = new Set();
+  const oLogins = new Map();
+  let drafts = oConfig.drafts ?? [];
+  const archived = new Set(oConfig.archived ?? []);
+  let mutation = Promise.resolve();
+  function editDrafts(edit) {
+    const result = mutation.then(async () => {
+      let next;
+      await updateConfig(home, config => { next = edit(config.drafts ?? [], config); config.drafts = next; });
+      drafts = next;
+      publish({ type: 'index' });
+    });
+    mutation = result.catch(() => {});
+    return result;
+  }
+  let bChoosingFolder = false;
+  function publish(oEvent) {
+    for (const oClient of oClients) oClient.write(`data: ${JSON.stringify(oEvent)}\n\n`);
+  }
+  function register(oSession, sTitle, iUpdated) {
+    const id = path.basename(oSession.directory);
+    const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0,
+      babysit: Boolean(oConfig.babysit?.[id]) };
+    oChats.set(id, oChat);
+    return oChat;
+  }
+  function summary(oChat) {
+    return { id: oChat.id, project: oChat.session.workspace, title: oChat.title, updated: oChat.updated,
+      archived: archived.has(oChat.id),
+      busy: oChat.busy, babysit: oChat.babysit, status: oChat.busy ? 'Working' :
+        drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
+        oChat.error || oChat.meter?.status === 'failed' || oChat.needsInput ? 'Needs input' : 'Completed',
+      queued: oChat.queue.length, steering: oChat.steer.length };
+  }
+  const aSessionIds = await readdir(sSessions).catch(oError => {
+    if (oError.code === 'ENOENT') return [];
+    throw oError;
+  });
+  async function restoreSession(id) {
+    if (oChats.has(id)) return;
+    const sDir = path.join(sSessions, id);
+    try {
+      const { workspace: sWorkspace, updated } = await sessionInfo(sDir);
+      if (!sWorkspace || !aProjects.some(s => !path.relative(s, sWorkspace))) return;
+      const oSession = openSession(sDir, sWorkspace);
+      const aMessages = await oSession.read();
+      const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !(i === 1 &&
+        /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(m.content)));
+      const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated);
+      oChat.needsInput = /\?\s*$/.test(aMessages.at(-1)?.content ?? '');
+      const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
+      if (sMeters.trim()) {
+        const meters = sMeters.trim().split('\n').map(line => JSON.parse(line));
+        oChat.meter = meters.at(-1);
+        oChat.cost = meters.every(m => Number.isFinite(m.estimatedUsd)) ? meters.reduce((sum, m) => sum + m.estimatedUsd, 0) : null;
+      }
+    } catch (oError) { console.error(`Skipping session ${id}: ${oError.message}`); }
+  }
+  for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
+  function appendLive(oChat, type, text) {
+    oChat.sequence = (oChat.sequence ?? 0) + 1;
+    const oLast = oChat.live.at(-1);
+    if (type === 'text' && oLast?.type === type) oLast.text += text;
+    else oChat.live.push({ type, text });
+    publish({ id: oChat.id, type, text, sequence: oChat.sequence });
+  }
+  async function drain(oChat) {
+    oChat.busy = true;
+    try {
+      while (oChat.queue.length) {
+        const { task: sTask, selection, shell, resume } = oChat.queue.shift();
+        let paused = false;
+        oChat.live = [];
+        oChat.error = '';
+        try {
+          oChat.base = await oChat.session.read();
+          appendLive(oChat, 'user', sTask);
+          publish({ type: 'refresh', id: oChat.id });
+          const bFixed = provider && selection.provider === registry.default.provider && selection.model === registry.default.model;
+          if (shell) {
+            oChat.needsInput = false;
+            await oChat.session.turn(async () => {
+              const result = await runShell({ command: sTask.slice(1), timeoutMs: 120000 }, oChat.session, backend);
+              await oChat.session.append([{ role: 'user', content: sTask }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
+            });
+          } else {
+            const reply = await runTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, resume, backend,
+            onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
+            onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
+            onMeter: o => {
+              oChat.meter = o;
+              oChat.cost = Number.isFinite(oChat.cost) && Number.isFinite(o.estimatedUsd) ? oChat.cost + o.estimatedUsd : null;
+            },
+            takeSteering: () => {
+              const aTasks = oChat.steer.splice(0);
+              aTasks.forEach(s => appendLive(oChat, 'user', s));
+              return aTasks;
+            }
+          });
+            oChat.needsInput = /\?\s*$/.test(reply);
+          }
+        } catch (oError) {
+          oChat.error = oError.message;
+          if (oChat.babysit && /429|402|quota|usage.limit|credits exhausted/i.test(oError.message)) {
+            const account = (await usage(true)).find(row => row.id === selection.provider);
+            const empty = account?.windows.filter(w => w.remaining === 0) ?? [];
+            if (oChat.babysit && (empty.length || /quota|usage.limit|credits exhausted/i.test(oError.message))) {
+              const runAt = Math.max(Date.now() + (empty.length ? 1000 : 300000), ...empty.map(w => w.reset || Date.now() + 300000));
+              await editDrafts(rows => [...rows, { key: randomUUID(), project: oChat.session.workspace, id: oChat.id,
+                task: 'Continue the interrupted turn from the saved conversation.', ...selection, babysit: true, waiting: true, updated: Date.now(), runAt }]);
+              oChat.error = `Waiting for subscription credits · ${new Date(runAt).toLocaleString()}`;
+              paused = true;
+            }
+          }
+        }
+        oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task, selection })));
+        oChat.updated = Date.now();
+        if (paused) break;
+      }
+    } finally {
+      oChat.busy = false;
+      oChat.live = [];
+      oChat.base = null;
+      publish({ type: 'refresh', id: oChat.id });
+    }
+  }
+  async function action(oBody) {
+    let oChat = oChats.get(oBody.id);
+    if (oBody.action === 'usage') return usage();
+    if (oBody.action === 'babysit' && oChat) {
+      await setBabysit(oChat, Boolean(oBody.babysit));
+      return summary(oChat);
+    }
+    if (oBody.action === 'state') return { projects: aProjects, drafts, chats: [...oChats.values()].map(summary), model,
+      providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
+      opencodeGoConnected: Boolean(await readGoAuth(home)), opencodeGoKeysUrl: oOpenCodeGo.keysUrl,
+      codexLoginSaved: await readFile(path.join(home, 'auth.json'), 'utf8')
+        .then(sText => { const oAuth = JSON.parse(sText); return typeof oAuth.accessToken === 'string' || typeof oAuth.refreshToken === 'string'; })
+        .catch(() => false) };
+    if (oBody.action === 'choose-folder') {
+      if (bChoosingFolder) throw new Error('A folder picker is already open.');
+      bChoosingFolder = true;
+      try {
+        const sChoice = await pickFolder(aProjects.includes(oBody.project) ? oBody.project : aProjects[0],
+          oBody.purpose === 'skill' ? 'Choose the skill folder to import' : 'Choose a Thinloop project folder');
+        if (!sChoice) return { project: null };
+        const project = await realpath(sChoice);
+        if (!(await stat(project)).isDirectory()) throw new Error('Choose a folder.');
+        if (oBody.purpose === 'skill') return { folder: project };
+        if (!aProjects.includes(project)) {
+          await updateConfig(home, o => { o.projects = [...new Set([...(o.projects ?? []), project])]; });
+          aProjects.push(project);
+          for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
+          publish({ type: 'index' });
+        }
+        return { project };
+      } finally { bChoosingFolder = false; }
+    }
+    if (['login', 'login-status'].includes(oBody.action)) {
+      const id = oBody.provider ?? 'openai-responses';
+      if (!['copilot', 'openai-responses', 'opencode-go'].includes(id)) throw new Error('Unsupported sign-in provider.');
+      if (oBody.action === 'login' && !['starting', 'pending'].includes(oLogins.get(id)?.status)) {
+        const signIn = id === 'copilot' ? githubLogin : id === 'opencode-go' ? (h, onCode) => goLogin(h, onCode) : login;
+        oLogins.set(id, { status: 'starting' });
+        void signIn(home, oCode => oLogins.set(id, { status: 'pending', ...oCode }))
+          .then(() => { oLogins.set(id, { status: 'connected' }); publish({ type: 'index' }); },
+            o => oLogins.set(id, { status: 'failed', error: o.message }));
+      }
+      return oLogins.get(id) ?? { status: 'idle' };
+    }
+    if (oBody.action === 'opencode-go-key') {
+      const aModels = await goSaveApiKey(oBody.key, home);
+      oLogins.set('opencode-go', { status: 'connected' });
+      publish({ type: 'index' });
+      return { saved: true, models: aModels };
+    }
+    if (oBody.action === 'opencode-go-disconnect') {
+      await clearGoAuth(home);
+      oLogins.delete('opencode-go');
+      publish({ type: 'index' });
+      return { disconnected: true };
+    }
+    if (oBody.action === 'endpoint-key' && registry) {
+      registry.setKey(oBody.provider, oBody.key);
+      return { saved: true };
+    }
+    if (oBody.action === 'models' && registry) return registry.models(oBody.provider);
+    if (oBody.action === 'copy') {
+      if (typeof oBody.text !== 'string' || !oBody.text.trim() || oBody.text.length > 4096) throw new Error('Nothing to copy.');
+      await new Promise((resolve, reject) => {
+        const oChild = spawn(path.join(process.env.SystemRoot, 'System32', 'clip.exe'), [], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+        oChild.on('error', () => reject(new Error('Windows clipboard is unavailable.')));
+        oChild.on('close', iCode => (iCode === 0 ? resolve() : reject(new Error('Windows clipboard is unavailable.'))));
+        oChild.stdin.end(oBody.text, 'utf8');
+      });
+      return { copied: true };
+    }
+    if (oBody.action === 'undo' && oChat) {
+      if (oChat.busy) throw new Error('Wait for the current turn before undoing it.');
+      await oChat.session.undo();
+      oChat.error = ''; oChat.meter = null;
+      publish({ type: 'refresh', id: oChat.id });
+      return { notice: 'Previous conversation context restored.' };
+    }
+    if ((oBody.action === 'archive' || oBody.action === 'unarchive') && oChat) {
+      const bArchived = oBody.action === 'archive';
+      await updateConfig(home, config => {
+        const aIds = new Set(config.archived ?? []);
+        if (bArchived) aIds.add(oChat.id); else aIds.delete(oChat.id);
+        config.archived = [...aIds];
+      });
+      if (bArchived) archived.add(oChat.id); else archived.delete(oChat.id);
+      publish({ type: 'index' });
+      return summary(oChat);
+    }
+    if (oBody.action === 'detail' && oChat) return { ...summary(oChat), messages: oChat.base ?? await oChat.session.read(), live: oChat.live, sequence: oChat.sequence ?? 0, meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, error: oChat.error };
+    const sProject = oChat?.session.workspace ?? oBody.project;
+    if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
+    if (oBody.action === 'mcp') return mcpCatalog(oConfig.mcpServers ?? {}, sProject);
+    if (oBody.action === 'discard-draft') {
+      await editDrafts(rows => rows.filter(row => row.key !== oBody.key));
+      return { removed: true };
+    }
+    if (oBody.action === 'draft') {
+      const selection = registry.selection(oBody.provider, oBody.model, oBody.effort);
+      if (oBody.id && !oChat) throw new Error('Conversation unavailable.');
+      if (!oBody.task?.trim()) throw new Error('Enter a prompt first.');
+      if (oBody.runAt && (!Number.isFinite(oBody.runAt) || oBody.runAt <= Date.now())) throw new Error('Choose a future time.');
+      if (oBody.runAt && /^\/(?:skills|help|model|theme|context|undo|clear|quit|mcp)(?:\s|$)/.test(oBody.task.trim())) throw new Error('This command is interactive; save it as an unscheduled draft.');
+      const draft = { key: oBody.key || randomUUID(), project: sProject, id: oBody.id || '', task: oBody.task,
+        ...selection, updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
+      await editDrafts(rows => {
+        if (oBody.key && !rows.some(row => row.key === oBody.key)) throw new Error('Draft already dispatched or removed.');
+        return [...rows.filter(row => row.key !== draft.key), draft];
+      });
+      return draft;
+    }
+    if (oBody.action === 'skills-folder') {
+      const { aFolders } = await managedSkillFolders(home, sProject);
+      const folder = aFolders[oBody.scope === 'project' ? 1 : 0];
+      if (!folder) throw new Error('Trust this project first.');
+      await mkdir(folder, { recursive: true });
+      const child = spawn(path.join(process.env.SystemRoot, 'explorer.exe'), [folder], { detached: true, stdio: 'ignore' });
+      await once(child, 'spawn'); child.unref();
+      return { opened: true, folder };
+    }
+    if (oBody.action === 'skills-list') return listSkills(sProject, home);
+    if (oBody.action === 'skills-save') return { file: await saveSkill(home, sProject, oBody) };
+    if (oBody.action === 'skills-delete') { await deleteSkill(home, sProject, oBody.file); return { deleted: true }; }
+    if (oBody.action === 'skills-import') return { file: await importSkill(home, sProject, { scope: oBody.scope, source: oBody.folder }) };
+    if (oBody.action === 'trust') {
+      if (typeof oBody.value !== 'boolean') throw new Error('Choose trust or untrust.');
+      await changeTrust(sProject, oBody.value, home);
+      publish({ type: 'index' });
+      return { trusted: oBody.value };
+    }
+    if (oBody.action !== 'send') return workspaceAction(sProject, oBody);
+    if (oBody.id && !oChat) throw new Error('Unknown conversation.');
+    let sTask = oBody.task?.trim();
+    if (!sTask) throw new Error('Enter a message.');
+    const selection = registry?.selection(oBody.provider, oBody.model, oBody.effort);
+    let oDiscovery;
+    if (!oChat || sTask.startsWith('/')) oDiscovery = await discover(sProject, home);
+    if (sTask === '/skills') {
+      if (oBody.key) await editDrafts(rows => rows.filter(row => row.key !== oBody.key));
+      return { notice: [...oDiscovery.skills.values()].map(skillLine).join('\n') || 'No active skills.' };
+    }
+    const remote = /^\/([\w-]+):([\w.-]+)(?:\s+([\s\S]+))?$/.exec(sTask);
+    const commandName = sTask.startsWith('/') ? sTask.slice(1).split(/\s/, 1)[0] : '';
+    const custom = commandName && Object.hasOwn(oConfig.commands ?? {}, commandName) ? oConfig.commands[commandName] : null;
+    if (remote && !custom && !oDiscovery.skills.has(commandName)) {
+      const args = remote[3] ? JSON.parse(remote[3]) : {};
+      sTask += `\n\n${await mcpPrompt(oConfig.mcpServers ?? {}, sProject, remote[1], remote[2], args)}`;
+    } else if (sTask.startsWith('/')) {
+      const oSkill = oDiscovery.skills.get(commandName);
+      if (!oSkill && typeof custom !== 'string') throw new Error('Unknown command or skill. Use /skills.');
+      const args = sTask.slice(sTask.split(/\s/, 1)[0].length).trim();
+      const source = oSkill ? await loadSkill(oSkill) : custom;
+      const template = source.replace(/\$ARGUMENTS\b|\$(\d+)\b/g, (_, n) => n ? args.split(/\s+/)[Number(n) - 1] ?? '' : args);
+      sTask += `\n\n${template}`;
+    } else if (sTask.startsWith('#') && sTask.slice(1).trim()) {
+      await editDrafts((rows, config) => {
+        if (oBody.key && !rows.some(d => d.key === oBody.key)) throw new Error('Draft already dispatched or changed.');
+        config.memory ??= {};
+        (config.memory[sProject] ??= []).push(sTask.slice(1).trim());
+        return rows.filter(d => d.key !== oBody.key);
+      });
+      return { notice: 'Project memory saved for future turns.' };
+    } else if (!sTask.startsWith('!')) {
+      const mentions = [...sTask.matchAll(/(?:^|\s)@(?:"([^"]+)"|([^\s@]+))/g)];
+      if (mentions.length > 12) throw new Error('Attach up to twelve workspace paths.');
+      for (const [, quoted, plain] of mentions) {
+        const file = quoted || plain;
+        if (file === 'diff') { sTask += `\n\nGit diff:\n${(await workspaceAction(sProject, { action: 'changes' })).slice(0, 65536)}`; continue; }
+        const resource = /^mcp:([\w-]+):(.+)$/.exec(file);
+        if (resource) { sTask += `\n\n${file}:\n${await mcpResource(oConfig.mcpServers ?? {}, sProject, resource[1], resource[2])}`; continue; }
+        const directory = (await stat(path.resolve(sProject, file))).isDirectory();
+        const data = await workspaceAction(sProject, { action: directory ? 'files' : 'file', file });
+        sTask += `\n\n${file}:\n${directory ? data.map(row => row.name).join('\n') : data}`;
+      }
+    }
+    if (!oChat) {
+      const oSession = await createSession(sProject, sSessions);
+      if (oDiscovery.context) await oSession.append([{ role: 'user', content: oDiscovery.context }]);
+      oChat = register(oSession, oBody.task.trim().split(/\r?\n/, 1)[0], Date.now());
+    }
+    const shell = oBody.task.trimStart().startsWith('!');
+    if (!shell) {
+      const memory = (await readConfig(home)).memory?.[sProject];
+      if (memory?.length) sTask += `\n\nProject memory:\n${memory.join('\n')}`;
+    }
+    if (typeof oBody.babysit === 'boolean' && oBody.babysit !== oChat.babysit) await setBabysit(oChat, oBody.babysit);
+    if (oBody.key) await editDrafts(rows => {
+      const row = rows.find(row => row.key === oBody.key);
+      if (!row || (oBody.runAt && (row.runAt !== oBody.runAt || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
+      return rows.filter(row => row.key !== oBody.key);
+    });
+    if (!oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id)) {
+      await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
+    }
+    if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(sTask);
+    else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, selection, resume: true });
+    else oChat.queue.push({ task: sTask, selection, shell });
+    if (!oChat.busy) void drain(oChat).catch(error => { oChat.error = error.message; publish({ type: 'refresh', id: oChat.id }); });
+    publish({ type: 'index', id: oChat.id });
+    return summary(oChat);
+  }
+  async function setBabysit(chat, enabled) {
+    await updateConfig(home, config => {
+      config.babysit ??= {};
+      config.babysit[chat.id] = enabled;
+    });
+    chat.babysit = enabled;
+    if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
+    publish({ type: 'index', id: chat.id });
+  }
+  const oServer = createServer(async (req, res) => {
+    const sHost = `127.0.0.1:${oServer.address().port}`;
+    if (req.headers.host !== sHost || (req.headers.origin && req.headers.origin !== `http://${sHost}`)) {
+      res.writeHead(403).end(); return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
+    try {
+      if (req.method === 'GET' && oAssets.has(req.url)) {
+        const [sFile, sType] = oAssets.get(req.url);
+        const oBytes = await readFile(new URL(`./public/${sFile}`, import.meta.url));
+        res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(oBytes); return;
+      }
+      if (req.headers.authorization !== `Bearer ${sToken}`) { res.writeHead(403).end(); return; }
+      if (req.url === '/events' && req.method === 'GET') {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(': connected\n\n'); oClients.add(res);
+        res.on('close', () => oClients.delete(res)); return;
+      }
+      if (req.url !== '/api' || req.method !== 'POST') { res.writeHead(404).end(); return; }
+      const aChunks = [];
+      let iSize = 0;
+      for await (const oChunk of req) {
+        iSize += oChunk.length;
+        if (iSize > 1024 * 1024) throw new Error('Request too large.');
+        aChunks.push(oChunk);
+      }
+      const oResult = await action(JSON.parse(Buffer.concat(aChunks).toString()));
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
+    } catch (oError) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: oError.message })); }
+  });
+  oServer.listen(port, '127.0.0.1');
+  await once(oServer, 'listening');
+  let dispatching = false;
+  const timer = setInterval(async () => {
+    if (dispatching) return;
+    dispatching = true;
+    try {
+      for (const draft of drafts.filter(d => d.runAt && d.runAt <= Date.now())) {
+        if (oChats.get(draft.id)?.busy) continue;
+        if (draft.waiting) {
+          const account = (await usage()).find(row => row.id === draft.provider);
+          if (account?.windows.some(w => w.remaining === 0)) continue;
+        }
+        try {
+          const result = await action({ ...draft, action: 'send', queue: true });
+          if (!result.id && !result.notice) throw new Error('This command requires interactive input.');
+        } catch (error) {
+          await editDrafts(rows => rows.map(row => row.key === draft.key && row.updated === draft.updated ? { ...row, runAt: null, error: error.message } : row));
+        }
+      }
+    } catch (error) { console.error(`Draft dispatch: ${error.message}`); }
+    finally { dispatching = false; }
+  }, 2000);
+  timer.unref();
+  oServer.once('close', () => clearInterval(timer));
+  const url = `http://127.0.0.1:${oServer.address().port}/#${sToken}`;
+  return { url, server: oServer };
+}

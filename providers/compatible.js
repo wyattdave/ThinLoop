@@ -1,0 +1,73 @@
+export const aEfforts = ['low', 'medium', 'high', 'xhigh'];
+
+export function expand(sValue) {
+  return sValue.replace(/\$\{([A-Za-z_]\w*)\}/g, (_, sName) => {
+    if (process.env[sName] === undefined) throw new Error(`Missing environment variable: ${sName}`);
+    return process.env[sName];
+  });
+}
+
+export async function* eventData(oBody) {
+  let sBuffer = '';
+  let aData = [];
+  for await (const sChunk of oBody.pipeThrough(new TextDecoderStream())) {
+    sBuffer += sChunk;
+    let iEnd;
+    while ((iEnd = sBuffer.indexOf('\n')) !== -1) {
+      const sLine = sBuffer.slice(0, iEnd).replace(/\r$/, '');
+      sBuffer = sBuffer.slice(iEnd + 1);
+      if (sLine.startsWith('data:')) aData.push(sLine.slice(5).trimStart());
+      if (!sLine && aData.length) {
+        yield aData.join('\n');
+        aData = [];
+      }
+    }
+  }
+}
+
+export function endpoint(sBase, sResource, bLocalOnly) {
+  const oUrl = new URL(`${expand(sBase).replace(/\/+$/, '')}/${sResource}`);
+  if (bLocalOnly && !['localhost', '127.0.0.1', '[::1]'].includes(oUrl.hostname)) throw new Error('Copilot shim must use a loopback URL.');
+  return oUrl;
+}
+
+export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = false, headers = {}, effort, getKey = () => expand(process.env[apiKeyEnv] ?? '') }) {
+  return {
+    async *stream({ messages, tools }) {
+      const sKey = getKey();
+      const oUrl = endpoint(apiBase, 'chat/completions', localOnly);
+      const oResponse = await fetch(oUrl, {
+        method: 'POST', redirect: 'error',
+        headers: { ...headers, 'Content-Type': 'application/json', ...(sKey && { Authorization: `Bearer ${sKey}` }) },
+        body: JSON.stringify({ model: expand(model), messages, tools, stream: true, stream_options: { include_usage: true },
+          ...(aEfforts.includes(effort) && { reasoning_effort: effort }) })
+      });
+      if (!oResponse.ok) throw new Error(`Provider HTTP ${oResponse.status}: ${(await oResponse.text()).replace(/\s+/g, ' ').slice(0, 300)}`);
+      const oCalls = new Map();
+      let sFinish;
+      for await (const sEvent of eventData(oResponse.body)) {
+        if (sEvent.trim() === '[DONE]') break;
+        const oChunk = JSON.parse(sEvent);
+        if (oChunk.error) throw new Error(oChunk.error.message ?? 'Provider stream error');
+        if (oChunk.usage) yield { usage: oChunk.usage };
+        const oChoice = oChunk.choices?.[0];
+        if (!oChoice) continue;
+        if (oChoice.finish_reason) sFinish = oChoice.finish_reason;
+        const oDelta = oChoice.delta ?? {};
+        if (oDelta.content) yield { textDelta: oDelta.content };
+        for (const oPart of oDelta.tool_calls ?? []) {
+          const oCall = oCalls.get(oPart.index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };
+          oCall.id += oPart.id ?? '';
+          oCall.function.name += oPart.function?.name ?? '';
+          oCall.function.arguments += oPart.function?.arguments ?? '';
+          oCalls.set(oPart.index, oCall);
+        }
+      }
+      if (!['stop', 'tool_calls'].includes(sFinish)) throw new Error(`Incomplete completion: ${sFinish ?? 'stream interrupted'}`);
+      for (const oCall of oCalls.values()) {
+        if (!oCall.id || !oCall.function.name) throw new Error('Incomplete provider tool call');
+        yield { toolCall: oCall };
+      }
+    }
+  };
+}

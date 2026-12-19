@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import os from 'node:os';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { responsesProvider } from '../providers/responses.js';
+import { compatibleProvider } from '../providers/compatible.js';
+import { saveCredentials, login, credentials } from '../providers/codex-auth.js';
+import { shellTool } from '../tools/shell.js';
+
+test('Codex maps transcript, tool calls and usage across Responses SSE', async t => {
+  t.mock.method(globalThis, 'fetch', async (sUrl, oRequest) => {
+    assert.equal(new URL(sUrl).hostname, 'chatgpt.com');
+    const oBody = JSON.parse(oRequest.body);
+    assert.equal(oBody.tools[0].name, 'shell');
+    assert.equal(oBody.instructions, 'runtime');
+    assert.equal(oBody.input.at(-1).type, 'function_call_output');
+    const aEvents = [
+      { type: 'response.output_text.delta', delta: 'hello' },
+      { type: 'response.output_item.done', item: { type: 'function_call', name: 'shell', arguments: '{}', call_id: 'second' } },
+      { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 9 } } }
+    ];
+    return new Response(aEvents.map(o => `data: ${JSON.stringify(o)}\n\n`).join(''));
+  });
+  const oProvider = responsesProvider('test', async () => ({ accessToken: 'fixture' }));
+  const aEvents = await Array.fromAsync(oProvider.stream({
+    messages: [{ role: 'system', content: 'runtime' }, { role: 'user', content: 'test' },
+      { role: 'assistant', tool_calls: [{ id: 'first', function: { name: 'powershell', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'first', content: '{}' }], tools: [shellTool]
+  }));
+  assert.equal(aEvents[0].textDelta, 'hello');
+  assert.equal(aEvents[1].toolCall.id, 'second');
+  assert.deepEqual(aEvents[2].usage, { prompt_tokens: 12, completion_tokens: 9 });
+});
+
+test('Copilot rejects nonlocal endpoints before fetch', async () => {
+  const oProvider = compatibleProvider({ localOnly: true, apiBase: 'https://example.com/v1', model: 'test' });
+  await assert.rejects(Array.fromAsync(oProvider.stream({ messages: [], tools: [] })), /loopback/);
+});
+
+test('device sign-in persists and refreshes a rotating grant without a vendor agent', { skip: process.platform !== 'win32' }, async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-oauth-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const aGrants = [];
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(globalThis, 'fetch', async (sUrl, oRequest) => {
+    const { hostname, pathname } = new URL(sUrl);
+    assert.equal(hostname, 'auth.openai.com');
+    if (pathname.endsWith('/usercode')) return Response.json({ user_code: 'TEST', device_auth_id: 'test-device', interval: '1' });
+    if (pathname.endsWith('/deviceauth/token')) return Response.json({ authorization_code: 'fixture', code_verifier: 'fixture' });
+    assert.equal(pathname, '/oauth/token');
+    const sGrant = oRequest.body.get('grant_type');
+    aGrants.push(sGrant);
+    const bRefresh = sGrant === 'refresh_token';
+    if (bRefresh) assert.equal(oRequest.body.get('refresh_token'), 'initial');
+    const oClaims = { exp: Math.floor(Date.now() / 1000) + (bRefresh ? 3600 : 1),
+      'https://api.openai.com/auth': { chatgpt_account_id: 'test-account' } };
+    return Response.json({ access_token: `fixture.${Buffer.from(JSON.stringify(oClaims)).toString('base64url')}.fixture`,
+      refresh_token: bRefresh ? 'rotated' : 'initial' });
+  });
+  await login(sHome);
+  assert.equal((await credentials(sHome)).refreshToken, 'rotated');
+  assert.equal((await credentials(sHome)).accountId, 'test-account');
+  assert.deepEqual(aGrants, ['authorization_code', 'refresh_token']);
+});
+
+test('saved credentials have a protected user-only ACL', { skip: process.platform !== 'win32' }, async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-auth-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  await saveCredentials({ accessToken: 'fixture' }, sHome);
+  const sFile = path.join(sHome, 'auth.json');
+  assert.equal(JSON.parse(await readFile(sFile)).accessToken, 'fixture');
+  const sAcl = execFileSync('powershell.exe', ['-NoProfile', '-Command',
+    `$a=[IO.File]::GetAccessControl('${sFile.replaceAll("'", "''")}'); $r=$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]); $a.AreAccessRulesProtected -and $r.Count -eq 1 -and $r[0].IdentityReference.Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value`], { encoding: 'utf8' });
+  assert.equal(sAcl.trim(), 'True');
+});

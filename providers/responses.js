@@ -1,0 +1,71 @@
+import { credentials } from './codex-auth.js';
+import { aEfforts, eventData, expand } from './compatible.js';
+
+function accountHeaders(oAuth) {
+  return { Authorization: `Bearer ${oAuth.accessToken}`, ...(oAuth.accountId && { 'ChatGPT-Account-Id': oAuth.accountId }) };
+}
+
+// The catalog is filtered by client version; older version strings hide every usable model.
+export async function codexModels(oAuth) {
+  const oResponse = await fetch('https://chatgpt.com/backend-api/codex/models?client_version=0.200.0', {
+    headers: accountHeaders(oAuth), redirect: 'error', signal: AbortSignal.timeout(15000)
+  });
+  if (!oResponse.ok) throw new Error(`Codex model discovery: HTTP ${oResponse.status}.`);
+  const { models } = await oResponse.json();
+  if (!Array.isArray(models)) throw new Error('Codex did not return a model list.');
+  return models.filter(o => o.visibility === 'list' && typeof o.slug === 'string').map(o => ({
+    id: o.slug,
+    efforts: (o.supported_reasoning_levels ?? []).map(oLevel => oLevel.effort).filter(s => aEfforts.includes(s)),
+    default: aEfforts.includes(o.default_reasoning_level) ? o.default_reasoning_level : undefined
+  }));
+}
+
+export function responseInput(aMessages) {
+  return aMessages.flatMap(oMessage => {
+    if (oMessage.role === 'system') return [];
+    if (oMessage.role === 'tool') return [{ type: 'function_call_output', call_id: oMessage.tool_call_id, output: oMessage.content }];
+    const aItems = oMessage.content ? [{ role: oMessage.role, content: oMessage.content }] : [];
+    for (const oCall of oMessage.tool_calls ?? []) {
+      aItems.push({ type: 'function_call', call_id: oCall.id, ...oCall.function });
+    }
+    return aItems;
+  });
+}
+
+export function responsesProvider(sModel, getCredentials = credentials, { url = 'https://chatgpt.com/backend-api/codex/responses', headers = {}, effort } = {}) {
+  return {
+    async *stream({ messages, tools }) {
+      const oAuth = await getCredentials();
+      const oResponse = await fetch(url, {
+        method: 'POST', redirect: 'error',
+        headers: { ...headers, ...accountHeaders(oAuth), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ model: expand(sModel), stream: true, store: false,
+          ...(aEfforts.includes(effort) && { reasoning: { effort } }),
+          instructions: messages.filter(o => o.role === 'system').map(o => o.content).join('\n'),
+          input: responseInput(messages), tools: tools.map(o => ({ type: 'function', ...o.function })) })
+      });
+      if (!oResponse.ok) {
+        const data = await oResponse.json().catch(() => null);
+        const code = data?.error?.type ?? data?.error?.code;
+        throw new Error(`Responses HTTP ${oResponse.status}${typeof code === 'string' ? ` (${code.slice(0, 80)})` : ''}. Check sign-in, subscription and model.`);
+      }
+      for await (const sEvent of eventData(oResponse.body)) {
+        const oEvent = JSON.parse(sEvent);
+        if (oEvent.type === 'response.output_text.delta') yield { textDelta: oEvent.delta };
+        if (oEvent.type === 'response.output_item.done' && oEvent.item.type === 'function_call') {
+          const { name, arguments: sArgs, call_id } = oEvent.item;
+          yield { toolCall: { type: 'function', id: call_id, function: { name, arguments: sArgs } } };
+        }
+        if (oEvent.type === 'response.completed') {
+          const oUsage = oEvent.response.usage;
+          if (oUsage) yield { usage: { prompt_tokens: oUsage.input_tokens, completion_tokens: oUsage.output_tokens } };
+          return;
+        }
+        if (['response.failed', 'response.incomplete', 'error'].includes(oEvent.type)) {
+          throw new Error(`Responses stream: ${oEvent.type}${oEvent.response?.error?.message ? ` - ${oEvent.response.error.message}` : ''}`);
+        }
+      }
+      throw new Error('Responses stream interrupted.');
+    }
+  };
+}

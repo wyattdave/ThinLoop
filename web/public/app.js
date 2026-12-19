@@ -1,0 +1,1217 @@
+const byId = s => document.getElementById(s);
+const sToken = location.hash.slice(1) || sessionStorage.getItem('thinloop.key');
+if (location.hash) {
+  sessionStorage.setItem('thinloop.key', sToken);
+  history.replaceState(null, '', location.pathname);
+}
+const aEfforts = ['low', 'medium', 'high', 'xhigh'];
+let oState = { chats: [], projects: [], providers: [] };
+let sProject = '';
+let sId = '';
+let draftKey = '';
+let draftRunAt = null;
+let usageRows = [];
+let mailboxFolder = 'Inbox';
+const closedProjects = new Set();
+const commitMessages = new Map();
+let oDetail;
+let sTab = 'Changes';
+let sFolder = '';
+let sFile = '';
+let sPreview = '';
+let bPhone = false;
+let iPanelVersion = 0;
+let iToast;
+let bSettings = false;
+let sModelsProvider = '';
+let iSettingsVersion = 0;
+let oSkills = null;
+let oSkillDraft = null;
+const aPins = new Set(JSON.parse(localStorage.getItem('thinloop.pins') || '[]'));
+const oScheme = matchMedia('(prefers-color-scheme: light)');
+const oPicker = JSON.parse(localStorage.getItem('thinloop.picker') || '{}');
+oPicker.models ??= {};
+oPicker.hidden ??= {};
+oPicker.selected ??= {};
+oPicker.effort ??= {};
+function savePicker() { localStorage.setItem('thinloop.picker', JSON.stringify(oPicker)); }
+
+function theme() {
+  const sChoice = localStorage.getItem('thinloop.theme') || 'dark';
+  document.documentElement.dataset.theme = sChoice === 'system' ? (oScheme.matches ? 'light' : 'dark') : sChoice;
+}
+theme();
+oScheme.addEventListener('change', theme);
+
+function notice(sText) {
+  const eNotice = byId('notice');
+  eNotice.hidden = false;
+  eNotice.textContent = sText;
+  clearTimeout(iToast);
+  iToast = setTimeout(() => { eNotice.hidden = true; }, 6000);
+}
+function listen(eElement, sEvent, fn) {
+  eElement.addEventListener(sEvent, oEvent => Promise.resolve().then(() => fn(oEvent)).catch(oError => notice(oError.message)));
+}
+function element(sTag, sText = '') {
+  const eNew = document.createElement(sTag);
+  eNew.textContent = sText;
+  return eNew;
+}
+function button(sText, fn) {
+  const eButton = element('button', sText);
+  listen(eButton, 'click', fn);
+  return eButton;
+}
+function input(sType, sValue = '') {
+  const eInput = element('input');
+  eInput.type = sType;
+  eInput.value = sValue;
+  return eInput;
+}
+function dialog(sTitle, ...aElements) {
+  byId('dialogTitle').textContent = sTitle;
+  byId('dialogBody').replaceChildren(...aElements);
+  if (!byId('dialog').open) byId('dialog').showModal();
+}
+function closeDialog() { byId('dialog').close(); }
+byId('closeDialog').onclick = closeDialog;
+async function api(action, oFields = {}) {
+  const oResponse = await fetch('/api', { method: 'POST', headers: {
+    Authorization: `Bearer ${sToken}`, 'Content-Type': 'application/json'
+  }, body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
+  if (oResponse.status === 403) throw new Error('Open the private URL printed by thinloop web.');
+  const oData = await oResponse.json();
+  if (!oResponse.ok) throw new Error(oData.error || 'Request failed.');
+  return oData;
+}
+async function copyText(sText) {
+  try { await navigator.clipboard.writeText(sText); return true; }
+  catch { try { await api('copy', { text: sText }); return true; } catch { return false; } }
+}
+const basename = sPath => sPath.split(/[\\/]/).filter(Boolean).at(-1) || sPath;
+
+// ---- Provider connections and the composer picker ----
+const oConnections = new Map();
+const oRuns = new Map();
+function currentProfile() {
+  const aProfiles = oState.providers ?? [];
+  return aProfiles.find(o => o.id === oPicker.provider)
+    ?? aProfiles.find(o => o.id === oState.selection?.provider)
+    ?? aProfiles[0];
+}
+function connectionStatus(oProfile) {
+  if (oProfile.id === 'copilot' && !Object.hasOwn(oState, 'copilotAccount')) return 'Restart Thinloop to enable GitHub sign-in';
+  const sChecked = oConnections.get(oProfile.id);
+  if (oProfile.id === 'copilot') {
+    if (!oState.copilotAccount) return 'Not signed in';
+    return `@${oState.copilotAccount} · ${sChecked || 'Signed in to GitHub'}`;
+  }
+  if (sChecked) return sChecked;
+  if (oProfile.id === 'openai-responses') return oState.codexLoginSaved ? 'Signed in to ChatGPT' : 'Not signed in';
+  if (oProfile.id === 'opencode-go') return oState.opencodeGoConnected ? 'Connected' : 'Not connected';
+  if (oProfile.hasKey) return 'Key set · connection not checked';
+  return 'No API key set';
+}
+function showConnections() {
+  document.querySelectorAll('[data-connection]').forEach(e => {
+    const o = oState.providers.find(p => p.id === e.dataset.connection);
+    if (o) e.textContent = connectionStatus(o);
+  });
+}
+function discoverModels(oProfile) {
+  const oRun = (async () => {
+    oConnections.set(oProfile.id, 'Checking…');
+    showConnections();
+    try {
+      const aModels = await api('models', { provider: oProfile.id });
+      oConnections.set(oProfile.id, `Connected · ${aModels.length} ${aModels.length === 1 ? 'model' : 'models'} available`);
+      await index();
+    } catch (oError) {
+      oConnections.set(oProfile.id, oError.message === 'fetch failed' ? `Cannot reach ${oProfile.endpoint}` : oError.message);
+    }
+    showConnections();
+  })();
+  oRuns.set(oProfile.id, oRun);
+  return oRun;
+}
+function checkSelectedProvider() {
+  const o = currentProfile();
+  if (!o || oConnections.has(o.id) || oRuns.has(o.id)) return;
+  if (o.id === 'copilot' && oState.copilotAccount) void discoverModels(o);
+  if (o.id === 'openai-responses' && oState.codexLoginSaved) void discoverModels(o);
+  if (o.id === 'opencode-go' && oState.opencodeGoConnected) void discoverModels(o);
+}
+function modelIds(oProfile) {
+  return [...new Set([...oProfile.models, ...(oPicker.models[oProfile.id] || [])])];
+}
+function renderEffort() {
+  const oProfile = currentProfile();
+  const eEffort = byId('effort');
+  if (!oProfile) {
+    eEffort.disabled = true;
+    eEffort.replaceChildren(new Option('Reasoning', ''));
+    return;
+  }
+  eEffort.disabled = false;
+  const aAllowed = oProfile.levels?.[byId('model').value];
+  const aOptions = aAllowed === undefined ? aEfforts : aAllowed;
+  const sSaved = oPicker.effort[oProfile.id] || '';
+  eEffort.title = 'Reasoning effort (capability level)';
+  eEffort.replaceChildren(new Option('Reasoning: default', ''), ...aOptions.map(s => new Option(`Reasoning: ${s}`, s)));
+  eEffort.value = aOptions.includes(sSaved) ? sSaved : '';
+}
+function renderPicker() {
+  const oProfile = currentProfile();
+  drawUsage(usageRows);
+  const eProvider = byId('provider');
+  const eModel = byId('model');
+  eProvider.disabled = eModel.disabled = !oProfile;
+  if (!oProfile) {
+    eProvider.replaceChildren(new Option('Server default', ''));
+    eModel.replaceChildren(new Option(oState.model || 'Server model', oState.model || ''));
+    renderEffort();
+    return;
+  }
+  eProvider.replaceChildren(...oState.providers.map(o => new Option(o.label, o.id)));
+  eProvider.value = oProfile.id;
+  const aVisible = modelIds(oProfile).filter(s => !oPicker.hidden[oProfile.id]?.includes(s));
+  eModel.replaceChildren(...aVisible.map(s => new Option(s, s)));
+  if (aVisible.includes(oPicker.selected[oProfile.id])) eModel.value = oPicker.selected[oProfile.id];
+  if (!aVisible.length) eModel.add(new Option('No models selected', ''));
+  renderEffort();
+}
+byId('provider').onchange = () => {
+  oPicker.provider = byId('provider').value; savePicker(); renderPicker(); checkSelectedProvider();
+};
+byId('model').onchange = () => {
+  const oProfile = currentProfile();
+  if (oProfile) { oPicker.selected[oProfile.id] = byId('model').value; savePicker(); }
+  renderEffort();
+};
+byId('effort').onchange = () => {
+  const oProfile = currentProfile();
+  if (oProfile) { oPicker.effort[oProfile.id] = byId('effort').value; savePicker(); }
+};
+
+// ---- Conversation index ----
+function chatButton(oChat) {
+  const eButton = button(oChat.title, () => selectChat(oChat.id));
+  eButton.title = `${oChat.project} · ${oChat.title}`;
+  eButton.setAttribute('aria-current', String(oChat.id === sId));
+  return eButton;
+}
+function chatRow(oChat) {
+  const eRow = element('div');
+  eRow.className = 'chatRow';
+  const eArchive = button('🗄', async () => { await api('archive', { id: oChat.id }); await index(); });
+  eArchive.className = 'mailAction';
+  eArchive.title = 'Archive conversation';
+  eArchive.setAttribute('aria-label', 'Archive conversation');
+  eRow.append(chatButton(oChat), eArchive);
+  return eRow;
+}
+function renderIndex() {
+  const aChats = [...oState.chats].filter(o => !o.archived).sort((a, b) => b.updated - a.updated);
+  for (const [sTarget, aItems] of [['pins', aChats.filter(o => aPins.has(o.id))]]) {
+    const eList = byId(sTarget);
+    eList.replaceChildren(...aItems.map(chatButton));
+    if (!aItems.length) {
+      const eNote = element('p', sTarget === 'pins' ? 'No pinned chats' : 'No conversations yet');
+      eNote.className = 'empty';
+      eList.append(eNote);
+    }
+  }
+  byId('projects').replaceChildren(...oState.projects.map(s => {
+    const group = element('details');
+    group.open = !closedProjects.has(s);
+    const title = element('summary', basename(s));
+    title.title = s;
+    group.ontoggle = () => { if (group.isConnected) group.open ? closedProjects.delete(s) : closedProjects.add(s); };
+    const list = element('div');
+    list.className = 'projectChats';
+    list.append(button('＋ New conversation', () => reset(s)), ...aChats.filter(c => c.project === s).map(chatRow),
+      ...(oState.drafts ?? []).filter(d => d.project === s).map(draftButton));
+    group.append(title, list);
+    return group;
+  }));
+  mailbox(mailboxFolder);
+  renderScheduleButton();
+  byId('projectPath').textContent = sProject;
+  byId('settings').setAttribute('aria-current', String(bSettings));
+  renderPicker();
+  if (!bSettings) byId('crumb').textContent = [basename(sProject), aChats.find(o => o.id === sId)?.title || 'New conversation'].join('  /  ');
+}
+async function index() {
+  oState = await api('state');
+  byId('settings').disabled = false;
+  sProject ||= oState.projects[0];
+  renderIndex();
+  byId('project').disabled = false;
+  showConnections();
+  checkSelectedProvider();
+}
+function layout() {
+  byId('canvas').hidden = bSettings;
+  byId('settingsView').hidden = !bSettings;
+  byId('back').hidden = !bSettings;
+  if (bSettings) byId('crumb').textContent = 'Settings';
+  byId('welcome').hidden = Boolean(sId);
+  byId('thread').hidden = !sId;
+  byId('canvas').classList.toggle('active', Boolean(sId));
+  byId('task').placeholder = oDetail?.busy ? 'Steer this turn, or Ctrl+Enter to queue…' : 'Ask anything about your workspace…';
+}
+async function reset(sNew = sProject, save = true) {
+  if (save) await autosave();
+  draftKey = ''; draftRunAt = null; byId('babysit').checked = false;
+  sId = ''; oDetail = null; sProject = sNew; sFile = ''; sFolder = '';
+  byId('meter').textContent = ''; byId('output').textContent = ''; byId('thread').replaceChildren();
+  byId('task').value = '';
+  closeDialog(); closeSettings(); layout(); renderIndex(); byId('task').focus();
+  if (!byId('panel').hidden) return showPanel(sTab);
+}
+// ---- Markdown rendering for assistant replies ----
+const aInlineRules = [
+  [/`([^`\n]+)`/, oMatch => element('code', oMatch[1])],
+  [/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/, oMatch => {
+    const eLink = element('a', oMatch[1]);
+    eLink.href = oMatch[2]; eLink.target = '_blank'; eLink.rel = 'noopener noreferrer';
+    return eLink;
+  }],
+  [/\*\*([^*]+?)\*\*/, oMatch => { const e = element('strong'); inlineMarkdown(e, oMatch[1]); return e; }],
+  [/__([^_]+?)__/, oMatch => { const e = element('strong'); inlineMarkdown(e, oMatch[1]); return e; }],
+  [/\*([^*\n]+?)\*/, oMatch => { const e = element('em'); inlineMarkdown(e, oMatch[1]); return e; }],
+  [/~~([^~\n]+?)~~/, oMatch => { const e = element('del'); inlineMarkdown(e, oMatch[1]); return e; }],
+  [/_([^_\n]+?)_/, oMatch => { const e = element('em'); inlineMarkdown(e, oMatch[1]); return e; }]
+];
+function inlineMarkdown(eParent, sText) {
+  let sRest = sText;
+  while (sRest.length) {
+    let oBest = null;
+    for (const [oRule, fn] of aInlineRules) {
+      const oMatch = oRule.exec(sRest);
+      if (oMatch && (!oBest || oMatch.index < oBest.index)) oBest = { index: oMatch.index, fn, oMatch };
+    }
+    if (!oBest) { eParent.append(document.createTextNode(sRest)); return; }
+    if (oBest.index) eParent.append(document.createTextNode(sRest.slice(0, oBest.index)));
+    eParent.append(oBest.fn(oBest.oMatch));
+    sRest = sRest.slice(oBest.index + oBest.oMatch[0].length);
+  }
+}
+function splitTableRow(sRow) {
+  return sRow.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(s => s.trim());
+}
+function isTableDivider(sRow) {
+  if (!sRow.includes('-') || !sRow.includes('|')) return false;
+  const aCells = splitTableRow(sRow);
+  return aCells.some(s => s) && aCells.every(s => !s || /^:?-{2,}:?$/.test(s));
+}
+// Build message body entirely from DOM nodes (textContent only), so model output
+// can never inject markup. Re-running on each stream chunk keeps live updates safe.
+function markdownBlocks(sSource) {
+  const aLines = sSource.replace(/\r\n?/g, '\n').split('\n');
+  const aNodes = [];
+  let i = 0;
+  while (i < aLines.length) {
+    const sLine = aLines[i];
+    if (!sLine.trim()) { i++; continue; }
+    const oFence = /^\s*(```+|~~~+)\s*(\S*)\s*$/.exec(sLine);
+    if (oFence) {
+      const aCode = [];
+      let j = i + 1;
+      while (j < aLines.length && !aLines[j].trim().startsWith(oFence[1][0].repeat(3))) { aCode.push(aLines[j]); j++; }
+      const ePre = element('pre');
+      ePre.className = 'code';
+      if (oFence[2] && oFence[2] !== oFence[1][0].repeat(3)) ePre.dataset.lang = oFence[2];
+      ePre.textContent = aCode.join('\n');
+      aNodes.push(ePre);
+      i = Math.min(j + 1, aLines.length);
+      continue;
+    }
+    const oHeading = /^(#{1,6})\s+(.*)$/.exec(sLine);
+    if (oHeading) {
+      const eHeading = element(`h${oHeading[1].length}`);
+      inlineMarkdown(eHeading, oHeading[2].trim());
+      aNodes.push(eHeading);
+      i++;
+      continue;
+    }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(sLine)) { aNodes.push(element('hr')); i++; continue; }
+    if (/^\s*>/.test(sLine)) {
+      const aQuote = [];
+      while (i < aLines.length && /^\s*>/.test(aLines[i])) { aQuote.push(aLines[i].replace(/^\s*>\s?/, '')); i++; }
+      const eQuote = element('blockquote');
+      eQuote.append(...markdownBlocks(aQuote.join('\n')));
+      aNodes.push(eQuote);
+      continue;
+    }
+    if (sLine.includes('|') && i + 1 < aLines.length && isTableDivider(aLines[i + 1])) {
+      const aHeaders = splitTableRow(sLine);
+      const aBody = [];
+      let j = i + 2;
+      while (j < aLines.length && aLines[j].includes('|') && aLines[j].trim()) { aBody.push(splitTableRow(aLines[j])); j++; }
+      const eTable = element('table');
+      const eHeadRow = element('tr');
+      for (const sHeader of aHeaders) { const eTh = element('th'); inlineMarkdown(eTh, sHeader); eHeadRow.append(eTh); }
+      const eHead = element('thead');
+      eHead.append(eHeadRow);
+      eTable.append(eHead);
+      const eBody = element('tbody');
+      for (const aCells of aBody) {
+        const eRow = element('tr');
+        for (let k = 0; k < aHeaders.length; k++) { const eTd = element('td'); inlineMarkdown(eTd, aCells[k] ?? ''); eRow.append(eTd); }
+        eBody.append(eRow);
+      }
+      eTable.append(eBody);
+      aNodes.push(eTable);
+      i = j;
+      continue;
+    }
+    if (/^\s*([-*+]|\d+[.)])\s+/.test(sLine)) {
+      const eList = element(/^\s*\d+[.)]\s+/.test(sLine) ? 'ol' : 'ul');
+      while (i < aLines.length && /^\s*([-*+]|\d+[.)])\s+/.test(aLines[i])) {
+        const eItem = element('li');
+        inlineMarkdown(eItem, aLines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
+        i++;
+        while (i < aLines.length && aLines[i].trim() &&
+            !/^\s*([-*+]|\d+[.)])\s|^\s*(#{1,6}\s|>|```|~~~)/.test(aLines[i])) {
+          inlineMarkdown(eItem, ` ${aLines[i].trim()}`);
+          i++;
+        }
+        eList.append(eItem);
+      }
+      aNodes.push(eList);
+      continue;
+    }
+    const aPara = [sLine.trim()];
+    i++;
+    while (i < aLines.length && aLines[i].trim() &&
+        !/^\s*(#{1,6}\s|>|```|~~~)|\s*([-*+]|\d+[.)])\s|^\s*([-*_])(\s*\3){2,}\s*$/.test(aLines[i])) {
+      aPara.push(aLines[i].trim());
+      i++;
+    }
+    const ePara = element('p');
+    inlineMarkdown(ePara, aPara.join(' '));
+    aNodes.push(ePara);
+  }
+  return aNodes;
+}
+function display(sType, sText, bContinue = false) {
+  const eThread = byId('thread');
+  if (sType === 'result' || sType === 'command') {
+    byId('output').append(document.createTextNode(`${sType === 'command' ? '> ' : ''}${sText}\n`));
+  }
+  if (sType === 'result') return;
+  const eLast = eThread.lastElementChild;
+  const bScroll = eThread.scrollHeight - eThread.scrollTop - eThread.clientHeight < 90;
+  if (bContinue && eLast?.dataset.type === sType && sType === 'text') {
+    eLast.dataset.raw = (eLast.dataset.raw || '') + sText;
+    renderMarkdown(eLast.lastElementChild, eLast.dataset.raw);
+  } else {
+    const eArticle = element('article');
+    eArticle.dataset.type = sType;
+    const eContent = element(sType === 'command' ? 'pre' : 'div');
+    eContent.className = 'message';
+    if (sType === 'text') {
+      eContent.classList.add('markdown');
+      eArticle.dataset.raw = sText;
+      renderMarkdown(eContent, sText);
+    } else eContent.textContent = sText;
+    eArticle.append(element('strong', { user: 'YOU', command: 'SHELL', text: 'THINLOOP' }[sType]), eContent);
+    eThread.append(eArticle);
+  }
+  if (bScroll) eThread.scrollTop = eThread.scrollHeight;
+}
+function renderMarkdown(eTarget, sSource) {
+  eTarget.replaceChildren(...markdownBlocks(sSource));
+}
+async function detail() {
+  const id = sId;
+  if (!id) return;
+  const oNew = await api('detail');
+  if (id !== sId || (oDetail?.id === id && oDetail.sequence > oNew.sequence)) return;
+  oDetail = oNew;
+  drawUsage(usageRows);
+  byId('thread').replaceChildren(); byId('output').textContent = '';
+  oDetail.messages.forEach((o, i) => {
+    if (o.role === 'system' || (i === 1 && o.role === 'user' && /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(o.content))) return;
+    if (o.content) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', o.content);
+    for (const oCall of o.tool_calls ?? []) {
+      let sArgs = oCall.function.arguments;
+      try { sArgs = JSON.parse(sArgs).command ?? sArgs; } catch { /* Preserve the original tool input. */ }
+      display('command', sArgs);
+    }
+  });
+  oDetail.live.forEach(o => display(o.type, o.text));
+  const m = oDetail.meter;
+  const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
+  byId('meter').textContent = oDetail.error || (oDetail.busy ? `Working · ${oDetail.queued} queued · ${oDetail.steering} steering` :
+    m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
+  layout();
+}
+async function selectChat(id, save = true) {
+  const oChat = oState.chats.find(o => o.id === id);
+  if (!oChat) return;
+  if (save) await autosave();
+  draftKey = ''; draftRunAt = null; byId('task').value = ''; byId('babysit').checked = Boolean(oChat.babysit);
+  closeDialog();
+  if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
+  sProject = oChat.project; sId = id; oDetail = null;
+  closeSettings();
+  renderIndex();
+  await detail();
+  if (!byId('panel').hidden) await showPanel(sTab);
+}
+let bSending = false;
+async function send(bQueue) {
+  const eTask = byId('task');
+  const sText = eTask.value;
+  if (!sText.trim() || bSending) return;
+  bSending = true;
+  try {
+    const key = draftKey;
+    if (await localCommand(sText.trim())) {
+      if (key) await api('discard-draft', { key });
+      draftKey = ''; draftRunAt = null; eTask.value = ''; renderScheduleButton(); return;
+    }
+    const model = byId('model').value;
+    const oProfile = currentProfile();
+    if (oProfile && !model) throw new Error('Select a model in Settings first.');
+    const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
+    const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key: draftKey });
+    draftKey = ''; draftRunAt = null; renderScheduleButton();
+    if (eTask.value === sText) eTask.value = '';
+    if (oReply.notice) { dialog('Workbench', element('pre', oReply.notice)); return; }
+    await index();
+    await selectChat(oReply.id, false);
+    if (!byId('canvas').classList.contains('centerFocus')) eTask.focus();
+  } finally { bSending = false; }
+}
+byId('composer').onsubmit = oEvent => { oEvent.preventDefault(); send(false).catch(o => notice(o.message)); };
+listen(byId('babysit'), 'change', async () => {
+  if (sId && !draftKey) {
+    try { await api('babysit', { babysit: byId('babysit').checked }); }
+    catch (error) { byId('babysit').checked = !byId('babysit').checked; throw error; }
+  }
+});
+byId('task').onkeydown = oEvent => {
+  if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
+    oEvent.preventDefault(); send(oEvent.ctrlKey).catch(o => notice(o.message));
+  }
+};
+listen(byId('new'), 'click', () => reset());
+async function chooseFolder(purpose) {
+  const eButton = byId('project');
+  const sLabel = eButton.textContent;
+  eButton.disabled = true;
+  eButton.textContent = 'Choosing folder…';
+  try { return await api('choose-folder', { purpose }); }
+  finally { eButton.disabled = false; eButton.textContent = sLabel; }
+}
+listen(byId('project'), 'click', async () => {
+  const { project } = await chooseFolder();
+  if (!project) return;
+  await index();
+  const sDraft = byId('task').value;
+  await reset(project, false);
+  byId('task').value = sDraft;
+});
+async function saveDraft(runAt = null) {
+  const result = await api('draft', { key: draftKey, task: byId('task').value, provider: byId('provider').value,
+    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, runAt });
+  draftKey = result.key;
+  draftRunAt = result.runAt ?? null;
+  renderScheduleButton();
+  await index();
+}
+async function autosave() {
+  if (byId('task').value.trim()) await saveDraft(draftRunAt);
+}
+function renderScheduleButton() {
+  byId('schedule').textContent = draftRunAt ? 'Unschedule' : 'Schedule';
+}
+listen(byId('draft'), 'click', async () => {
+  await saveDraft(draftRunAt); await reset(sProject, false); notice('Saved to Drafts.');
+});
+listen(byId('schedule'), 'click', async () => {
+  if (draftRunAt) {
+    await saveDraft(null);
+    notice('Schedule cancelled. The draft stays in Drafts.');
+    return;
+  }
+  const time = input('datetime-local');
+  dialog('Schedule draft', field('Run at (local time)', time), element('p', 'ThinLoop will dispatch the draft while the local server is running.'),
+    button('Schedule prompt', async () => {
+      const when = new Date(time.value).getTime();
+      if (!(when > Date.now())) throw new Error('Choose a future time.');
+      await saveDraft(when); await reset(sProject, false); notice('Prompt scheduled.');
+    }));
+});
+function draftButton(draft) {
+  const prefix = draft.runAt ? `◷ ${new Date(draft.runAt).toLocaleString()}` : '✎ Draft';
+  return button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
+    if (draftKey === draft.key) { closeDialog(); byId('task').focus(); return; }
+    await autosave();
+    if (draft.id) await selectChat(draft.id, false); else await reset(draft.project, false);
+    draftKey = draft.key;
+    draftRunAt = draft.runAt ?? null;
+    oPicker.provider = draft.provider;
+    oPicker.selected[draft.provider] = draft.model;
+    oPicker.effort[draft.provider] = draft.effort || '';
+    renderPicker();
+    if (![...byId('model').options].some(o => o.value === draft.model)) byId('model').add(new Option(draft.model));
+    byId('model').value = draft.model; renderEffort();
+    byId('task').value = draft.task; byId('babysit').checked = draft.babysit;
+    renderScheduleButton();
+    if (mailboxFolder === 'Drafts') mailbox('Drafts');
+    byId('task').focus();
+  });
+}
+
+function search() {
+  const eInput = element('input');
+  eInput.placeholder = 'Search titles or project names'; eInput.setAttribute('aria-label', 'Search conversations');
+  const eList = element('div');
+  function results() {
+    const aChats = oState.chats.filter(o => !o.archived && `${o.title} ${o.project}`.toLowerCase().includes(eInput.value.toLowerCase()));
+    eList.replaceChildren(...aChats.map(chatButton));
+    if (!aChats.length) eList.textContent = 'No matching conversations.';
+  }
+  eInput.oninput = results; results();
+  dialog('Search conversations', eInput, eList); eInput.focus();
+}
+byId('search').onclick = search;
+function mailbox(folder) {
+  mailboxFolder = folder;
+  const list = byId('mailRows');
+  list.hidden = folder === 'Projects';
+  byId('projectTree').hidden = !list.hidden;
+  for (const tab of byId('mailFolders').children) tab.setAttribute('aria-pressed', String(tab.textContent === folder));
+  if (list.hidden) return;
+  const isDraft = folder === 'Drafts';
+  const rows = isDraft ? [...(oState.drafts ?? [])] :
+    [...oState.chats].filter(o => (folder === 'Archive') === Boolean(o.archived));
+  const ready = row => ['Completed', 'Needs input'].includes(row.status);
+  rows.sort((a,b) => Number(ready(b)) - Number(ready(a)) || (b.updated || 0) - (a.updated || 0));
+  list.setAttribute('aria-label', folder);
+  list.replaceChildren(...rows.map(row => {
+    const sender = basename(row.project);
+    const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
+    const status = isDraft ? row.error || (row.runAt ? `Scheduled · ${new Date(row.runAt).toLocaleString()}` : 'Draft') :
+      ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
+    const main = isDraft ? draftButton(row) : chatButton(row);
+    main.className = 'mailMain';
+    const item = element('div');
+    item.className = 'mailRow';
+    item.title = `${row.project}\n${subject}\n${status}`;
+    item.setAttribute('aria-current', String(isDraft ? draftKey === row.key : sId === row.id));
+    const avatar = element('span', sender.slice(0, 1).toUpperCase());
+    avatar.className = 'mailAvatar'; avatar.setAttribute('aria-hidden', 'true');
+    const date = new Date(row.updated);
+    const time = element('time');
+    if (Number.isFinite(+date)) {
+      time.dateTime = date.toISOString();
+      time.title = date.toLocaleString();
+      time.textContent = date.toDateString() === new Date().toDateString() ?
+        date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+    }
+    main.replaceChildren(element('strong', sender), element('b', subject), element('small', status));
+    item.append(avatar, main, time);
+    if (!isDraft) {
+      const bRestore = folder === 'Archive';
+      const action = button(bRestore ? '↩' : '🗄', async () => {
+        await api(bRestore ? 'unarchive' : 'archive', { id: row.id });
+        await index();
+      });
+      action.className = 'mailAction';
+      action.title = bRestore ? 'Restore to Inbox' : 'Archive conversation';
+      action.setAttribute('aria-label', action.title);
+      item.append(action);
+    }
+    return item;
+  }));
+  if (!rows.length) list.append(Object.assign(element('p', isDraft ? 'No saved drafts.' :
+    folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.'), { className: 'empty' }));
+}
+for (const tab of byId('mailFolders').children) tab.onclick = () => mailbox(tab.textContent);
+
+// ---- Settings page ----
+function section(sTitle, ...aChildren) {
+  const eSection = element('section');
+  eSection.className = 'card';
+  eSection.append(element('h2', sTitle), ...aChildren.filter(Boolean));
+  return eSection;
+}
+function field(sLabel, eInput) {
+  const eLabel = element('label', sLabel);
+  eLabel.className = 'field';
+  if (!eInput.hasAttribute('aria-label')) eInput.setAttribute('aria-label', sLabel);
+  eLabel.append(eInput);
+  return eLabel;
+}
+function openSettings() {
+  closeDialog();
+  bSettings = true;
+  sModelsProvider ||= currentProfile()?.id ?? '';
+  layout(); renderIndex(); void renderSettings();
+  byId('settingsView').scrollTop = 0;
+}
+function closeSettings() {
+  bSettings = false;
+  oSkillDraft = null;
+  iSettingsVersion++;
+  layout(); renderIndex();
+}
+byId('settings').onclick = openSettings;
+byId('back').onclick = closeSettings;
+
+function goAccountCard(oProfile) {
+  const eCard = element('div');
+  eCard.className = 'account';
+  const ePill = element('span', oState.opencodeGoConnected ? 'Connected' : 'Not connected');
+  ePill.className = `statusPill${oState.opencodeGoConnected ? ' on' : ''}`;
+  const eStatus = element('strong', connectionStatus(oProfile));
+  eStatus.dataset.connection = oProfile.id;
+  const eRow = element('div');
+  eRow.className = 'row';
+  eRow.append(button('Connect', () => goSignIn().catch(oError => notice(oError.message))));
+  if (oState.opencodeGoConnected) eRow.append(button('Disconnect', async () => {
+    await api('opencode-go-disconnect');
+    oConnections.delete('opencode-go');
+    notice('OpenCode Go disconnected.');
+    await index();
+    if (bSettings) renderSettings();
+  }));
+  eRow.append(button('Check connection', async () => { await discoverModels(oProfile); renderSettings(); }));
+  eCard.append(element('h3', oProfile.label), ePill, eStatus, element('p', oProfile.endpoint), eRow);
+  return eCard;
+}
+// Option A: Console device-code PIN flow. The modal shows the PIN immediately
+// and polls in the background; closing it or switching to the key form cancels.
+async function goSignIn() {
+  if (oRuns.has('login-opencode-go')) return;
+  const ePin = element('div', '····-····');
+  ePin.className = 'pinCode';
+  const eWait = element('p');
+  const eSpinner = element('span');
+  eSpinner.className = 'spin';
+  eSpinner.setAttribute('aria-hidden', 'true');
+  eWait.append(eSpinner, document.createTextNode(' Requesting a device code…'));
+  let sPin = '';
+  let sUrl = '';
+  const eCopy = button('Copy PIN & Open Browser', async () => {
+    if (!sPin) return;
+    await copyText(sPin);
+    window.open(sUrl, '_blank', 'noopener,noreferrer');
+  });
+  eCopy.disabled = true;
+  dialog('Sign in to OpenCode Go', ePin, eWait, eCopy, button('Use an API key instead', () => goApiKeyDialog(true)));
+  const oRun = (async () => {
+    let oLogin = await api('login', { provider: 'opencode-go' });
+    while (oLogin.status === 'starting' || oLogin.status === 'pending') {
+      if (!ePin.isConnected) return; // Cancelled or switched to the key form.
+      if (oLogin.status === 'pending' && oLogin.code && sPin !== oLogin.code) {
+        sPin = oLogin.code;
+        sUrl = oLogin.url;
+        ePin.textContent = sPin;
+        eCopy.disabled = false;
+        eWait.replaceChildren(eSpinner, document.createTextNode(` Waiting for you to approve sign-in · PIN ${sPin}`));
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      oLogin = await api('login-status', { provider: 'opencode-go' });
+    }
+    if (oLogin.status === 'failed') {
+      if (ePin.isConnected) eWait.textContent = oLogin.error;
+      throw new Error(oLogin.error);
+    }
+    closeDialog();
+    notice('Signed in to OpenCode Go.');
+    oPicker.provider = 'opencode-go'; savePicker();
+    await index();
+    await discoverModels(currentProfile());
+    if (bSettings) renderSettings();
+  })();
+  oRuns.set('login-opencode-go', oRun);
+  try { await oRun; } finally { oRuns.delete('login-opencode-go'); }
+}
+// Option B: paste an OpenCode Go API key; the server validates it first.
+function goApiKeyDialog(bOpenKeysPage = false) {
+  if (bOpenKeysPage) window.open(oState.opencodeGoKeysUrl, '_blank', 'noopener,noreferrer');
+  const eNote = element('p', 'OpenCode Go keys are created in the OpenCode Console under Settings → Account → Create.');
+  const eKey = input('password');
+  eKey.autocomplete = 'off';
+  eKey.placeholder = 'OpenCode Go API key';
+  const eError = element('p');
+  eError.className = 'inlineError';
+  eError.hidden = true;
+  const eSave = button('Save key', async () => {
+    eSave.disabled = true;
+    eError.hidden = true;
+    try { await api('opencode-go-key', { key: eKey.value }); }
+    catch (oError) {
+      eError.textContent = oError.message;
+      eError.hidden = false;
+      return;
+    } finally { eSave.disabled = false; }
+    closeDialog();
+    notice('OpenCode Go API key saved.');
+    oPicker.provider = 'opencode-go'; savePicker();
+    await index();
+    await discoverModels(currentProfile());
+    if (bSettings) renderSettings();
+  });
+  dialog('OpenCode Go API key', eNote, field('API key', eKey),
+    button('Open the key page', () => window.open(oState.opencodeGoKeysUrl, '_blank', 'noopener,noreferrer')), eError, eSave);
+  eKey.focus();
+}
+function accountControls(oProfile) {
+  if (oProfile.id === 'opencode-go') return goAccountCard(oProfile);
+  const eCard = element('div');
+  eCard.className = 'account';
+  const eStatus = element('strong', connectionStatus(oProfile));
+  eStatus.dataset.connection = oProfile.id;
+  const eLogin = element('div');
+  eLogin.id = `login-${oProfile.id}`;
+  eLogin.className = 'loginStatus';
+  const eRow = element('div');
+  eRow.className = 'row';
+  if (oProfile.id === 'copilot' || oProfile.id === 'openai-responses') {
+    eRow.append(button(`Sign in with ${oProfile.id === 'copilot' ? 'GitHub' : 'ChatGPT'}`, () => pollLogin(oProfile.id).catch(o => notice(o.message))));
+  } else {
+    const eKey = input('password');
+    eKey.autocomplete = 'off';
+    eKey.placeholder = oProfile.hasKey ? 'Replace API key' : 'API key';
+    eRow.append(eKey, button('Use key', async () => {
+      await api('endpoint-key', { provider: oProfile.id, key: eKey.value });
+      eKey.value = '';
+      await discoverModels(oProfile);
+      renderSettings();
+    }));
+  }
+  eRow.append(button('Check connection', async () => { await discoverModels(oProfile); renderSettings(); }));
+  eCard.append(element('h3', oProfile.label), eStatus, element('p', oProfile.endpoint), eRow, eLogin);
+  return eCard;
+}
+async function pollLogin(provider) {
+  if (oRuns.has(`login-${provider}`)) return;
+  const oRun = (async () => {
+    const sService = provider === 'copilot' ? 'GitHub' : 'OpenAI';
+    const eLogin = () => byId(`login-${provider}`);
+    let oLogin = await api('login', { provider });
+    let sCopied = '';
+    while (oLogin.status === 'starting' || oLogin.status === 'pending') {
+      if (eLogin()) {
+        if (oLogin.status === 'pending') {
+          const eLink = element('a', `Open the ${sService} device page`);
+          eLink.href = oLogin.url; eLink.target = '_blank'; eLink.rel = 'noopener noreferrer';
+          eLogin().replaceChildren(element('p', `One-time code: ${oLogin.code}`), eLink);
+          if (sCopied !== oLogin.code) {
+            sCopied = oLogin.code;
+            eLogin().append(element('p', await copyText(oLogin.code) ? 'The code is in your clipboard.' : 'Copy the code above.'));
+          }
+        } else eLogin().textContent = 'Requesting a device code…';
+      }
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      oLogin = await api('login-status', { provider });
+    }
+    if (oLogin.status === 'failed') {
+      if (eLogin()) eLogin().textContent = oLogin.error;
+      return;
+    }
+    oPicker.provider = provider; savePicker();
+    notice(`Signed in to ${sService}.`);
+    await index();
+    await discoverModels(currentProfile());
+    if (bSettings) renderSettings();
+  })();
+  oRuns.set(`login-${provider}`, oRun);
+  try { await oRun; } finally { oRuns.delete(`login-${provider}`); }
+}
+function modelsCard(oProfile) {
+  const oShown = oState.providers.find(o => o.id === sModelsProvider) ?? oProfile;
+  const eTabs = element('div');
+  eTabs.className = 'chips';
+  for (const o of oState.providers) {
+    const eTab = button(o.label, () => { sModelsProvider = o.id; renderSettings(); });
+    eTab.setAttribute('aria-current', String(o.id === oShown.id));
+    eTabs.append(eTab);
+  }
+  const aModels = modelIds(oShown);
+  const eTools = element('div');
+  eTools.className = 'row';
+  eTools.append(
+    button('Select all', () => { delete oPicker.hidden[oShown.id]; savePicker(); renderPicker(); renderSettings(); }),
+    button('Select none', () => { oPicker.hidden[oShown.id] = [...aModels]; savePicker(); renderPicker(); renderSettings(); }),
+    button('Discover models', async () => { await discoverModels(oShown); renderSettings(); }));
+  const eList = element('div');
+  eList.className = 'modelChoices';
+  for (const sModel of aModels) {
+    const eLabel = element('label');
+    const eCheck = input('checkbox');
+    eCheck.checked = !oPicker.hidden[oShown.id]?.includes(sModel);
+    eCheck.onchange = () => {
+      const aHidden = new Set(oPicker.hidden[oShown.id]);
+      if (eCheck.checked) aHidden.delete(sModel); else aHidden.add(sModel);
+      oPicker.hidden[oShown.id] = [...aHidden]; savePicker(); renderPicker();
+    };
+    const aLevels = oShown.levels?.[sModel];
+    eLabel.append(eCheck, document.createTextNode(sModel));
+    if (aLevels !== undefined) eLabel.append(element('small', aLevels.length ? aLevels.join(' · ') : 'no reasoning control'));
+    eList.append(eLabel);
+  }
+  if (!aModels.length) eList.append(element('p', 'No models yet. Choose Discover models.'));
+  const eCustom = input('text');
+  eCustom.placeholder = 'Model ID';
+  const eAdd = element('div');
+  eAdd.className = 'row';
+  eAdd.append(eCustom, button('Add model ID', () => {
+    const sModel = eCustom.value.trim();
+    if (!sModel || sModel.length > 256) throw new Error('Enter a model ID of up to 256 characters.');
+    oPicker.models[oShown.id] = [...new Set([...(oPicker.models[oShown.id] || []), sModel])];
+    savePicker(); renderPicker(); renderSettings();
+  }));
+  return section('Models', element('p', 'Choose which models appear in the composer. Reasoning levels come from the provider catalog.'), eTabs, eTools, eList, eAdd);
+}
+function splitSkillBody(sContent) {
+  const aMatch = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(sContent);
+  return sContent.slice(aMatch ? aMatch[0].length : 0).replace(/^\s*\n/, '');
+}
+function skillsCard() {
+  const eScope = element('select');
+  eScope.id = 'skillScope';
+  eScope.setAttribute('aria-label', 'Skill location');
+  eScope.add(new Option('Global (all projects)', 'global'));
+  eScope.add(new Option('This project', 'project'));
+  eScope.value = oSkillDraft?.scope || 'global';
+  const eTools = element('div');
+  eTools.className = 'row';
+  eTools.append(eScope,
+    button('Open skills folder', async () => {
+      const { folder } = await api('skills-folder', { scope: eScope.value });
+      notice(`Opening in Windows Explorer:\n${folder}`);
+    }),
+    Object.assign(button('↻', renderSettings), { title: 'Refresh skills', ariaLabel: 'Refresh skills' }),
+    button('New skill', () => { oSkillDraft = { scope: eScope.value, name: '', description: '', body: '' }; renderSkills(); }),
+    button('Import skill folder', async () => {
+      const { folder } = await api('choose-folder', { purpose: 'skill' });
+      if (!folder) return;
+      await api('skills-import', { scope: eScope.value, folder });
+      notice('Skill imported.');
+      renderSettings();
+    }));
+  const eTrust = element('div');
+  eTrust.id = 'skillTrust';
+  const eBody = element('div');
+  eBody.id = 'skillBody';
+  eBody.textContent = 'Loading skills…';
+  const eEditor = element('div');
+  eEditor.id = 'skillEditor';
+  return section('Skills', element('p', 'Skills are SKILL.md files. The model sees one line per skill and reads the full file only when a skill is used.'), eTools, eTrust, eBody, eEditor);
+}
+function skillTrustRow() {
+  const eTrust = byId('skillTrust');
+  if (!eTrust || !oSkills) return;
+  eTrust.replaceChildren();
+  if (oSkills.projectTrusted) {
+    eTrust.append(element('p', `${basename(sProject)} is trusted: its AGENTS.md and project skills are loaded.`));
+    return;
+  }
+  eTrust.append(element('p', `${basename(sProject)} is not trusted, so its instructions and project skills are ignored.`),
+    button('Trust this project', async () => {
+      await api('trust', { value: true });
+      notice('Project trusted.');
+      renderSettings();
+    }));
+}
+function renderSkills() {
+  const eBody = byId('skillBody');
+  if (!eBody || !oSkills) return;
+  skillTrustRow();
+  eBody.replaceChildren();
+  if (oSkills.error) eBody.append(element('p', oSkills.error));
+  if (!oSkills.skills.length) eBody.append(element('p', 'No skills yet. Create one, or import a folder that contains a SKILL.md.'));
+  for (const oSkill of oSkills.skills) {
+    const eRow = element('div');
+    eRow.className = 'skillRow';
+    const eText = element('div');
+    const eTitle = element('strong', oSkill.name);
+    eTitle.append(Object.assign(element('span', oSkill.scope === 'global' ? 'Global' : 'Project'), { className: 'badge' }));
+    eText.append(eTitle, element('div', oSkill.description), element('small', oSkill.file));
+    const preview = element('details');
+    preview.append(element('summary', 'Instructions'), element('pre', splitSkillBody(oSkill.content)));
+    // While this skill is open in the editor below, its instructions preview is redundant.
+    if (!oSkillDraft || oSkillDraft.file !== oSkill.file) eText.append(preview);
+    const eActions = element('div');
+    eActions.className = 'row';
+    if (oSkill.editable) {
+      eActions.append(button('Edit', () => {
+        oSkillDraft = { file: oSkill.file, scope: oSkill.scope, name: oSkill.name, description: oSkill.description, body: splitSkillBody(oSkill.content) };
+        renderSkills();
+      }));
+      const eDelete = button('Delete', async () => {
+        if (eDelete.textContent !== 'Confirm delete') { eDelete.textContent = 'Confirm delete'; return; }
+        await api('skills-delete', { file: oSkill.file });
+        notice(`Deleted skill "${oSkill.name}".`);
+        renderSettings();
+      });
+      eActions.append(eDelete);
+    }
+    eRow.append(eText, eActions);
+    eBody.append(eRow);
+  }
+  renderSkillEditor();
+}
+function renderSkillEditor() {
+  const eEditor = byId('skillEditor');
+  if (!eEditor) return;
+  eEditor.replaceChildren();
+  if (!oSkillDraft) return;
+  const bNew = !oSkillDraft.file;
+  const eName = input('text', oSkillDraft.name);
+  eName.placeholder = 'lowercase-with-hyphens';
+  eName.disabled = !bNew;
+  eName.oninput = () => { oSkillDraft.name = eName.value.trim(); };
+  const eDescription = element('textarea');
+  eDescription.value = oSkillDraft.description;
+  eDescription.placeholder = 'What does this skill do, and when should it be used?';
+  eDescription.oninput = () => { oSkillDraft.description = eDescription.value; };
+  const eBody = element('textarea');
+  eBody.value = oSkillDraft.body;
+  eBody.oninput = () => { oSkillDraft.body = eBody.value; };
+  const eButtons = element('div');
+  eButtons.className = 'row';
+  eButtons.append(button(bNew ? 'Create skill' : 'Save skill', async () => {
+    await api('skills-save', { file: oSkillDraft.file, scope: byId('skillScope').value, name: oSkillDraft.name,
+      description: oSkillDraft.description, body: oSkillDraft.body });
+    notice(bNew ? 'Skill created.' : 'Skill saved.');
+    oSkillDraft = null;
+    renderSettings();
+  }), button('Cancel', () => { oSkillDraft = null; renderSkills(); }));
+  eEditor.append(element('h3', bNew ? 'New skill' : `Edit "${oSkillDraft.name}"`),
+    field('Name', eName), field('Description', eDescription), field('Instructions (Markdown)', eBody), eButtons);
+  if (bNew && !oSkillDraft.name) eName.focus();
+}
+async function renderSettings() {
+  const iVersion = ++iSettingsVersion;
+  const eView = byId('settingsInner');
+  const oProfile = currentProfile();
+  if (!oProfile) {
+    eView.replaceChildren(element('h1', 'Settings'), element('p', 'This server predates provider accounts. Stop it, run node .\\cli.js web again and open the printed URL.'));
+    return;
+  }
+  const eAccounts = section('Providers', element('p', 'Sign in to each provider you want to use. Only signed-in providers appear as connected.'));
+  for (const o of oState.providers) eAccounts.append(accountControls(o));
+  const eTheme = element('select');
+  eTheme.setAttribute('aria-label', 'Theme');
+  for (const s of ['dark', 'light', 'system']) eTheme.add(new Option(s[0].toUpperCase() + s.slice(1), s));
+  eTheme.value = localStorage.getItem('thinloop.theme') || 'dark';
+  eTheme.onchange = () => { localStorage.setItem('thinloop.theme', eTheme.value); theme(); };
+  const eConversation = section('Conversation', element('p', 'Actions for the open conversation.'), ...sessionActions());
+  const center = input('checkbox');
+  center.checked = localStorage.getItem('thinloop.center') === 'true';
+  center.onchange = () => { localStorage.setItem('thinloop.center', String(center.checked)); byId('canvas').classList.toggle('centerFocus', center.checked); };
+  eView.replaceChildren(element('h1', 'Settings'), eAccounts, modelsCard(oProfile), skillsCard(),
+    section('Appearance', field('Theme', eTheme), field('Center message input while composing', center)), eConversation);
+  let oData;
+  try { oData = await api('skills-list'); }
+  catch (oError) { oData = { skills: [], projectTrusted: false, error: oError.message }; }
+  if (iVersion !== iSettingsVersion) return;
+  oSkills = oData;
+  renderSkills();
+}
+
+async function localCommand(sTask) {
+  if (!sTask.startsWith('/')) return false;
+  const [sCommand, ...aArgs] = sTask.split(/\s+/);
+  const sArg = aArgs.join(' ');
+  switch (sCommand) {
+    case '/help': dialog('Commands', element('pre', '/model [ID] · /theme [dark|light|system] · /context · /undo · /skills · /clear · /quit\n/skill-name arguments — load a skill; templates accept $ARGUMENTS, $1, $2…\n@path or @"folder with spaces" — attach a project file or directory listing\n!command — run the workspace shell directly and keep its output in the conversation\n#rule — remember an instruction for this project')); break;
+    case '/model':
+      if (!sArg) { openSettings(); break; }
+      if (![...byId('model').options].some(o => o.value === sArg)) throw new Error('Select this model in Settings first.');
+      byId('model').value = sArg; byId('model').onchange(); break;
+    case '/theme':
+      if (!sArg) { openSettings(); break; }
+      if (!['dark', 'light', 'system'].includes(sArg)) throw new Error('Choose dark, light or system.');
+      localStorage.setItem('thinloop.theme', sArg); theme(); break;
+    case '/context':
+      if (!sId) throw new Error('Start a conversation first.');
+      dialog('Session context', element('pre', JSON.stringify((await api('detail')).messages, null, 2))); break;
+    case '/undo':
+      if (!sId) throw new Error('No conversation to undo.');
+      notice((await api('undo')).notice); await detail(); break;
+    case '/mcp': dialog('MCP', element('pre', await api('mcp'))); break;
+    case '/clear':
+    case '/quit': await reset(sProject, false); break;
+    default: return false;
+  }
+  return true;
+}
+function sessionActions() {
+  const aItems = [button('Search conversations', search)];
+  if (sId && oDetail) {
+    const sJson = JSON.stringify(oDetail.messages, null, 2);
+    aItems.push(button('View context', () => dialog('Session context', element('pre', sJson))),
+      button('Copy transcript', async () => {
+        await copyText(sJson); notice('Transcript copied.');
+      }),
+      button('Export JSON', () => {
+        const eLink = element('a'); eLink.href = URL.createObjectURL(new Blob([sJson], { type: 'application/json' }));
+        eLink.download = `thinloop-${sId}.json`; eLink.click(); setTimeout(() => URL.revokeObjectURL(eLink.href), 1000);
+      }), button(aPins.has(sId) ? 'Unpin conversation' : 'Pin conversation', () => {
+        if (aPins.has(sId)) aPins.delete(sId); else aPins.add(sId);
+        localStorage.setItem('thinloop.pins', JSON.stringify([...aPins])); renderIndex();
+      }));
+  }
+  return aItems;
+}
+function terminal() { byId('terminal').hidden = !byId('terminal').hidden; closeDialog(); }
+document.addEventListener('keydown', oEvent => {
+  if (oEvent.ctrlKey && ['k', 'j'].includes(oEvent.key.toLowerCase())) {
+    oEvent.preventDefault(); if (oEvent.key.toLowerCase() === 'k') search(); else terminal();
+  }
+  if (oEvent.key === 'Escape' && bSettings && !byId('dialog').open) closeSettings();
+});
+byId('workspaceMenu').onclick = () => dialog('Workspace overview',
+  ...['Files', 'Changes', 'Git'].map(s => button(s, () => showPanel(s))), button('Terminal · Ctrl J', terminal),
+  button('Open in Editor', async () => {
+    if (!sFile) { await showPanel('Files'); notice('Select a file, then Open in Editor.'); return; }
+    notice(await api('editor', { file: sFile })); closeDialog();
+  }));
+function preview(eBody) {
+  const eUrl = element('input'); eUrl.placeholder = 'http://localhost:3000'; eUrl.value = sPreview;
+  eUrl.setAttribute('aria-label', 'Local preview URL');
+  const eFrame = element('iframe');
+  eFrame.title = 'Local workspace preview'; eFrame.setAttribute('sandbox', 'allow-scripts allow-forms');
+  eFrame.classList.toggle('phone', bPhone);
+  function url() {
+    const oUrl = new URL(eUrl.value);
+    if (oUrl.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(oUrl.hostname) || oUrl.port === location.port) {
+      throw new Error('Enter an HTTP localhost URL on a different port.');
+    }
+    return oUrl.href;
+  }
+  function reload() { sPreview = url(); eFrame.src = sPreview; }
+  if (sPreview) eFrame.src = sPreview;
+  listen(eUrl, 'keydown', o => { if (o.key === 'Enter') reload(); });
+  const eWidth = button(bPhone ? 'Desktop width' : 'Phone width', () => {
+    bPhone = !bPhone; eFrame.classList.toggle('phone', bPhone); eWidth.textContent = bPhone ? 'Desktop width' : 'Phone width';
+  });
+  eBody.replaceChildren(eUrl, button('Reload', reload), eWidth, button('Open in browser', () => window.open(url(), '_blank', 'noopener,noreferrer')), eFrame);
+}
+async function showPanel(sName) {
+  closeDialog(); sTab = sName; byId('panel').hidden = false;
+  const iVersion = ++iPanelVersion;
+  const eBody = byId('panelBody');
+  for (const eTab of byId('tabs').children) eTab.setAttribute('aria-current', String(eTab.textContent === sTab));
+  if (sName === 'Preview') { preview(eBody); return; }
+  eBody.textContent = 'Loading…';
+  try {
+    const oData = await api(sName === 'Git' ? 'source-control' : sName.toLowerCase(), { file: sFolder });
+    if (iVersion !== iPanelVersion) return;
+    eBody.replaceChildren();
+    if (sName === 'Files') {
+      if (sFolder) eBody.append(button('↑ Parent folder', () => { sFolder = sFolder.split(/[\\/]/).slice(0, -1).join('\\'); return showPanel('Files'); }));
+      for (const oEntry of oData) {
+        const eRow = element('div');
+        eRow.append(button(`${oEntry.directory ? '▸' : '·'} ${oEntry.name}`, async () => {
+          if (oEntry.directory) { sFolder = oEntry.file; return showPanel('Files'); }
+          sFile = oEntry.file;
+          const sContent = await api('file', { file: sFile });
+          if (iVersion !== iPanelVersion) return;
+          dialog(oEntry.name, button('Open in Editor', async () => notice(await api('editor', { file: oEntry.file }))), element('pre', sContent));
+        })); eBody.append(eRow);
+      }
+      if (!oData.length) eBody.append(element('p', 'Empty folder.'));
+    } else if (sName === 'Git') {
+      const project = sProject;
+      const branch = element('select');
+      const branches = [...new Set([oData.current, ...oData.branches])];
+      branch.replaceChildren(...branches.map(s => new Option(s || 'Detached HEAD', s)));
+      listen(branch, 'change', async () => {
+        try { await api('branch', { branch: branch.value }); }
+        finally { await showPanel('Git'); }
+      });
+      const message = element('textarea');
+      message.rows = 5; message.placeholder = 'Commit message'; message.value = commitMessages.get(project) || '';
+      message.oninput = () => commitMessages.set(project, message.value);
+      eBody.append(field('Current branch', branch), field('Commit message', message),
+        button('Commit staged changes', async () => { notice(await api('commit', { message: message.value })); commitMessages.delete(project); await showPanel('Git'); }),
+        button('↻ Refresh', () => showPanel('Git')));
+      for (const staged of [true, false]) {
+        const files = oData.files.filter(row => staged ? ![' ', '?'].includes(row.status[0]) : row.status[1] !== ' ');
+        const group = section(`${staged ? 'Staged changes' : 'Changes'} · ${files.length}`);
+        if (!staged && files.length) group.append(button('＋ Stage all', async () => { await api('stage'); await showPanel('Git'); }));
+        for (const row of files) {
+          const line = element('div', `${row.status[staged ? 0 : 1]}　${row.file}`);
+          if (!staged) line.append(button('＋ Stage', async () => { await api('stage-file', { file: row.file }); await showPanel('Git'); }));
+          group.append(line);
+        }
+        eBody.append(group);
+      }
+    } else if (sName === 'Usage') {
+      drawUsage(oData);
+      if (!oData.length) eBody.append(element('p', 'No signed-in subscriptions.'));
+      for (const row of oData) {
+        const card = section(row.label);
+        if (!row.windows.length) card.append(element('p', 'Allowance unavailable'));
+        for (const w of row.windows) {
+          card.append(element('strong', `${w.label} · ${percent(w.remaining)} left`));
+          if (w.remaining !== null) card.append(Object.assign(element('progress'), { max: 100, value: w.remaining }));
+          if (w.reset) card.append(element('small', `Resets ${new Date(w.reset).toLocaleString()}`));
+        }
+        eBody.append(card);
+      }
+      if (oDetail?.cost != null) eBody.append(element('p', `Conversation estimate: $${oDetail.cost.toFixed(6)}`));
+    } else {
+      eBody.append(button('Refresh', () => showPanel(sName)), element('pre', oData));
+    }
+  } catch (oError) { if (iVersion === iPanelVersion) eBody.textContent = oError.message; }
+}
+for (const eTab of byId('tabs').children) listen(eTab, 'click', () => showPanel(eTab.textContent));
+byId('closePanel').onclick = () => { byId('panel').hidden = true; };
+listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab) : byId('closePanel').click());
+
+async function events() {
+  while (true) {
+    try {
+      const oResponse = await fetch('/events', { headers: { Authorization: `Bearer ${sToken}` } });
+      if (!oResponse.ok) throw new Error('Local connection unavailable.');
+      await index(); await detail();
+      let sBuffer = '';
+      for await (const sChunk of oResponse.body.pipeThrough(new TextDecoderStream())) {
+        sBuffer += sChunk;
+        let iEnd;
+        while ((iEnd = sBuffer.indexOf('\n\n')) !== -1) {
+          const sLine = sBuffer.slice(0, iEnd); sBuffer = sBuffer.slice(iEnd + 2);
+          if (!sLine.startsWith('data: ')) continue;
+          const o = JSON.parse(sLine.slice(6));
+          if (o.type === 'refresh' || o.type === 'index') {
+            await index(); if (o.id === sId) await detail();
+          } else if (o.id === sId && oDetail && o.sequence > oDetail.sequence) {
+            display(o.type, o.text, o.type === 'text'); oDetail.sequence = o.sequence;
+          }
+        }
+      }
+    } catch (oError) { notice(oError.message); }
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
+}
+function percent(value) { return value == null ? 'Unknown' : `${Number(value.toFixed(1))}%`; }
+function drawUsage(rows) {
+  usageRows = rows;
+  const header = byId('creditSummary');
+  const row = rows.find(item => item.id === currentProfile()?.id);
+  header.hidden = !row && oDetail?.cost == null;
+  const values = row?.windows.map(w => w.remaining).filter(Number.isFinite) ?? [];
+  const allowance = row ? `${row.label} · ${values.length ? `${percent(Math.min(...values))} left` : 'Usage unavailable'}` : '';
+  header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
+}
+async function refreshUsage() {
+  if (sTab === 'Usage' && !byId('panel').hidden) await showPanel('Usage');
+  else drawUsage(await api('usage'));
+}
+byId('canvas').classList.toggle('centerFocus', localStorage.getItem('thinloop.center') === 'true');
+byId('creditSummary').onclick = () => showPanel('Usage');
+try { await index(); layout(); void events(); void refreshUsage().catch(() => {}); setInterval(() => refreshUsage().catch(() => {}), 60000); }
+catch (oError) { dialog('Workbench connection', element('p', oError.message)); }

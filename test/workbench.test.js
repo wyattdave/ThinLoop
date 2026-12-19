@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { startWeb } from '../web/server.js';
+import { usageWindows } from '../providers/usage.js';
+import { execFileSync } from 'node:child_process';
+import { workspaceAction } from '../web/workspace.js';
+
+test('source control stages a literal filename and switches existing local branches', async t => {
+  const cwd = await mkdtemp(path.join(tmpdir(), 'thinloop-source-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, windowsHide: true });
+  git('init', '--quiet', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.invalid');
+  const file = '[draft] notes.md';
+  await writeFile(path.join(cwd, file), 'notes');
+  const call = (action, fields = {}) => workspaceAction(cwd, { action, ...fields });
+  assert.deepEqual((await call('source-control')).files, [{ status: '??', file }]);
+  await call('stage-file', { file });
+  assert.deepEqual((await call('source-control')).files, [{ status: 'A ', file }]);
+  await call('commit', { message: 'Add notes\n\nTest multiline message' });
+  git('branch', 'review');
+  await call('branch', { branch: 'review' });
+  assert.equal((await call('source-control')).current, 'review');
+  await assert.rejects(call('branch', { branch: 'unknown' }), /local branch/);
+});
+
+test('allowance formats distinguish zero, unknown and reset times', () => {
+  assert.deepEqual(usageWindows('openai-responses', { rate_limit: { primary_window: { used_percent: 100, reset_at: 1790000000 } } }),
+    [{ label: 'Session', remaining: 0, reset: 1790000000000 }]);
+  assert.equal(usageWindows('opencode-go', { usage: { weekly: { percent: 20 } } })[0].remaining, 80);
+  const windows = usageWindows('copilot', { quota_snapshots: { premium: { entitlement: 50, remaining: 5 }, chat: {} } });
+  assert.deepEqual(windows.map(w => w.remaining), [10, null]);
+});
+
+test('scheduled draft survives restart and resumes the same transcript once after credits reset', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'thinloop-schedule-'));
+  let calls = 0;
+  let exhausted = true;
+  const options = { home, cwd: home, port: 0, model: 'fixture',
+    usage: async () => [{ id: 'openai-responses', windows: [{ remaining: exhausted ? 0 : 100, reset: Date.now() + 500 }] }],
+    provider: { async *stream({ messages }) {
+      calls++;
+      if (calls === 1) throw new Error('HTTP 429 quota exceeded');
+      assert.match(messages.at(-1).content, /fixture file contents/);
+      yield { textDelta: 'Done.' };
+    } } };
+  let service = await startWeb(options);
+  async function close() {
+    service.server.closeAllConnections();
+    await new Promise(resolve => service.server.close(resolve));
+  }
+  t.after(async () => { await close(); await rm(home, { recursive: true, force: true }); });
+  async function call(action, fields = {}) {
+    const url = new URL(service.url);
+    const response = await fetch(`${url.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+      body: JSON.stringify({ action, project: home, ...fields }) });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  }
+  async function until(predicate) {
+    for (let i = 0; i < 100; i++) {
+      const state = await call('state');
+      if (predicate(state)) return state;
+      await delay(100);
+    }
+    assert.fail('Timed out waiting for scheduled state');
+  }
+  await writeFile(path.join(home, 'note.txt'), 'fixture file contents');
+  await call('draft', { task: 'Read @note.txt', runAt: Date.now() + 500, babysit: true, effort: 'low' });
+  await close();
+  service = await startWeb(options);
+  const waiting = await until(s => s.drafts.some(d => d.waiting));
+  assert.equal(waiting.drafts[0].effort, 'low');
+  assert.equal(waiting.chats.length, 1);
+  await delay(2100);
+  assert.equal(calls, 1);
+  exhausted = false;
+  const done = await until(s => !s.drafts.length && !s.chats[0]?.busy);
+  assert.equal(done.chats[0].status, 'Completed');
+  assert.equal(calls, 2);
+  const chat = await call('detail', { id: done.chats[0].id });
+  assert.equal(chat.messages.filter(m => m.role === 'user' && !m.content.startsWith('Skills:\n')).length, 1);
+  assert.equal(chat.messages.at(-1).content, 'Done.');
+});
