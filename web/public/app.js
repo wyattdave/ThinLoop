@@ -802,16 +802,11 @@ function goApiKeyDialog(bOpenKeysPage = false) {
 }
 function updateCard() {
   const oUpdate = oState.update;
-  if (!oUpdate) return section('Update', element('p', 'Checking npm for a newer thinloop…'),
-    button('Check now', async () => { oState.update = await api('check-update'); renderSettings(); }));
-  const sText = oUpdate.upToDate === false ?
-    `Current ${oUpdate.current} → available ${oUpdate.latest}.` + (oUpdate.install === 'npx' ?
-      ' npx runs always fetch the latest: relaunch with npx @wyattdave/thinloop@latest web.' : '') :
-    oUpdate.upToDate === null ? 'The npm registry could not be reached. Retry in a moment.' :
-    `thinloop ${oUpdate.current} is up to date.`;
+  // The card exists only when a newer version is actually available.
+  if (!oUpdate || oUpdate.upToDate !== false) return null;
   const eRow = element('div');
   eRow.className = 'row';
-  if (oUpdate.upToDate === false && oUpdate.install === 'global') {
+  if (oUpdate.install === 'global') {
     const eUpdate = button(`Update to ${oUpdate.latest}`, async () => {
       eUpdate.disabled = true;
       eUpdate.textContent = 'Updating…';
@@ -827,12 +822,12 @@ function updateCard() {
     });
     eRow.append(eUpdate);
   }
-  if (oUpdate.upToDate !== true) eRow.append(button('Check now', async () => { oState.update = await api('check-update'); renderSettings(); }));
   const eLink = element('a', 'View versions on npm');
   eLink.href = oUpdate.npmUrl;
   eLink.target = '_blank';
   eLink.rel = 'noopener noreferrer';
-  return section('Update', element('p', sText), ...(eRow.children.length ? [eRow] : []), eLink);
+  return section('Update', element('p', `Current ${oUpdate.current} → available ${oUpdate.latest}.` +
+    (oUpdate.install === 'npx' ? ' npx runs always fetch the latest: relaunch with npx @wyattdave/thinloop@latest web.' : '')), eRow, eLink);
 }
 function shellCard() {
   const bBash = oState.shell === 'bash';
@@ -1113,8 +1108,8 @@ async function renderSettings() {
   eCenter.className = 'inlineCheck';
   center.setAttribute('aria-label', 'Center message input while composing');
   eCenter.append(center, 'Center message input while composing');
-  eView.replaceChildren(element('h1', 'Settings'), updateCard(), shellCard(), eAccounts, modelsCard(oProfile), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter), eConversation, eAbout);
+  eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), skillsCard(),
+    section('Appearance', field('Theme', eTheme), eCenter), eConversation, eAbout].filter(Boolean));
   let oData;
   try { oData = await api('skills-list'); }
   catch (oError) { oData = { skills: [], projectTrusted: false, error: oError.message }; }
