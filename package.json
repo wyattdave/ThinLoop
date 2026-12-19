@@ -1,6 +1,7 @@
 {
   "name": "thinloop",
-  "version": "0.2.0",
+  "version": "0.3.0",
+  "released": "2026-12-19",
   "private": true,
   "type": "module",
   "description": "A Windows-native, single-tool agent CLI",

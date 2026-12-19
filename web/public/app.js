@@ -81,7 +81,7 @@ async function api(action, oFields = {}) {
     Authorization: `Bearer ${sToken}`, 'Content-Type': 'application/json'
   }, body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
   if (oResponse.status === 403) throw new Error('Open the private URL printed by thinloop web.');
-  const oData = await oResponse.json();
+  const oData = await oResponse.json().catch(() => { throw new Error(`Request failed (HTTP ${oResponse.status}).`); });
   if (!oResponse.ok) throw new Error(oData.error || 'Request failed.');
   return oData;
 }
@@ -237,6 +237,7 @@ function renderIndex() {
   }));
   mailbox(mailboxFolder);
   renderScheduleButton();
+  renderSearchProject();
   byId('projectPath').textContent = sProject;
   byId('settings').setAttribute('aria-current', String(bSettings));
   renderPicker();
@@ -266,6 +267,7 @@ async function reset(sNew = sProject, save = true) {
   draftKey = ''; draftRunAt = null; byId('babysit').checked = false;
   sId = ''; oDetail = null; sProject = sNew; sFile = ''; sFolder = '';
   byId('meter').textContent = ''; byId('output').textContent = ''; byId('thread').replaceChildren();
+  byId('canvas').scrollTop = 0;
   byId('task').value = '';
   closeDialog(); closeSettings(); layout(); renderIndex(); byId('task').focus();
   if (!byId('panel').hidden) return showPanel(sTab);
@@ -398,12 +400,13 @@ function markdownBlocks(sSource) {
 }
 function display(sType, sText, bContinue = false) {
   const eThread = byId('thread');
+  const eCanvas = byId('canvas');
   if (sType === 'result' || sType === 'command') {
     byId('output').append(document.createTextNode(`${sType === 'command' ? '> ' : ''}${sText}\n`));
   }
   if (sType === 'result') return;
   const eLast = eThread.lastElementChild;
-  const bScroll = eThread.scrollHeight - eThread.scrollTop - eThread.clientHeight < 90;
+  const bScroll = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
   if (bContinue && eLast?.dataset.type === sType && sType === 'text') {
     eLast.dataset.raw = (eLast.dataset.raw || '') + sText;
     renderMarkdown(eLast.lastElementChild, eLast.dataset.raw);
@@ -420,7 +423,10 @@ function display(sType, sText, bContinue = false) {
     eArticle.append(element('strong', { user: 'YOU', command: 'SHELL', text: 'THINLOOP' }[sType]), eContent);
     eThread.append(eArticle);
   }
-  if (bScroll) eThread.scrollTop = eThread.scrollHeight;
+  if (bScroll) {
+    eCanvas.scrollTop = eCanvas.scrollHeight;
+    eThread.scrollTop = eThread.scrollHeight;
+  }
 }
 function renderMarkdown(eTarget, sSource) {
   eTarget.replaceChildren(...markdownBlocks(sSource));
@@ -459,6 +465,7 @@ async function selectChat(id, save = true) {
   sProject = oChat.project; sId = id; oDetail = null;
   closeSettings();
   renderIndex();
+  byId('canvas').scrollTop = 0;
   await detail();
   if (!byId('panel').hidden) await showPanel(sTab);
 }
@@ -568,25 +575,53 @@ function draftButton(draft) {
   });
 }
 
-function search() {
-  const eInput = element('input');
-  eInput.placeholder = 'Search titles or project names'; eInput.setAttribute('aria-label', 'Search conversations');
-  const eList = element('div');
-  function results() {
-    const aChats = oState.chats.filter(o => !o.archived && `${o.title} ${o.project}`.toLowerCase().includes(eInput.value.toLowerCase()));
-    eList.replaceChildren(...aChats.map(chatButton));
-    if (!aChats.length) eList.textContent = 'No matching conversations.';
-  }
-  eInput.oninput = results; results();
-  dialog('Search conversations', eInput, eList); eInput.focus();
+// ---- Sidebar filter search over conversation prompt text ----
+let iSearchTimer;
+let sSearchProject = '';
+function layoutSidebar() {
+  const bResults = !byId('searchResults').hidden;
+  byId('mailRows').hidden = bResults || mailboxFolder === 'Projects';
+  byId('projectTree').hidden = bResults || mailboxFolder !== 'Projects';
 }
-byId('search').onclick = search;
+function renderSearchProject() {
+  const eSelect = byId('searchProject');
+  eSelect.replaceChildren(new Option('All projects', ''), ...oState.projects.map(s => new Option(basename(s), s)));
+  if (![...eSelect.options].some(o => o.value === sSearchProject)) sSearchProject = '';
+  eSelect.value = sSearchProject;
+}
+async function runSearch() {
+  const sQuery = byId('searchInput').value.trim();
+  const eResults = byId('searchResults');
+  if (!sQuery) {
+    eResults.hidden = true;
+    eResults.replaceChildren();
+    layoutSidebar();
+    return;
+  }
+  const { matches } = await api('search', { query: sQuery, project: sSearchProject });
+  eResults.hidden = false;
+  eResults.replaceChildren(...matches.map(oMatch => {
+    const eRow = button('', () => selectChat(oMatch.id));
+    eRow.className = 'searchRow';
+    eRow.title = `${oMatch.project}\n${oMatch.snippet}`;
+    eRow.setAttribute('aria-current', String(oMatch.id === sId));
+    eRow.append(element('strong', basename(oMatch.project)), element('b', oMatch.title), element('small', oMatch.snippet));
+    return eRow;
+  }));
+  if (!matches.length) eResults.append(Object.assign(element('p', 'No matching conversations.'), { className: 'empty' }));
+  layoutSidebar();
+}
+function queueSearch() {
+  clearTimeout(iSearchTimer);
+  iSearchTimer = setTimeout(() => { runSearch().catch(oError => notice(oError.message)); }, 250);
+}
+byId('searchInput').oninput = queueSearch;
+byId('searchProject').onchange = () => { sSearchProject = byId('searchProject').value; queueSearch(); };
 function mailbox(folder) {
   mailboxFolder = folder;
-  const list = byId('mailRows');
-  list.hidden = folder === 'Projects';
-  byId('projectTree').hidden = !list.hidden;
   for (const tab of byId('mailFolders').children) tab.setAttribute('aria-pressed', String(tab.textContent === folder));
+  layoutSidebar();
+  const list = byId('mailRows');
   if (list.hidden) return;
   const isDraft = folder === 'Drafts';
   const rows = isDraft ? [...(oState.drafts ?? [])] :
@@ -1007,11 +1042,17 @@ async function renderSettings() {
   eTheme.value = localStorage.getItem('thinloop.theme') || 'dark';
   eTheme.onchange = () => { localStorage.setItem('thinloop.theme', eTheme.value); theme(); };
   const eConversation = section('Conversation', element('p', 'Actions for the open conversation.'), ...sessionActions());
+  const eAbout = section('About', element('p', `thinloop ${oState.version ?? ''} · Released ${oState.released ?? ''}`),
+    button('Show system prompt', async () => dialog('System prompt', element('pre', (await api('system-prompt')).prompt))));
   const center = input('checkbox');
   center.checked = localStorage.getItem('thinloop.center') === 'true';
   center.onchange = () => { localStorage.setItem('thinloop.center', String(center.checked)); byId('canvas').classList.toggle('centerFocus', center.checked); };
+  const eCenter = element('label');
+  eCenter.className = 'inlineCheck';
+  center.setAttribute('aria-label', 'Center message input while composing');
+  eCenter.append(center, 'Center message input while composing');
   eView.replaceChildren(element('h1', 'Settings'), eAccounts, modelsCard(oProfile), skillsCard(),
-    section('Appearance', field('Theme', eTheme), field('Center message input while composing', center)), eConversation);
+    section('Appearance', field('Theme', eTheme), eCenter), eConversation, eAbout);
   let oData;
   try { oData = await api('skills-list'); }
   catch (oError) { oData = { skills: [], projectTrusted: false, error: oError.message }; }
@@ -1048,27 +1089,21 @@ async function localCommand(sTask) {
   return true;
 }
 function sessionActions() {
-  const aItems = [button('Search conversations', search)];
+  const aItems = [];
   if (sId && oDetail) {
-    const sJson = JSON.stringify(oDetail.messages, null, 2);
-    aItems.push(button('View context', () => dialog('Session context', element('pre', sJson))),
-      button('Copy transcript', async () => {
-        await copyText(sJson); notice('Transcript copied.');
-      }),
-      button('Export JSON', () => {
-        const eLink = element('a'); eLink.href = URL.createObjectURL(new Blob([sJson], { type: 'application/json' }));
-        eLink.download = `thinloop-${sId}.json`; eLink.click(); setTimeout(() => URL.revokeObjectURL(eLink.href), 1000);
-      }), button(aPins.has(sId) ? 'Unpin conversation' : 'Pin conversation', () => {
-        if (aPins.has(sId)) aPins.delete(sId); else aPins.add(sId);
-        localStorage.setItem('thinloop.pins', JSON.stringify([...aPins])); renderIndex();
-      }));
+    aItems.push(button(aPins.has(sId) ? 'Unpin conversation' : 'Pin conversation', () => {
+      if (aPins.has(sId)) aPins.delete(sId); else aPins.add(sId);
+      localStorage.setItem('thinloop.pins', JSON.stringify([...aPins])); renderIndex();
+    }));
   }
   return aItems;
 }
 function terminal() { byId('terminal').hidden = !byId('terminal').hidden; closeDialog(); }
 document.addEventListener('keydown', oEvent => {
   if (oEvent.ctrlKey && ['k', 'j'].includes(oEvent.key.toLowerCase())) {
-    oEvent.preventDefault(); if (oEvent.key.toLowerCase() === 'k') search(); else terminal();
+    oEvent.preventDefault();
+    if (oEvent.key.toLowerCase() === 'k') byId('searchInput').focus();
+    else terminal();
   }
   if (oEvent.key === 'Escape' && bSettings && !byId('dialog').open) closeSettings();
 });
@@ -1105,6 +1140,35 @@ async function showPanel(sName) {
   const eBody = byId('panelBody');
   for (const eTab of byId('tabs').children) eTab.setAttribute('aria-current', String(eTab.textContent === sTab));
   if (sName === 'Preview') { preview(eBody); return; }
+  if (sName === 'Conversation') {
+    eBody.textContent = 'Loading…';
+    if (!sId) {
+      if (iVersion === iPanelVersion) eBody.replaceChildren(element('p', 'Open a conversation to use these actions.'));
+      return;
+    }
+    try {
+      const oData = await api('detail');
+      if (iVersion !== iPanelVersion) return;
+      const sJson = JSON.stringify(oData.messages, null, 2);
+      eBody.replaceChildren();
+      for (const [sLabel, fn] of [
+        ['View context', () => dialog('Session context', element('pre', sJson))],
+        ['Copy transcript', async () => { await copyText(sJson); notice('Transcript copied.'); }],
+        ['Export JSON', () => {
+          const eLink = element('a'); eLink.href = URL.createObjectURL(new Blob([sJson], { type: 'application/json' }));
+          eLink.download = `thinloop-${sId}.json`; eLink.click(); setTimeout(() => URL.revokeObjectURL(eLink.href), 1000);
+        }]
+      ]) {
+        const eWrap = element('div');
+        eWrap.className = 'panelAction';
+        eWrap.append(button(sLabel, fn));
+        eBody.append(eWrap);
+      }
+      if (oData.cost != null) eBody.append(element('p', `Conversation estimate: $${oData.cost.toFixed(6)}`));
+      if (oData.error) eBody.append(element('p', oData.error));
+    } catch (oError) { if (iVersion === iPanelVersion) eBody.textContent = oError.message; }
+    return;
+  }
   eBody.textContent = 'Loading…';
   try {
     const oData = await api(sName === 'Git' ? 'source-control' : sName.toLowerCase(), { file: sFolder });
@@ -1203,8 +1267,10 @@ function drawUsage(rows) {
   const header = byId('creditSummary');
   const row = rows.find(item => item.id === currentProfile()?.id);
   header.hidden = !row && oDetail?.cost == null;
-  const values = row?.windows.map(w => w.remaining).filter(Number.isFinite) ?? [];
-  const allowance = row ? `${row.label} · ${values.length ? `${percent(Math.min(...values))} left` : 'Usage unavailable'}` : '';
+  // Prefer the short rolling window (5 hours) over weekly/monthly for the header.
+  const aWindows = row?.windows.filter(w => Number.isFinite(w.remaining)) ?? [];
+  const oWindow = aWindows.find(w => /^(rolling|session)/i.test(w.label)) ?? aWindows[0];
+  const allowance = row ? `${row.label} · ${oWindow ? `${percent(oWindow.remaining)} left` : 'Usage unavailable'}` : '';
   header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
 }
 async function refreshUsage() {

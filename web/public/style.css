@@ -1,6 +1,12 @@
 :root {color-scheme:dark;--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;font:15px/1.5 "Segoe UI Variable", "Segoe UI",sans-serif}
 :root[data-theme=light]{color-scheme:light;--bg:#f7f8f5;--rail:#eeeeeb;--surface:#fff;--line:#cccfc9;--text:#202320;--muted:#60665f;--accent:#246c39}
 *{box-sizing:border-box} [hidden]{display:none!important}
+/* Themed scrollbars: thin, theme-coloured thumb, no arrow buttons */
+*{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+::-webkit-scrollbar{width:11px;height:11px}
+::-webkit-scrollbar-thumb{background-color:var(--line);border-radius:8px;border:3px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background-color:var(--muted)}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
 body{margin:0;height:100dvh;display:flex;background:var(--bg);color:var(--text)}
 button,input,textarea,select{font:inherit;color:inherit} button{cursor:pointer;border:0;background:transparent;text-align:left;border-radius:5px;padding:7px 10px}
 button:disabled{cursor:default;opacity:.55} button:hover:not(:disabled),button[aria-current=true],summary:hover{background:var(--surface)} :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -16,7 +22,7 @@ nav,.lists details>div,#dialogBody{display:grid;gap:2px} nav button{display:flex
 main{flex:1;min-width:0;display:flex;flex-direction:column}header,.panelTitle,.composerFoot,.actions,#tabs{display:flex;align-items:center}
 header{height:57px;padding:0 20px;border-bottom:1px solid var(--line);justify-content:space-between}
 #crumb{font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.actions button,.panelTitle button,#back{font-size:22px;line-height:1;width:36px;height:36px;text-align:center;padding:0}
-#canvas{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;gap:14px}
+#canvas{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;gap:14px}
 #welcome,#composer,#meter,#thread,#terminal{width:min(100%,760px)}#welcome h1{font-size:clamp(50px,6vw,84px);letter-spacing:-.075em;line-height:1;margin:16px 0 8px}h1 .mark{margin-right:.14em}
 #welcome p{font-size:22px;color:var(--muted);margin:0 0 22px}label{color:var(--muted);font-size:13px}select,input,textarea{background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:7px}
 #projectRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}#projectPath{font:13px Consolas,monospace;color:var(--muted);max-width:46%;overflow-wrap:anywhere}
@@ -27,13 +33,19 @@ header{height:57px;padding:0 20px;border-bottom:1px solid var(--line);justify-co
 .composerFoot{gap:8px}.composerFoot select{font:12px Consolas,monospace;min-width:0;max-width:29%;text-overflow:ellipsis}
 .composerFoot #keyHint{margin-left:auto;white-space:nowrap}
 .composerFoot button[type=submit]{margin-left:auto;flex:none;background:var(--accent);color:var(--rail);font-size:20px;border-radius:50%;width:32px;height:32px;text-align:center;padding:0}
-#canvas.active{justify-content:flex-start}#thread{flex:1;min-height:0;overflow:auto}article{margin:14px 0 24px}article strong,#terminal strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
+#canvas.active{justify-content:flex-start}#thread{flex:1;min-height:0;overflow:auto}
+/* Whole right section scrolls; composer + meter float above the feed, resting after it at the bottom */
+#canvas.active:not(.centerFocus) #thread{flex:none;overflow:visible;margin-bottom:auto}
+#canvas.active:not(.centerFocus) #composer,#canvas.active:not(.centerFocus) #meter{position:sticky}
+#canvas.active:not(.centerFocus) #composer{bottom:56px}
+#canvas.active:not(.centerFocus) #meter{bottom:24px;background:var(--bg)}
+article{margin:14px 0 24px}article strong,#terminal strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
 pre,.message{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}pre{font:13px/1.5 Consolas,monospace}
-#terminal,#panelBody pre,#dialogBody pre{background:var(--rail);padding:12px;overflow:auto}#terminal{max-height:28vh;border-top:1px solid var(--line)}#meter{min-height:18px;font-size:11px}
+#terminal,#panelBody pre,#dialogBody pre{background:var(--rail);padding:12px;overflow:auto}#terminal{max-height:28vh;border-top:1px solid var(--line)}#meter{min-height:18px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #panel{flex:0 0 min(36vw,530px);min-width:0;border-left:1px solid var(--line);padding:14px;background:var(--rail);display:flex;flex-direction:column}
 .panelTitle{justify-content:space-between;margin-bottom:14px}#tabs{border-bottom:1px solid var(--line);gap:1px}#tabs button{font-size:13px}
 #panelBody{min-height:0;flex:1;overflow:auto;margin-top:12px}#panelBody input{max-width:100%}iframe{width:100%;height:70%;border:1px solid var(--line);background:white}iframe.phone{max-width:375px}
-dialog{width:min(520px,94vw);max-height:84vh;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:12px}dialog::backdrop{background:#0009}h2{margin:0;font-size:20px}#dialogBody{overflow:auto}
+dialog{width:clamp(360px,50vw,94vw);max-height:84vh;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:12px}dialog::backdrop{background:#0009}h2{margin:0;font-size:20px}#dialogBody{overflow:auto}
 #notice{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--surface);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:10px 18px;max-width:90vw;white-space:pre-wrap;z-index:4}
 #dialogBody fieldset{border:1px solid var(--line);border-radius:6px;display:grid;gap:6px;margin:8px 0}
 #dialogBody legend{color:var(--muted);padding:0 6px}#dialogBody a{color:var(--accent)}
@@ -60,6 +72,7 @@ dialog{width:min(520px,94vw);max-height:84vh;background:var(--bg);color:var(--te
 .skillRow>div:first-child{min-width:0;overflow-wrap:anywhere}
 .badge{font:11px Consolas,monospace;border:1px solid var(--line);border-radius:10px;padding:1px 7px;color:var(--muted);margin-left:6px}
 .check{display:flex;align-items:center;gap:8px;padding:8px 10px}
+.inlineCheck{display:flex;align-items:center;gap:8px;cursor:pointer}
 .projectChats{margin-left:12px;padding-left:5px;border-left:1px solid var(--line)}
 .composerFoot{flex-wrap:wrap}.composerFoot label,.composerFoot button[type=button]{font-size:12px}
 #canvas.centerFocus.active:has(#composer:focus-within){display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);align-items:stretch;justify-items:center;justify-content:stretch}
@@ -73,6 +86,18 @@ dialog{width:min(520px,94vw);max-height:84vh;background:var(--bg);color:var(--te
 #panelBody .card{margin:12px 0;gap:5px}#panelBody .card>div{display:flex;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
 progress{width:100%;accent-color:var(--accent)}
 #sidebar{width:clamp(255px,24vw,380px)}
+#searchBox{display:grid;gap:6px}
+#searchBox input{width:100%}
+#searchBox select{width:100%}
+#searchResults{overflow:auto;min-height:0;flex:1;max-height:35rem;border-bottom:1px solid var(--line)}
+.searchRow{width:100%;display:grid;gap:1px;padding:6px 12px;border-bottom:1px solid var(--line);border-left:3px solid transparent}
+.searchRow[aria-current=true]{border-left-color:var(--accent);background:var(--surface)}
+.searchRow strong,.searchRow b,.searchRow small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.searchRow strong{font-size:13px}
+.searchRow b{font-size:13px;color:var(--accent)}
+.searchRow small{font-size:12px;color:var(--muted)}
+#searchResults>.empty{padding:12px}
+.panelAction button{border:1px solid var(--line);border-radius:5px;font-size:13px;margin:4px 0;width:100%;text-align:center}
 #mailFolders{display:flex;gap:4px;border-bottom:1px solid var(--line)}
 #mailFolders button{flex:1;border-radius:0;text-align:center;font-size:13px;color:var(--muted);border-bottom:2px solid transparent}
 #mailFolders button[aria-pressed=true]{color:var(--text);border-color:var(--accent);font-weight:650}
@@ -93,8 +118,8 @@ progress{width:100%;accent-color:var(--accent)}
 .chatRow .mailAction{width:auto;flex:none;font-size:14px}
 #mailRows>.empty{padding:12px}
 @media(max-width:950px){#sidebar{width:235px}#panel{position:fixed;right:0;top:0;bottom:0;width:min(440px,90vw);z-index:2}}
-@media(max-width:640px){body{flex-direction:column}#sidebar{width:100%;padding:5px 8px;display:block;border-bottom:1px solid var(--line)}#sidebar .brand,#sidebar .lists{display:none}nav{display:flex;overflow:auto}nav button{font-size:12px;white-space:nowrap;padding:4px}nav kbd,nav small{display:none}#settings{position:absolute;right:4px;top:3px;font-size:0}#settings::after{content:'⚙';font-size:16px}header{height:40px}#canvas{padding:12px}main{min-height:0}#keyHint{display:none}#projectPath{max-width:100%}.composerFoot select{max-width:31%}}
-@media(max-width:640px){#mailRows,#sidebar #projectTree{display:block;max-height:24dvh;overflow:auto;margin:0}.mailRow{padding:6px 8px}#mailFolders{max-width:300px}}
+@media(max-width:640px){body{flex-direction:column}#sidebar{width:100%;padding:5px 8px;display:block;border-bottom:1px solid var(--line)}#sidebar .brand,#sidebar .lists{display:none}nav{display:flex;overflow:auto}nav button{font-size:12px;white-space:nowrap;padding:4px}nav kbd,nav small{display:none}#settings{position:absolute;right:4px;top:3px;font-size:0}#settings::after{content:'⚙';font-size:16px}header{height:40px}#canvas{padding:12px}#canvas.active:not(.centerFocus) #composer{bottom:44px}#canvas.active:not(.centerFocus) #meter{bottom:12px}main{min-height:0}#keyHint{display:none}#projectPath{max-width:100%}.composerFoot select{max-width:31%}}
+@media(max-width:640px){#mailRows,#searchResults,#sidebar #projectTree{display:block;max-height:24dvh;overflow:auto;margin:0}.mailRow{padding:6px 8px}#mailFolders{max-width:300px}}
 
 /* Markdown rendering of assistant replies */
 .markdown{white-space:normal}

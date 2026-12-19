@@ -24,6 +24,7 @@ const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.j
 
 export async function startWeb({ provider, prices, model, registry, port = 4317, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home) }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
+  const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
   const oConfig = await readConfig(home);
   const backend = await resolveShell(oConfig);
@@ -165,6 +166,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
       return summary(oChat);
     }
     if (oBody.action === 'state') return { projects: aProjects, drafts, chats: [...oChats.values()].map(summary), model,
+      version: oPackage.version, released: oPackage.released,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       opencodeGoConnected: Boolean(await readGoAuth(home)), opencodeGoKeysUrl: oOpenCodeGo.keysUrl,
       codexLoginSaved: await readFile(path.join(home, 'auth.json'), 'utf8')
@@ -247,6 +249,32 @@ export async function startWeb({ provider, prices, model, registry, port = 4317,
       return summary(oChat);
     }
     if (oBody.action === 'detail' && oChat) return { ...summary(oChat), messages: oChat.base ?? await oChat.session.read(), live: oChat.live, sequence: oChat.sequence ?? 0, meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, error: oChat.error };
+    if (oBody.action === 'system-prompt') {
+      return { prompt: await readFile(new URL('../prompt.md', import.meta.url), 'utf8') };
+    }
+    if (oBody.action === 'search') {
+      const sQuery = String(oBody.query ?? '').toLowerCase().trim();
+      const aMatches = [];
+      if (sQuery) {
+        for (const oChat of [...oChats.values()].sort((a, b) => b.updated - a.updated)) {
+          if (archived.has(oChat.id) || (oBody.project && oChat.session.workspace !== oBody.project)) continue;
+          let sSnippet = '';
+          try {
+            for (const oMessage of await oChat.session.read()) {
+              if (oMessage.role !== 'user' || typeof oMessage.content !== 'string') continue;
+              const iIndex = oMessage.content.toLowerCase().indexOf(sQuery);
+              if (iIndex === -1) continue;
+              const sLine = oMessage.content.split(/\r?\n/).find(sLine => sLine.toLowerCase().includes(sQuery)) ?? oMessage.content;
+              sSnippet = sLine.trim().slice(0, 160);
+              break;
+            }
+          } catch (oError) { if (oError.code !== 'ENOENT') console.error(`Search skipped ${oChat.id}: ${oError.message}`); }
+          if (sSnippet) aMatches.push({ ...summary(oChat), snippet: sSnippet });
+          if (aMatches.length >= 100) break;
+        }
+      }
+      return { matches: aMatches };
+    }
     const sProject = oChat?.session.workspace ?? oBody.project;
     if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
     if (oBody.action === 'mcp') return mcpCatalog(oConfig.mcpServers ?? {}, sProject);

@@ -17,11 +17,15 @@ function windowData(label, remaining, reset) {
 }
 
 export function usageWindows(id, data) {
-  if (id === 'copilot') return Object.entries(data.quota_snapshots ?? {}).map(([key, quota]) => {
-    const left = quota.remaining ?? quota.quota_remaining;
-    const percent = quota.percent_remaining ?? (Number.isFinite(left) && quota.entitlement > 0 ? 100 * left / quota.entitlement : null);
-    return windowData(key.replaceAll('_', ' '), quota.unlimited ? 100 : percent, data.quota_reset_date_utc ?? data.quota_reset_date);
-  });
+  if (id === 'copilot') {
+    const aWindows = Object.entries(data.quota_snapshots ?? {}).map(([key, quota]) => {
+      const left = quota.remaining ?? quota.quota_remaining;
+      const percent = quota.percent_remaining ?? (Number.isFinite(left) && quota.entitlement > 0 ? 100 * left / quota.entitlement : null);
+      return windowData(key.replaceAll('_', ' '), quota.unlimited ? 100 : percent, data.quota_reset_date_utc ?? data.quota_reset_date);
+    });
+    // Premium interactions are the headline allowance; keep the rest in API order.
+    return aWindows.sort((a, b) => Number(b.label.startsWith('premium')) - Number(a.label.startsWith('premium')));
+  }
   const entries = id === 'opencode-go' ? Object.entries(data.usage ?? {}) :
     [['Session', data.rate_limit?.primary_window], ['Weekly', data.rate_limit?.secondary_window]];
   return entries.filter(([, value]) => value).map(([label, value]) => {

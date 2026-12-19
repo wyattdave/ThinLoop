@@ -7,6 +7,25 @@ import { containsPath } from '../core/trust.js';
 
 const exec = promisify(execFile);
 
+// Launch the file in VS Code when it is installed, otherwise fall back to Notepad.
+async function openInEditor(sPath) {
+  const aCandidates = ['LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)']
+    .flatMap(sKey => process.env[sKey] ? [path.join(process.env[sKey], 'Microsoft VS Code', 'Code.exe')] : []);
+  for (const sCode of aCandidates) {
+    try {
+      await stat(sCode);
+      const oChild = spawn(sCode, [sPath], { detached: true, stdio: 'ignore' });
+      await once(oChild, 'spawn');
+      oChild.unref();
+      return 'VS Code';
+    } catch { /* Try the next install location, then Notepad. */ }
+  }
+  const oChild = spawn(path.join(process.env.SystemRoot, 'System32/notepad.exe'), [sPath], { detached: true, stdio: 'ignore' });
+  await once(oChild, 'spawn');
+  oChild.unref();
+  return 'Notepad';
+}
+
 export async function workspaceAction(sRoot, { action, file = '', message, branch }) {
   if (['files', 'file', 'editor'].includes(action)) {
     const sPath = await realpath(path.resolve(sRoot, file));
@@ -17,12 +36,7 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
         .sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
     }
     if (!(await stat(sPath)).isFile()) throw new Error('Choose a file first.');
-    if (action === 'editor') {
-      const oChild = spawn(path.join(process.env.SystemRoot, 'System32/notepad.exe'), [sPath], { detached: true, stdio: 'ignore' });
-      await once(oChild, 'spawn');
-      oChild.unref();
-      return 'Opened in Notepad.';
-    }
+    if (action === 'editor') return `Opened in ${await openInEditor(sPath)}.`;
     const oFile = await open(sPath);
     try {
       const oBuffer = Buffer.alloc(65536);
