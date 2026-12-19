@@ -89,6 +89,13 @@ async function copyText(sText) {
   try { await navigator.clipboard.writeText(sText); return true; }
   catch { try { await api('copy', { text: sText }); return true; } catch { return false; } }
 }
+function copyIconButton(sText, sLabel = 'Copy code') {
+  const eCopy = button('⧉', async () => { await copyText(sText); notice(`${sLabel}: copied to the clipboard.`); });
+  eCopy.className = 'iconButton';
+  eCopy.title = sLabel;
+  eCopy.setAttribute('aria-label', sLabel);
+  return eCopy;
+}
 const basename = sPath => sPath.split(/[\\/]/).filter(Boolean).at(-1) || sPath;
 
 // ---- Provider connections and the composer picker ----
@@ -773,9 +780,11 @@ async function goSignIn() {
       if (oLogin.status === 'pending' && oLogin.code && sPin !== oLogin.code) {
         sPin = oLogin.code;
         sUrl = oLogin.url;
-        ePin.textContent = sPin;
+        ePin.replaceChildren(document.createTextNode(sPin), copyIconButton(sPin, 'Copy PIN'));
         eCopy.disabled = false;
-        eWait.replaceChildren(eSpinner, document.createTextNode(` Waiting for you to approve sign-in · PIN ${sPin}`));
+        eWait.replaceChildren(eSpinner, document.createTextNode(await copyText(sPin) ?
+          ` Waiting for you to approve sign-in · PIN ${sPin} is in your clipboard.` :
+          ` Waiting for you to approve sign-in · copy PIN ${sPin} with the icon.`));
       }
       await new Promise(resolve => setTimeout(resolve, 1500));
       oLogin = await api('login-status', { provider: 'opencode-go' });
@@ -854,24 +863,24 @@ function updateCard() {
     (oUpdate.install === 'npx' ? ' npx runs always fetch the latest: relaunch with npx @wyattdave/thinloop@latest web.' : '')), eRow, eLink);
 }
 function shellCard() {
-  const bBash = oState.shell === 'bash';
+  // Nothing to configure while Git Bash is active: the card (and its
+  // installer button) exists only for the native-PowerShell fallback.
+  if (oState.shell === 'bash') return null;
   const eRow = element('div');
-  if (!bBash) {
-    const eInstall = button('Install Git Bash', async () => {
-      eInstall.disabled = true;
-      eInstall.textContent = 'Downloading and installing Git Bash…';
-      try {
-        await api('setup-gitbash');
-        notice('Git Bash installed. The shell tool now uses it.');
-        await index();
-      } finally {
-        eInstall.disabled = false;
-        eInstall.textContent = 'Install Git Bash';
-      }
-    });
-    eRow.append(eInstall);
-  }
-  return section('Shell', element('p', bBash ? 'The shell tool runs Git Bash.' :
+  const eInstall = button('Install Git Bash', async () => {
+    eInstall.disabled = true;
+    eInstall.textContent = 'Downloading and installing Git Bash…';
+    try {
+      await api('setup-gitbash');
+      notice('Git Bash installed. The shell tool now uses it.');
+      await index();
+    } finally {
+      eInstall.disabled = false;
+      eInstall.textContent = 'Install Git Bash';
+    }
+  });
+  eRow.append(eInstall);
+  return section('Shell', element('p',
     'The shell tool is using native PowerShell because Git Bash was not found. Install Git for Windows per-user (no admin rights needed) to enable the full Git Bash experience.'), eRow);
 }
 function accountControls(oProfile) {
@@ -914,10 +923,12 @@ async function pollLogin(provider) {
         if (oLogin.status === 'pending') {
           const eLink = element('a', `Open the ${sService} device page`);
           eLink.href = oLogin.url; eLink.target = '_blank'; eLink.rel = 'noopener noreferrer';
-          eLogin().replaceChildren(element('p', `One-time code: ${oLogin.code}`), eLink);
+          const eCode = element('p', `One-time code: ${oLogin.code}`);
+          eCode.append(copyIconButton(oLogin.code));
+          eLogin().replaceChildren(eCode, eLink);
           if (sCopied !== oLogin.code) {
             sCopied = oLogin.code;
-            eLogin().append(element('p', await copyText(oLogin.code) ? 'The code is in your clipboard.' : 'Copy the code above.'));
+            eLogin().append(element('p', await copyText(oLogin.code) ? 'The code is in your clipboard.' : 'Use the copy icon beside the code.'));
           }
         } else eLogin().textContent = 'Requesting a device code…';
       }
@@ -1395,9 +1406,10 @@ function drawUsage(rows) {
   const header = byId('creditSummary');
   const row = rows.find(item => item.id === currentProfile()?.id);
   header.hidden = !row && oDetail?.cost == null;
-  // Prefer the short rolling window (5 hours) over weekly/monthly for the header.
+  // The headline matches the ChatGPT UI: premium interactions (the weekly
+  // window) first, then the short rolling window, then anything available.
   const aWindows = row?.windows.filter(w => Number.isFinite(w.remaining)) ?? [];
-  const oWindow = aWindows.find(w => /^(rolling|session)/i.test(w.label)) ?? aWindows[0];
+  const oWindow = aWindows.find(w => /^premium/i.test(w.label)) ?? aWindows.find(w => /^(rolling|session)/i.test(w.label)) ?? aWindows[0];
   const allowance = row ? `${row.label} · ${oWindow ? `${percent(oWindow.remaining)} left` : 'Usage unavailable'}` : '';
   header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
 }

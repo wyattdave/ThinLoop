@@ -13,7 +13,7 @@ Nothing else. The shell needs no setup: it runs Git Bash, which thinloop install
 
 The agent's `shell` tool prefers Git Bash and automatically falls back to native PowerShell (telling the model to use PowerShell syntax) when it is unavailable, so everything works out of the box. To get the full Git Bash experience there is nothing to install by hand:
 
-- **Web:** Settings → Shell → **Install Git Bash** — downloads the official Git for Windows (PortableGit) release, per-user into `%LOCALAPPDATA%\thinloop`, with no admin rights, and pins it via `gitBashPath`. The running server switches to it immediately.
+- **Web:** Settings → Shell → **Install Git Bash** — downloads the official Git for Windows (PortableGit) release, per-user into `%LOCALAPPDATA%\thinloop`, with no admin rights, and pins it via `gitBashPath`. The running server switches to it immediately. The card appears only while Git Bash is missing; once it is active there is no Shell card.
 - **Terminal:** `thinloop setup-gitbash` does the same headlessly.
 - **Already have Git?** Point at it with `"gitBashPath": "D:/Apps/Git/bin/bash.exe"` in `%USERPROFILE%\.myharness\config.json`; standard install locations are detected automatically.
 
@@ -85,7 +85,7 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 - **Filter search** — `Ctrl+K` focuses the sidebar search; it matches conversation **prompt text** (not just titles), narrows by project, and shows a ten-row scrollable list with snippets.
 - **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** re-queues a turn automatically when the subscription allowance resets.
 - **Terminal** — `Ctrl+J` toggles a PowerShell panel docked to the bottom of the window. Type a command, press Enter; `Set-Location` persists between lines and the prompt shows the current directory. It follows the dark/light theme (light mode: light background, dark text). The panel is your own session: shell commands the model runs during a turn appear in the conversation thread instead.
-- **Side panel** — tabs for **Changes**, **Files**, **Git** (staging and commits), **Usage** (subscription allowances), **Preview** (sandboxed localhost iframe) and **Conversation** (view context, copy transcript, export JSON).
+- **Side panel** — tabs for **Changes**, **Files**, **Git** (staging and commits), **Usage** (subscription allowances; the top-bar percentage is the premium-interactions window, matching the ChatGPT UI), **Preview** (sandboxed localhost iframe) and **Conversation** (view context, copy transcript, export JSON).
 - **Settings** — provider accounts with status pills and live model discovery, model visibility per browser, skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt.
 
 Composer prefixes: `/<skill-name>` loads a skill, `!command` runs the workspace shell directly, `@path` attaches a file or folder listing, `@diff` attaches Git changes, `#rule` saves a project memory, `/mcp` lists configured MCP prompts.

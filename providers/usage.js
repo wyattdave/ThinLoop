@@ -27,7 +27,7 @@ export function usageWindows(id, data) {
     return aWindows.sort((a, b) => Number(b.label.startsWith('premium')) - Number(a.label.startsWith('premium')));
   }
   const entries = id === 'opencode-go' ? Object.entries(data.usage ?? {}) :
-    [['Session', data.rate_limit?.primary_window], ['Weekly', data.rate_limit?.secondary_window]];
+    [['Session', data.rate_limit?.primary_window], ['Premium interactions', data.rate_limit?.secondary_window]];
   return entries.filter(([, value]) => value).map(([label, value]) => {
     const used = value.percent ?? value.used_percent;
     return windowData(label, Number.isFinite(used) ? 100 - used : null, value.resetsAt ?? value.reset_at ??

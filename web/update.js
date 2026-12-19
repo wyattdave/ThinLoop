@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import path from 'node:path';
 
 const exec = promisify(execFile);
 
@@ -43,7 +44,11 @@ export async function updateStatus(sCurrent, { fetchImpl = fetch, run = exec } =
 }
 
 export async function runGlobalUpdate(run = exec) {
-  const { stdout } = await run('npm.cmd', ['install', '--global', `${oPackageInfo.name}@latest`],
+  // npm is a .cmd shim; Windows Node refuses to spawn .cmd files directly
+  // (spawn EINVAL since the CVE-2024-27980 hardening), so npm runs through
+  // cmd.exe, which resolves npm.cmd from the PATH.
+  const { stdout } = await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'),
+    ['/d', '/s', '/c', `npm install --global ${oPackageInfo.name}@latest`],
     { timeout: 600000, windowsHide: true });
   return stdout;
 }

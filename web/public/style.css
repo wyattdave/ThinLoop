@@ -125,6 +125,8 @@ progress{width:100%;accent-color:var(--accent)}
 .chatRow{display:flex;align-items:center;gap:2px}
 .chatRow>button:first-child{flex:1;min-width:0}
 .chatRow .mailAction{width:auto;flex:none;font-size:14px}
+.iconButton{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;font-size:14px;line-height:1;vertical-align:middle;color:var(--muted)}
+.iconButton:hover{color:var(--text)}
 #mailRows>.empty{padding:12px}
 @media(max-width:950px){#sidebar{width:235px}#panel{position:fixed;right:0;top:0;bottom:0;width:min(440px,90vw);z-index:2}}
 @media(max-width:640px){body{flex-direction:column}#sidebar{width:100%;padding:5px 8px;display:block;border-bottom:1px solid var(--line)}#sidebar .brand,#sidebar .lists{display:none}nav{display:flex;overflow:auto}nav button{font-size:12px;white-space:nowrap;padding:4px}nav kbd,nav small{display:none}#settings{position:absolute;right:4px;top:3px;font-size:0}#settings::after{content:'⚙';font-size:16px}header{height:40px}#canvas{padding:12px}#canvas.active:not(.centerFocus) #composer{bottom:44px}#canvas.active:not(.centerFocus) #meter{bottom:12px}main{min-height:0}#keyHint{display:none}#projectPath{max-width:100%}.composerFoot select{max-width:31%}}

@@ -45,6 +45,10 @@ test('the global update runs npm against the scoped package', async () => {
     aRuns.push([sExe, aArgs, oOptions.windowsHide]);
     return { stdout: 'added 1 package' };
   });
-  assert.deepEqual(aRuns, [['npm.cmd', ['install', '--global', '@wyattdave/thinloop@latest'], true]]);
+  // npm must run through cmd.exe: spawning the npm.cmd shim directly fails
+  // with EINVAL on Windows Node.
+  assert.match(aRuns[0][0], /system32\\cmd\.exe$/i);
+  assert.deepEqual(aRuns[0][1], ['/d', '/s', '/c', 'npm install --global @wyattdave/thinloop@latest']);
+  assert.equal(aRuns[0][2], true);
   assert.match(sStdout, /added 1 package/);
 });

@@ -32,6 +32,11 @@ test('source control stages a literal filename and switches existing local branc
 test('allowance formats distinguish zero, unknown and reset times', () => {
   assert.deepEqual(usageWindows('openai-responses', { rate_limit: { primary_window: { used_percent: 100, reset_at: 1790000000 } } }),
     [{ label: 'Session', remaining: 0, reset: 1790000000000 }]);
+  // The weekly window is the ChatGPT "premium interactions" headline.
+  const aCodex = usageWindows('openai-responses', { rate_limit: { primary_window: { used_percent: 10 },
+    secondary_window: { used_percent: 77, reset_after_seconds: 3600 } } });
+  assert.deepEqual(aCodex.map(w => w.label), ['Session', 'Premium interactions']);
+  assert.deepEqual(aCodex.map(w => w.remaining), [90, 23]);
   assert.equal(usageWindows('opencode-go', { usage: { weekly: { percent: 20 } } })[0].remaining, 80);
   const windows = usageWindows('copilot', { quota_snapshots: { premium: { entitlement: 50, remaining: 5 }, chat: {} } });
   assert.deepEqual(windows.map(w => w.remaining), [10, null]);
