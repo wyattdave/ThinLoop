@@ -5,8 +5,17 @@ A lightweight CLI focused harness for Windows. One `shell` tool, your workspace,
 ## Requirements
 
 - Windows 10/11 and Node.js 22+
-- Optional: Git for Windows - the agent's `shell` tool prefers Git Bash and falls back to native PowerShell (telling the model to use PowerShell syntax) when it is missing. Git Bash is not bundled (PortableGit is ~300 MB and GPL-licensed); instead thinloop installs it on demand, per-user and without admin rights: **Settings → Shell → Install Git Bash** in the web UI, or `thinloop setup-gitbash` from a terminal (downloads the official PortableGit release into `%LOCALAPPDATA%\thinloop` and pins it via `gitBashPath`). To point at an existing install, add `"gitBashPath": "D:/Apps/Git/bin/bash.exe"` to `%USERPROFILE%\.myharness\config.json`.
 - Optional: GitHub CLI (`gh`) for the GitHub Copilot sign-in.
+
+Nothing else. The shell needs no setup: it runs Git Bash, which thinloop installs for you on demand — or built-in PowerShell in the meantime.
+
+## Shell setup
+
+The agent's `shell` tool prefers Git Bash and automatically falls back to native PowerShell (telling the model to use PowerShell syntax) when it is unavailable, so everything works out of the box. To get the full Git Bash experience there is nothing to install by hand:
+
+- **Web:** Settings → Shell → **Install Git Bash** — downloads the official Git for Windows (PortableGit) release, per-user into `%LOCALAPPDATA%\thinloop`, with no admin rights, and pins it via `gitBashPath`. The running server switches to it immediately.
+- **Terminal:** `thinloop setup-gitbash` does the same headlessly.
+- **Already have Git?** Point at it with `"gitBashPath": "D:/Apps/Git/bin/bash.exe"` in `%USERPROFILE%\.myharness\config.json`; standard install locations are detected automatically.
 
 ## Updates
 
@@ -124,7 +133,7 @@ Delete the folder to reset everything.
 
 ```powershell
 npm ci
-npm test          # 28 tests; Windows with Git Bash installed
+npm test          # 37 tests; Windows with Git Bash installed
 npm pack --dry-run
 ```
 
