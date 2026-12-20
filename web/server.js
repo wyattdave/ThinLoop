@@ -11,7 +11,7 @@ import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
 import { runTerminalCommand } from './terminal.js';
 import { installGitBash } from '../tools/setup-gitbash.js';
-import { runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.js';
+import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.js';
 import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
@@ -27,7 +27,7 @@ import { createLan } from './lan.js';
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false, lan = false }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false, lan = false, restart }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -46,11 +46,18 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   const oChats = new Map();
   const oClients = new Set();
   let oIdleTimer;
+  let bClosing = false;
+  let iActiveRequests = 0;
+  let sInstalledVersion;
+  let bUpdating = false;
+  function isWorking() {
+    return iActiveRequests > 0 || dispatching || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
+  }
   function scheduleShutdown(iDelay) {
     clearTimeout(oIdleTimer);
     oIdleTimer = setTimeout(() => {
       if (oClients.size) return;
-      if ([...oChats.values()].some(oChat => oChat.busy || oChat.reconnect)) {
+      if (isWorking()) {
         scheduleShutdown(8000);
         return;
       }
@@ -280,7 +287,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)),
       hiddenProjects: [...hiddenProjects], drafts, chats: [...oChats.values()].map(summary), model,
-      version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status,
+      version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       opencodeGoConnected: Boolean(await readGoAuth(home)), opencodeGoKeysUrl: oOpenCodeGo.keysUrl,
       codexLoginSaved: await readFile(path.join(home, 'auth.json'), 'utf8')
@@ -330,8 +337,19 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         throw new Error('This instance was not installed globally (npx runs always fetch fresh). ' +
           'Relaunch with: npx @wyattdave/thinloop@latest web');
       }
-      await runGlobalUpdate();
-      return { updated: true, latest: oStatus.latest, note: 'Updated. Restart thinloop to run the new version.' };
+      if (!isNewer(oStatus.latest, sInstalledVersion ?? oPackage.version)) throw new Error('There is no newer version to install.');
+      if (bUpdating) throw new Error('An update is already in progress.');
+      bUpdating = true;
+      try {
+        await runGlobalUpdate();
+        const installed = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+        if (!isNewer(installed.version, oPackage.version) || isNewer(oStatus.latest, installed.version)) {
+          throw new Error(`Expected ${oStatus.latest} or newer but found ${installed.version} in this installation.`);
+        }
+        sInstalledVersion = installed.version;
+      } finally { bUpdating = false; }
+      publish({ type: 'index' });
+      return { updated: true, latest: sInstalledVersion, note: `Installed ${sInstalledVersion}. Restart Thinloop to use it.` };
     }
     if (oBody.action === 'setup-gitbash') {
       const oResult = await installGitBash(home, { log: () => {} });
@@ -653,10 +671,30 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
       if (!bLocal && !oLan.device(req)) { res.writeHead(401).end(); return; }
       const oBody = JSON.parse(Buffer.concat(aChunks).toString());
+      if (bClosing) throw new Error('Thinloop is closing.');
+      if (['restart-app', 'shutdown-app'].includes(oBody.action)) {
+        if (!bLocal || req.headers.authorization !== `Bearer ${sToken}`) { res.writeHead(403).end(); return; }
+        if (isWorking()) throw new Error('Thinloop is busy. Finish or stop active work and try again.');
+        const bRestart = oBody.action === 'restart-app';
+        if (bRestart && !restart) throw new Error('Restart is unavailable for this launcher.');
+        bClosing = true;
+        clearTimeout(oIdleTimer);
+        const close = () => {
+          oServer.close(() => { if (bRestart) restart(); });
+          oServer.closeAllConnections();
+        };
+        res.once('close', close);
+        publish({ type: 'closing', restart: bRestart });
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+        return;
+      }
       const bManage = typeof oBody.action === 'string' && oBody.action.startsWith('lan-');
-      if (bManage && !bLocal) { res.writeHead(403).end(); return; }
-      const oResult = bManage ? await oLan.manage(oBody.action, oBody.deviceId) : await action(oBody);
-      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
+      if ((bManage || oBody.action === 'update-app') && !bLocal) { res.writeHead(403).end(); return; }
+      iActiveRequests++;
+      try {
+        const oResult = bManage ? await oLan.manage(oBody.action, oBody.deviceId) : await action(oBody);
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
+      } finally { iActiveRequests--; }
     } catch (oError) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: oError.message })); }
   }
   // Fixed default port with automatic fallback while it is busy.
@@ -674,7 +712,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   let dispatching = false;
   const timer = setInterval(async () => {
-    if (dispatching) return;
+    if (dispatching || bClosing) return;
     dispatching = true;
     try {
       for (const chat of oChats.values()) {

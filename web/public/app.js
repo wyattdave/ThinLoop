@@ -298,6 +298,7 @@ function renderIndex() {
 async function index() {
   oState = await api('state');
   byId('settings').disabled = false;
+  byId('shutdown').hidden = !canManageServer();
   sProject ||= oState.projects[0] ?? '';
   renderIndex();
   byId('project').disabled = false;
@@ -1072,6 +1073,27 @@ function closeSettings() {
   layout(); renderIndex();
 }
 byId('settings').onclick = openSettings;
+byId('shutdown').onclick = () => confirmLifecycle(false);
+function canManageServer() {
+  return location.hostname === '127.0.0.1' && Boolean(sToken);
+}
+let bRequestedClose = false;
+function confirmLifecycle(bRestart) {
+  const sLabel = bRestart ? 'Restart Thinloop' : 'Shut down Thinloop';
+  dialog(sLabel, element('p', bRestart ? 'Restart the local server and open Thinloop in a new window?' :
+    'Stop the local server and disconnect all workbench windows?'), button(sLabel, async () => {
+    bRequestedClose = true;
+    try { await api(bRestart ? 'restart-app' : 'shutdown-app'); }
+    catch (error) { bRequestedClose = false; throw error; }
+    window.close();
+    showClosed(bRestart);
+  }));
+}
+function showClosed(bRestart) {
+  const sMessage = bRestart ? 'Thinloop is restarting in a new window. You can close this window.' :
+    'Thinloop has shut down. You can close this window.';
+  location.replace(URL.createObjectURL(new Blob([sMessage], { type: 'text/plain;charset=utf-8' })));
+}
 byId('back').onclick = closeSettings;
 
 function goAccountCard(oProfile) {
@@ -1181,7 +1203,8 @@ function updateCard() {
   if (!oUpdate || oUpdate.upToDate !== false) return null;
   const eRow = element('div');
   eRow.className = 'row';
-  if (oUpdate.install === 'global') {
+  if (oState.installedVersion) eRow.append(element('span', `Installed ${oState.installedVersion}`));
+  else if (oUpdate.install === 'global' && canManageServer()) {
     const eUpdate = button(`Update to ${oUpdate.latest}`, async () => {
       eUpdate.disabled = true;
       eUpdate.textContent = 'Updating…';
@@ -1197,6 +1220,7 @@ function updateCard() {
     });
     eRow.append(eUpdate);
   }
+  if (canManageServer()) eRow.append(button('Restart Thinloop', () => confirmLifecycle(true)));
   const eLink = element('a', 'View versions on npm');
   eLink.href = oUpdate.npmUrl;
   eLink.target = '_blank';
@@ -1522,6 +1546,7 @@ async function renderSettings() {
   const eConversation = section('Conversation', element('p', 'Actions for the open conversation.'), ...sessionActions());
   const eAbout = section('About', element('p', `thinloop ${oState.version ?? ''} · Released ${oState.released ?? ''}`),
     button('Show system prompt', async () => dialog('System prompt', element('pre', (await api('system-prompt')).prompt))));
+  if (canManageServer()) eAbout.append(button('Restart Thinloop', () => confirmLifecycle(true)));
   const center = input('checkbox');
   center.checked = localStorage.getItem('thinloop.center') === 'true';
   center.onchange = () => { localStorage.setItem('thinloop.center', String(center.checked)); byId('canvas').classList.toggle('centerFocus', center.checked); };
@@ -1761,10 +1786,13 @@ for (const eTab of byId('tabs').children) listen(eTab, 'click', () => showPanel(
 byId('closePanel').onclick = () => { byId('panel').hidden = true; };
 listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab) : byId('closePanel').click());
 
+const oWindowConnection = new AbortController();
+window.addEventListener('pagehide', () => oWindowConnection.abort(), { once: true });
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 async function events() {
-  while (true) {
+  while (!oWindowConnection.signal.aborted) {
     try {
-      const oResponse = await fetch('/events', { headers: sToken ? { Authorization: `Bearer ${sToken}` } : {} });
+      const oResponse = await fetch('/events', { signal: oWindowConnection.signal, headers: sToken ? { Authorization: `Bearer ${sToken}` } : {} });
       if (oResponse.status === 401) { location.replace('/pair'); return; }
       if (!oResponse.ok) throw new Error('Local connection unavailable.');
       await index(); await detail();
@@ -1776,6 +1804,7 @@ async function events() {
           const sLine = sBuffer.slice(0, iEnd); sBuffer = sBuffer.slice(iEnd + 2);
           if (!sLine.startsWith('data: ')) continue;
           const o = JSON.parse(sLine.slice(6));
+          if (o.type === 'closing') { if (!bRequestedClose) showClosed(o.restart); return; }
           if (o.type === 'refresh' || o.type === 'index') {
             await index(); if (o.id === sId) await detail();
           } else if (o.id === sId && oDetail && o.sequence > oDetail.sequence) {

@@ -15,6 +15,25 @@ import { startMenuShortcut } from '../web/startmenu.js';
 
 const exec = promisify(execFile);
 
+for (const action of ['restart-app', 'shutdown-app']) {
+  test(`${action} requires the launch token and releases the listener`, async t => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-close-'));
+    let restarted = false;
+    const { server, url } = await startWeb({ home, cwd: home, port: 0, updateStatus: async () => null,
+      restart: () => { restarted = true; } });
+    t.after(async () => { server.closeAllConnections(); if (server.listening) server.close(); await rm(home, { recursive: true, force: true }); });
+    const headers = { 'Content-Type': 'application/json' };
+    const request = () => fetch(new URL('/api', url), { method: 'POST', headers, body: JSON.stringify({ action }) });
+    assert.equal((await request()).status, 403);
+    const closed = once(server, 'close');
+    headers.Authorization = `Bearer ${new URL(url).hash.slice(1)}`;
+    assert.equal((await request()).status, 200);
+    await closed;
+    assert.equal(server.listening, false);
+    assert.equal(restarted, action === 'restart-app');
+  });
+}
+
 test('Stop interrupts a stream or foreground shell, drops queued work and allows a new turn', { timeout: 20000 }, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-stop-'));
   const streaming = Promise.withResolvers();

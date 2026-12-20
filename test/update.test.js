@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { isNewer, runGlobalUpdate, updateStatus } from '../web/update.js';
+import { fileURLToPath } from 'node:url';
+
+const globalPrefix = 'file:///C:/alternate%20npm';
+const globalModule = `${globalPrefix}/node_modules/@wyattdave/thinloop/web/update.js`;
+const inspectShim = async () => ({ isFile: () => true });
 
 test('version comparison only flags genuinely newer releases', () => {
   assert.equal(isNewer('0.8.0', '0.7.0'), true);
@@ -16,10 +21,7 @@ test('update status reads dist-tags and detects the install kind', async () => {
       assert.equal(sUrl, 'https://registry.npmjs.org/@wyattdave/thinloop');
       return Response.json({ 'dist-tags': { latest: '0.9.0' } });
     },
-    run: async (sExe, aArgs) => {
-      assert.deepEqual([sExe, aArgs], ['where.exe', ['thinloop']]);
-      return { stdout: 'C:\\tools\\thinloop\r\nC:\\tools\\thinloop.cmd\r\n' };
-    }
+    selfUrl: globalModule, inspect: inspectShim
   });
   assert.deepEqual(oGlobal, { current: '0.8.0', latest: '0.9.0', upToDate: false, install: 'global',
     npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop' });
@@ -29,7 +31,7 @@ test('update status reads dist-tags and detects the install kind', async () => {
     run: async () => { throw new Error('not found'); }
   });
   assert.equal(oNpx.upToDate, true);
-  assert.equal(oNpx.install, 'npx');
+  assert.equal(oNpx.install, 'source');
 
   // A copy running from the npx cache stays an npx run even when a global
   // install also exists: restarting re-enters the same cache.
@@ -52,9 +54,10 @@ test('update status reads dist-tags and detects the install kind', async () => {
 test('the global update runs npm against the scoped package', async () => {
   const aRuns = [];
   const sStdout = await runGlobalUpdate(async (sExe, aArgs, oOptions) => {
+    assert.equal(oOptions.env.npm_config_prefix, fileURLToPath(globalPrefix));
     aRuns.push([sExe, aArgs, oOptions.windowsHide]);
     return { stdout: 'added 1 package' };
-  });
+  }, globalModule, inspectShim);
   // npm must run through cmd.exe: spawning the npm.cmd shim directly fails
   // with EINVAL on Windows Node.
   assert.match(aRuns[0][0], /system32\\cmd\.exe$/i);
