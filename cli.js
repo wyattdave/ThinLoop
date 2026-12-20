@@ -22,6 +22,7 @@ async function main() {
     'no-open': { type: 'boolean' },
     browser: { type: 'string' },
     desktop: { type: 'boolean' },
+    lan: { type: 'boolean' },
     'stop-when-closed': { type: 'boolean' },
     yes: { type: 'boolean' },
     prompt: { type: 'string', short: 'p' },
@@ -31,6 +32,7 @@ async function main() {
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
+    console.log('thinloop web --lan  # enable private Wi-Fi pairing for this run');
     console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
     return;
   }
@@ -108,11 +110,12 @@ async function main() {
     const { startWeb } = await import('./web/server.js');
     const { browserOverride, preferredBrowser, openAppWindow, launchWorkbench } = await import('./web/launch.js');
     const browser = values['no-open'] ? undefined : await preferredBrowser(browserOverride(values.browser));
-    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'] });
+    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'], lan: values.lan });
     if (process.platform === 'win32' && values['stop-when-closed'] && !values['no-open']) {
       return launchWorkbench(harnessHome, start, openAppWindow, browser);
     }
-    const { url } = await start();
+    const { url, lanUrl } = await start();
+    if (lanUrl) console.log(`LAN: ${lanUrl} · Pair a device from local Settings → Remote / LAN.`);
     const sStop = values['stop-when-closed'] ? 'Closing the last window stops the server once active turns finish.' : 'Ctrl+C stops the local server.';
     if (values['no-open']) {
       console.log(`UI launch skipped (--no-open).\nOpen ${url}\n${sStop}`);

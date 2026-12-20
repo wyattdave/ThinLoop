@@ -22,11 +22,12 @@ import { copilotAccount, copilotLogin } from '../providers/copilot.js';
 import { providerRegistry } from '../providers/registry.js';
 import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../providers/opencode-go.js';
 import { selectFolder } from './select-folder.js';
+import { createLan } from './lan.js';
 
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false, lan = false }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -530,9 +531,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
     publish({ type: 'index', id: chat.id });
   }
-  const oServer = createServer(async (req, res) => {
-    const sHost = `127.0.0.1:${oServer.address().port}`;
-    if (req.headers.host !== sHost || (req.headers.origin && req.headers.origin !== `http://${sHost}`)) {
+  const oLan = createLan(home, handleRequest);
+  const oServer = createServer(handleRequest);
+  async function handleRequest(req, res) {
+    const bLocal = req.socket.server === oServer && ['127.0.0.1', '::1'].includes(req.socket.remoteAddress);
+    const sHost = bLocal ? `127.0.0.1:${req.socket.localPort}` : oLan.host;
+    if (!sHost || req.headers.host !== sHost || (req.headers.origin && req.headers.origin !== `http://${sHost}`)) {
       res.writeHead(403).end(); return;
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -540,13 +544,27 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
     try {
+      let deviceId;
+      if (!bLocal) {
+        if (await oLan.pair(req, res)) return;
+        deviceId = oLan.device(req);
+        if (!deviceId) {
+          if (req.method === 'GET' && req.url === '/') res.writeHead(303, { Location: '/pair' }).end();
+          else res.writeHead(401).end();
+          return;
+        }
+      }
       if (req.method === 'GET' && oAssets.has(req.url)) {
         const [sFile, sType] = oAssets.get(req.url);
         const oBytes = await readFile(new URL(`./public/${sFile}`, import.meta.url));
         res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(oBytes); return;
       }
-      if (req.headers.authorization !== `Bearer ${sToken}`) { res.writeHead(403).end(); return; }
+      // Reject browser-form and cross-origin API calls even on trusted loopback.
+      if (req.headers['sec-fetch-site'] === 'cross-site' || (req.method === 'POST' &&
+          req.headers['content-type']?.split(';')[0] !== 'application/json' &&
+          !(bLocal && req.headers.authorization === `Bearer ${sToken}`))) { res.writeHead(403).end(); return; }
       if (req.url === '/events' && req.method === 'GET') {
+        if (!bLocal) oLan.track(res, deviceId);
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write(': connected\n\n'); oClients.add(res);
         clearTimeout(oIdleTimer);
@@ -564,10 +582,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (iSize > 20 * 1024 * 1024) throw new Error('Request too large.'); // One image can exceed 1 MB.
         aChunks.push(oChunk);
       }
-      const oResult = await action(JSON.parse(Buffer.concat(aChunks).toString()));
+      if (!bLocal && !oLan.device(req)) { res.writeHead(401).end(); return; }
+      const oBody = JSON.parse(Buffer.concat(aChunks).toString());
+      const bManage = typeof oBody.action === 'string' && oBody.action.startsWith('lan-');
+      if (bManage && !bLocal) { res.writeHead(403).end(); return; }
+      const oResult = bManage ? await oLan.manage(oBody.action, oBody.deviceId) : await action(oBody);
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
     } catch (oError) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: oError.message })); }
-  });
+  }
   // Fixed default port with automatic fallback while it is busy.
   for (let iOffset = 0; ; iOffset++) {
     const oFailure = await new Promise(resolve => {
@@ -607,12 +629,17 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   const oUpdateTimer = setInterval(() => { void refreshUpdate(); }, 3600000);
   oUpdateTimer.unref();
   oServer.once('close', () => {
+    oLan.close();
     clearInterval(timer);
     clearInterval(oUpdateTimer);
     clearTimeout(oIdleTimer);
   });
+  if (lan) {
+    try { await oLan.manage('lan-enable'); }
+    catch (error) { oServer.close(); throw error; }
+  }
   // A hidden launch may fail to open a browser; don't leave an orphan server.
   if (stopWhenClosed) scheduleShutdown(60000);
   const url = `http://127.0.0.1:${oServer.address().port}/#${sToken}`;
-  return { url, server: oServer };
+  return { url, server: oServer, lanUrl: oLan.status().url };
 }

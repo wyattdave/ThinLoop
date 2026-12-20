@@ -1,6 +1,6 @@
 # thinloop
 
-A lightweight CLI focused harness for Windows. One `shell` tool, your workspace, and a private web UI served from `127.0.0.1` - no sandbox, no cloud middleman; the shell runs with your Windows account's permissions.
+A lightweight CLI focused harness for Windows. One `shell` tool, your workspace, and a web UI served from `127.0.0.1` by default, with optional paired LAN access. The shell runs with your Windows account's permissions.
 
 ## Requirements
 
@@ -74,6 +74,12 @@ thinloop -p "Report the Node version using Git Bash."   # headless one-shot
 ```
 
 Because the web UI ships a `manifest.json`, Edge can also pin it: open the URL in Edge and choose **Install** to keep a standalone app window of your own.
+
+### Pair a phone or tablet on private Wi-Fi
+
+By default only `127.0.0.1` listens. Run `thinloop web --lan` or enable **Settings → Remote / LAN** on the PC to open an additional IPv4 listener for this run. Allow the displayed port on **Private** networks only in Windows Defender Firewall. Use trusted Wi-Fi: HTTP does not encrypt the pairing URL, device cookie, or commands. A paired device can run commands with your Windows account's permissions.
+
+Choose **Pair New Device** and scan the QR on the phone, or open the displayed LAN address and enter the code. The code works once within five minutes. The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port. For a home-screen shortcut, use the browser's native menu where supported.
 
 ## Sign in to a provider
 
