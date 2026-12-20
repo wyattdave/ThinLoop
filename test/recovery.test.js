@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -59,6 +59,27 @@ test('dropped inference retries without Babysit; partial calls are discarded and
   assert.deepEqual((await call('state')).drafts, []);
 });
 
+test('Stop during reconnect backoff cancels inference and clears the recovery checkpoint', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'thinloop-stop-retry-'));
+  let attempts = 0;
+  const { call, finished } = await workbench(t, home, { async *stream() {
+    attempts++;
+    throw new Error('Responses stream interrupted.');
+  } });
+  const { id, runId } = await call('send', { task: 'Start' });
+  let detail;
+  do {
+    detail = await call('detail', { id });
+    if (detail.live.some(event => event.type === 'recovery')) break;
+    assert.ok(detail.busy && attempts <= 1, 'expected the first backoff');
+    await delay(10);
+  } while (true);
+  await call('stop', { id, runId });
+  assert.equal((await finished(id)).status, 'Stopped');
+  assert.equal(attempts, 1);
+  await assert.rejects(access(path.join(home, 'sessions', id, 'active-turn.json')), { code: 'ENOENT' });
+});
+
 test('relaunch after process death resumes inference, preserves undo, and never repeats uncertain commands',
   { skip: process.platform !== 'win32' }, async t => {
     const home = await mkdtemp(path.join(tmpdir(), 'thinloop-relaunch-'));
@@ -74,7 +95,7 @@ test('relaunch after process death resumes inference, preserves undo, and never 
         const command = 'echo fixture';
         const batch = [{role:'assistant', content:null, tool_calls:[{id:'job', type:'function', function:{name:'shell', arguments:JSON.stringify({command,timeoutMs:5000})}}]}];
         if (mode === 'uncertain') await beforeShell(command, 'missing-job', batch);
-        if (mode === 'finished-job') await runShell({command,timeoutMs:5000}, session, undefined, (cmd, id) => beforeShell(cmd, id, batch));
+        if (mode === 'finished-job') await runShell({command,timeoutMs:5000}, session, undefined, undefined, (cmd, id) => beforeShell(cmd, id, batch));
         if (mode === 'finished-turn') await session.append([{role:'assistant', content:'Already finished.'}]);
         process.exit(0);
       });`;

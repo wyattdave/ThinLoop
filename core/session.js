@@ -51,6 +51,13 @@ export function openSession(sDirectory, sWorkspace) {
   }
   return {
     directory: sDirectory, workspace: sWorkspace, read, append, activeTurn,
+    cancelRetry: id => exclusive(async () => {
+      const marker = await activeTurn();
+      if (marker?.id === id && marker.retryAt) {
+        await append([{ role: 'assistant', content: 'Stopped by user.' }]);
+        await rm(sActive);
+      }
+    }),
     turn: fn => exclusive(async () => {
       await save(await read(), sCheckpoint);
       await rm(sActive, { force: true });
