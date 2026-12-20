@@ -4,33 +4,38 @@ import { once } from 'node:events';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export async function executeJob(sJob, iTimeout, sWorkspace, oBackend) {
+export async function executeJob(sJob, iTimeout, sWorkspace, oBackend, signal) {
   const oOut = await open(path.join(sJob, 'stdout.txt'), 'w');
   const oErr = await open(path.join(sJob, 'stderr.txt'), 'w');
   let oTimer;
   let oStatus;
   let bTimedOut = false;
+  let terminate;
   try {
     const bBash = oBackend.kind === 'bash';
     const sFile = path.join(sJob, 'command.ps1').replaceAll("'", "''");
     const sCommand = `$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & '${sFile}'; $ok = $?; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }; if (!$ok) { exit 1 }`;
     const aArgs = bBash ? ['--noprofile', '--norc', '--', path.join(sJob, 'command.sh').replaceAll('\\', '/')] :
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', sCommand];
+    signal?.throwIfAborted();
     const oChild = spawn(oBackend.executable, aArgs, { cwd: sWorkspace, windowsHide: true, stdio: ['ignore', oOut.fd, oErr.fd],
       env: bBash ? { ...process.env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' } : process.env });
-    oTimer = setTimeout(() => {
-      bTimedOut = true;
-      if (oChild.pid) execFile('taskkill.exe', ['/PID', String(oChild.pid), '/T', '/F'],
+    terminate = () => {
+      if (oChild.pid && oChild.exitCode === null) execFile(path.join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(oChild.pid), '/T', '/F'],
         { windowsHide: true }, oError => { if (oError && oChild.exitCode === null) oChild.kill(); });
-    }, iTimeout);
+    };
+    signal?.addEventListener('abort', terminate, { once: true });
+    oTimer = setTimeout(() => { bTimedOut = true; terminate(); }, iTimeout);
     const [iExitCode] = await once(oChild, 'close');
     oStatus = { exitCode: iExitCode, timedOut: bTimedOut };
   } catch (oError) {
     oStatus = { exitCode: null, timedOut: bTimedOut, error: oError.message };
   } finally {
     clearTimeout(oTimer);
+    if (terminate) signal?.removeEventListener('abort', terminate);
     await Promise.all([oOut.close(), oErr.close()]);
   }
+  if (signal?.aborted) oStatus.stopped = true;
   await writeFile(path.join(sJob, 'status.tmp'), JSON.stringify(oStatus));
   await rename(path.join(sJob, 'status.tmp'), path.join(sJob, 'status.json'));
   return oStatus;

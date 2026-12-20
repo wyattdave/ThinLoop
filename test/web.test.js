@@ -10,10 +10,56 @@ import { mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWeb } from '../web/server.js';
 import { workspaceIndex } from '../web/workspace.js';
-import { launchWorkbench, openAppWindow } from '../web/launch.js';
+import { browserOverride, launchWorkbench, openAppWindow, preferredBrowser } from '../web/launch.js';
 import { startMenuShortcut } from '../web/startmenu.js';
 
 const exec = promisify(execFile);
+
+test('Stop interrupts a stream or foreground shell, drops queued work and allows a new turn', { timeout: 20000 }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-stop-'));
+  const streaming = Promise.withResolvers();
+  const provider = { async *stream({ signal, messages }) {
+    if (messages.at(-1).content === 'again') { yield { textDelta: 'Finished.' }; return; }
+    yield { textDelta: 'Partial answer' };
+    streaming.resolve();
+    await delay(30000, null, { signal });
+  } };
+  const { server, url } = await startWeb({ home, cwd: home, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(home, { recursive: true, force: true }); });
+  async function api(action, fields) {
+    const response = await fetch(new URL('/api', url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: home, ...fields }) });
+    const data = await response.json();
+    assert.equal(response.status, 200, data.error);
+    return data;
+  }
+  async function until(check) {
+    for (let i = 0; i < 200; i++) {
+      const value = await check();
+      if (value) return value;
+      await delay(25);
+    }
+    assert.fail('Timed out waiting for conversation');
+  }
+  const { id, runId } = await api('send', { task: 'start' });
+  await streaming.promise;
+  await api('send', { id, task: 'queued', queue: true });
+  await api('send', { id, task: 'steering' });
+  await api('stop', { id, runId });
+  const idle = () => until(async () => { const chat = await api('detail', { id }); return !chat.busy && chat; });
+  const stopped = await idle();
+  assert.equal(stopped.status, 'Stopped');
+  assert.equal(stopped.meter.status, 'stopped');
+  assert.deepEqual(stopped.messages.slice(-3).map(o => o.content), ['start', 'Partial answer', 'Stopped by user.']);
+  const shell = await api('send', { id, task: '!powershell.exe -NoProfile -Command "Set-Content running.txt ready; Start-Sleep -Seconds 30"' });
+  await until(() => stat(path.join(home, 'running.txt')).then(() => true, () => false));
+  assert.equal((await api('stop', { id, runId })).status, 'Working'); // stale click from another tab
+  await api('stop', { id, runId: shell.runId });
+  const interrupted = await idle();
+  assert.equal(JSON.parse(interrupted.messages.at(-2).content).stopped, true);
+  await api('send', { id, task: 'again' });
+  assert.equal((await idle()).messages.at(-1).content, 'Finished.');
+});
 
 test('web workbench streams, steers the current turn and queues a separate metered turn', async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-web-'));
@@ -218,7 +264,31 @@ test('the web port falls back when busy and the PWA manifest is served', async t
   assert.match((oIcon.headers.get('content-type') || ''), /svg/);
 });
 
-test('Edge app launcher prefers --app windows and falls back to the default browser', async () => {
+test('browser selection respects flag, environment, config and default in order', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-browser-'));
+  const oOriginal = { THINLOOP_BROWSER: process.env.THINLOOP_BROWSER, BROWSER: process.env.BROWSER };
+  t.after(async () => {
+    for (const [sKey, sValue] of Object.entries(oOriginal)) {
+      if (sValue === undefined) delete process.env[sKey];
+      else process.env[sKey] = sValue;
+    }
+    await rm(sHome, { recursive: true, force: true });
+  });
+  delete process.env.THINLOOP_BROWSER;
+  delete process.env.BROWSER;
+  const select = sFlag => preferredBrowser(browserOverride(sFlag), sHome);
+  assert.equal(await select(), 'edge');
+  await writeFile(path.join(sHome, 'config.json'), '{"browser":"chrome"}');
+  assert.equal(await select(), 'chrome');
+  process.env.BROWSER = 'edge';
+  assert.equal(await select(), 'edge');
+  process.env.THINLOOP_BROWSER = 'chrome';
+  assert.equal(await select(), 'chrome');
+  assert.equal(await select('edge'), 'edge');
+  await assert.rejects(select('other'), /chrome or edge/);
+});
+
+test('app launcher prefers --app windows and falls back to the default browser', async () => {
   const aRuns = [];
   const okStart = (sExe, aArgs) => {
     aRuns.push([sExe, aArgs]);
@@ -226,17 +296,24 @@ test('Edge app launcher prefers --app windows and falls back to the default brow
     queueMicrotask(() => oChild.emit('spawn'));
     return oChild;
   };
-  assert.equal(await openAppWindow('http://127.0.0.1:9/#token', { start: okStart }), 'edge-app');
+  assert.equal(await openAppWindow('http://127.0.0.1:9/#token', { start: okStart, browser: 'edge' }), 'edge-app');
   assert.match(aRuns[0][0], /msedge\.exe$/);
   assert.deepEqual(aRuns[0][1], ['--app=http://127.0.0.1:9/#token']);
+  assert.equal(await openAppWindow('http://127.0.0.1:9/#token', { start: okStart, browser: 'chrome' }), 'chrome-app');
+  assert.match(aRuns[1][0], /chrome\.exe$/);
   const aMissing = [];
   const missingStart = (sExe, aArgs) => {
     aMissing.push([sExe, aArgs]);
     const oChild = Object.assign(new EventEmitter(), { unref() {} });
-    queueMicrotask(() => oChild.emit('error', Object.assign(new Error('not found'), { code: 'ENOENT' })));
+    queueMicrotask(() => {
+      if (sExe.endsWith('cmd.exe')) oChild.emit('spawn');
+      else oChild.emit('error', Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    });
     return oChild;
   };
-  assert.equal(await openAppWindow('http://127.0.0.1:9/#token', { start: missingStart }), 'default-browser');
+  assert.equal(await openAppWindow('http://127.0.0.1:9/#token', { start: missingStart, browser: 'chrome' }), 'default-browser');
+  assert.match(aMissing[0][0], /chrome\.exe$/);
+  assert.match(aMissing.at(-2)[0], /msedge\.exe$/);
   assert.ok(aMissing.length >= 2, 'every Edge install location is tried before the fallback');
   assert.match(aMissing.at(-1)[0], /cmd\.exe$/);
   assert.deepEqual(aMissing.at(-1)[1], ['/c', 'start', '', 'http://127.0.0.1:9/#token']);
@@ -252,10 +329,15 @@ test('Start Menu shortcut launches the web UI hidden and can be removed', { skip
   await writeFile(sShim, '@echo %*>"%~dp0launched.txt"\r\n');
   // where.exe lists the extensionless Git Bash shim before the Windows .cmd
   // shim; the hidden launcher must target the one cmd.exe can actually run.
-  const oResult = await startMenuShortcut('create', { menuPath: sMenu, scriptPath: sLauncher,
+  const desktopPath = path.join(sHome, 'Desktop.lnk');
+  const oPaths = { home: sHome, menuPath: sMenu, scriptPath: sLauncher, desktopPath };
+  const oResult = await startMenuShortcut('create', { ...oPaths, desktop: true, browser: 'chrome',
     where: async () => ({ stdout: `C:\\cache\\_npx\\fixture\\thinloop.cmd\r\n${sShim.slice(0, -4)}\r\n${sShim}\r\n` }) });
   assert.equal(oResult.created, true);
-  assert.equal(oResult.command, `"${sShim}" web --stop-when-closed`);
+  assert.equal(oResult.command, `"${sShim}" web --stop-when-closed --browser=chrome`);
+  assert.equal(JSON.parse(await readFile(path.join(sHome, 'config.json'))).browser, 'chrome');
+  assert.deepEqual(await readFile(desktopPath), await readFile(sMenu));
+  assert.deepEqual(await readFile(path.join(sHome, 'thinloop.ico')), await readFile(new URL('../assets/thinloop.ico', import.meta.url)));
   assert.equal(oResult.script, sLauncher);
   const sVisualBasic = await readFile(sLauncher, 'utf16le');
   assert.match(sVisualBasic, /WScript\.Shell"\)\.Run/);
@@ -266,17 +348,19 @@ test('Start Menu shortcut launches the web UI hidden and can be removed', { skip
     if (await stat(sMarker).then(() => true, () => false)) break;
     await delay(50);
   }
-  assert.equal((await readFile(sMarker, 'utf8')).trim(), 'web --stop-when-closed');
-  const sRead = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${sMenu.replaceAll("'", "''")}'); Write-Output "$($s.TargetPath)|$($s.Arguments)"`;
+  assert.equal((await readFile(sMarker, 'utf8')).trim(), 'web --stop-when-closed --browser=chrome');
+  const sRead = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${sMenu.replaceAll("'", "''")}'); Write-Output "$($s.TargetPath)|$($s.Arguments)|$($s.IconLocation)"`;
   const { stdout } = await exec('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(sRead, 'utf16le').toString('base64')]);
-  const [sTarget, sArguments] = stdout.trim().split('|');
+  const [sTarget, sArguments, sIcon] = stdout.trim().split('|');
+  assert.equal(sIcon.replace(/,\s*0$/, ''), path.join(sHome, 'thinloop.ico'));
   assert.match(sTarget, /wscript\.exe$/i);
-  assert.equal(sArguments, `"${sLauncher}"`); // No console: wscript runs the VBScript launcher.
-  assert.equal((await startMenuShortcut('remove', { menuPath: sMenu, scriptPath: sLauncher })).removed, true);
+  assert.equal(sArguments, `"${sLauncher}" --browser=chrome`);
+  assert.equal((await startMenuShortcut('remove', oPaths)).removed, true);
+  await assert.rejects(stat(desktopPath), { code: 'ENOENT' });
   // Without a global install the shortcut refuses rather than bake an npx
   // command: npx reuses its cache without re-checking the registry, so a
   // pinned npx shortcut would keep launching a stale version.
-  await assert.rejects(startMenuShortcut('create', { menuPath: sMenu, scriptPath: sLauncher,
+  await assert.rejects(startMenuShortcut('create', { ...oPaths,
     where: async (sExe, aArgs) => { assert.deepEqual([sExe, ...aArgs], ['where.exe', 'thinloop']); throw new Error('not found'); } }),
     /npm install --global @wyattdave\/thinloop/);
   await assert.rejects(stat(sMenu), oError => oError.code === 'ENOENT');
@@ -471,7 +555,7 @@ test('a second shortcut opens the owning workbench', { skip: process.platform !=
   const home = `test-${process.pid}`;
   const windows = [];
   t.after(() => server.emit('close'));
-  await launchWorkbench(home, async () => ({ server, url: 'private-url' }), url => windows.push(url));
-  await launchWorkbench(home, () => assert.fail('started a second server'), () => assert.fail('wrong owner'));
-  assert.deepEqual(windows, ['private-url', 'private-url']);
+  await launchWorkbench(home, async () => ({ server, url: 'private-url' }), (url, { browser }) => windows.push([url, browser]));
+  await launchWorkbench(home, () => assert.fail('started a second server'), () => assert.fail('wrong owner'), 'chrome');
+  assert.deepEqual(windows, [['private-url', 'edge'], ['private-url', 'chrome']]);
 });

@@ -82,9 +82,10 @@ function closeDialog() { byId('dialog').close(); }
 byId('closeDialog').onclick = closeDialog;
 async function api(action, oFields = {}) {
   const oResponse = await fetch('/api', { method: 'POST', headers: {
-    Authorization: `Bearer ${sToken}`, 'Content-Type': 'application/json'
+    ...(sToken && { Authorization: `Bearer ${sToken}` }), 'Content-Type': 'application/json'
   }, body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
-  if (oResponse.status === 403) throw new Error('Open the private URL printed by thinloop web.');
+  if (oResponse.status === 401) { location.replace('/pair'); throw new Error('Device pairing required.'); }
+  if (oResponse.status === 403) throw new Error('This request is not allowed from this window.');
   const oData = await oResponse.json().catch(() => { throw new Error(`Request failed (HTTP ${oResponse.status}).`); });
   if (!oResponse.ok) throw new Error(oData.error || 'Request failed.');
   return oData;
@@ -304,6 +305,10 @@ async function index() {
   checkSelectedProvider();
 }
 function layout() {
+  const stop = byId('stopTurn');
+  stop.hidden = !oDetail?.busy || oDetail.id !== sId;
+  stop.disabled = oDetail?.status === 'Stopping';
+  stop.textContent = stop.disabled ? 'Stopping…' : '■ Stop';
   byId('canvas').hidden = bSettings;
   byId('settingsView').hidden = !bSettings;
   byId('back').hidden = !bSettings;
@@ -520,7 +525,7 @@ async function detail() {
   oDetail.live.forEach(o => display(o.type, o.text, false, o.images));
   const m = oDetail.meter;
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
-  byId('meter').textContent = oDetail.error || (oDetail.busy ? `Working · ${oDetail.queued} queued · ${oDetail.steering} steering` :
+  byId('meter').textContent = oDetail.error || (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
 }
@@ -784,6 +789,11 @@ async function send(bQueue) {
   } finally { bSending = false; }
 }
 byId('composer').onsubmit = oEvent => { oEvent.preventDefault(); send(false).catch(o => notice(o.message)); };
+listen(byId('stopTurn'), 'click', async () => {
+  if (!oDetail?.busy || oDetail.id !== sId) return;
+  await api('stop', { runId: oDetail.runId });
+  await detail();
+});
 listen(byId('babysit'), 'change', async () => {
   if (sId && !draftKey) {
     try { await api('babysit', { babysit: byId('babysit').checked }); }
@@ -1419,6 +1429,47 @@ function renderSkillEditor() {
     field('Name', eName), field('Description', eDescription), field('Instructions (Markdown)', eBody), eButtons);
   if (bNew && !oSkillDraft.name) eName.focus();
 }
+function remoteCard() {
+  const eCard = section('Remote / LAN');
+  if (location.hostname !== '127.0.0.1') {
+    eCard.append(element('p', 'Paired device. Manage LAN access from Settings on the host PC.'));
+    return eCard;
+  }
+  async function refresh(sAction = 'lan-status', deviceId) {
+    const state = await api(sAction, { deviceId });
+    const toggle = input('checkbox');
+    toggle.checked = state.enabled;
+    listen(toggle, 'change', async () => {
+      toggle.disabled = true;
+      try { await refresh(toggle.checked ? 'lan-enable' : 'lan-disable'); }
+      finally { toggle.checked = state.enabled; toggle.disabled = false; }
+    });
+    eCard.replaceChildren(element('h2', 'Remote / LAN'), field('Enable LAN access for this run', toggle));
+    if (!state.enabled) return;
+    eCard.append(element('p', `${state.url} · HTTP is unencrypted. Allow this port only on Private networks in Windows Defender Firewall.`),
+      button('Pair New Device', async () => {
+        const pair = await api('lan-pair');
+        const qr = element('img');
+        qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(pair.svg)}`;
+        qr.width = qr.height = 216;
+        qr.alt = 'Scan to pair with this workbench';
+        const url = input('text', pair.url);
+        url.readOnly = true;
+        dialog('Pair New Device', qr, element('p', `Single-use code: ${pair.code} · valid for five minutes`),
+          field('Pairing URL', url), copyIconButton(pair.url, 'Copy pairing URL'));
+      }), element('h3', 'Paired Devices'));
+    if (!state.devices.length) eCard.append(element('p', 'No paired devices.'));
+    for (const device of state.devices) {
+      const row = element('p', `${device.label} · ${new Date(device.created).toLocaleString()} `);
+      row.append(button('Revoke', () => refresh('lan-revoke', device.id)));
+      eCard.append(row);
+    }
+    eCard.append(button('Refresh devices', () => refresh()), button('Revoke All / Disable LAN', () => refresh('lan-disable')));
+  }
+  refresh().catch(error => eCard.append(element('p', error.message)));
+  return eCard;
+}
+
 async function renderSettings() {
   const iVersion = ++iSettingsVersion;
   const eView = byId('settingsInner');
@@ -1445,7 +1496,7 @@ async function renderSettings() {
   center.setAttribute('aria-label', 'Center message input while composing');
   eCenter.append(center, 'Center message input while composing');
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter), eConversation, eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter), remoteCard(), eConversation, eAbout].filter(Boolean));
   let oData;
   try { oData = await api('skills-list'); }
   catch (oError) { oData = { skills: [], projectTrusted: false, error: oError.message }; }
@@ -1679,7 +1730,8 @@ listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab)
 async function events() {
   while (true) {
     try {
-      const oResponse = await fetch('/events', { headers: { Authorization: `Bearer ${sToken}` } });
+      const oResponse = await fetch('/events', { headers: sToken ? { Authorization: `Bearer ${sToken}` } : {} });
+      if (oResponse.status === 401) { location.replace('/pair'); return; }
       if (!oResponse.ok) throw new Error('Local connection unavailable.');
       await index(); await detail();
       let sBuffer = '';

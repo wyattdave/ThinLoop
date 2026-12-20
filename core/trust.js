@@ -19,6 +19,9 @@ export async function readConfig(sHome) {
     throw oError;
   }
   const oConfig = JSON.parse(sText.replace(/^\uFEFF/, ''));
+  if (oConfig && typeof oConfig === 'object' && !Array.isArray(oConfig) && !Object.hasOwn(oConfig, 'trustedFolders')) {
+    oConfig.trustedFolders = [];
+  }
   if (!Array.isArray(oConfig?.trustedFolders) ||
       !oConfig.trustedFolders.every(sFolder => typeof sFolder === 'string' && path.isAbsolute(sFolder))) {
     throw new Error('Invalid trustedFolders in config.json; expected an array of absolute paths.');

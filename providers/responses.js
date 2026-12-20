@@ -40,10 +40,10 @@ export function responseInput(aMessages) {
 
 export function responsesProvider(sModel, getCredentials = credentials, { url = 'https://chatgpt.com/backend-api/codex/responses', headers = {}, effort } = {}) {
   return {
-    async *stream({ messages, tools }) {
+    async *stream({ messages, tools, signal }) {
       const oAuth = await getCredentials();
       const oResponse = await fetch(url, {
-        method: 'POST', redirect: 'error',
+        method: 'POST', redirect: 'error', signal,
         headers: { ...headers, ...accountHeaders(oAuth), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ model: expand(sModel), stream: true, store: false,
           ...(aEfforts.includes(effort) && { reasoning: { effort } }),

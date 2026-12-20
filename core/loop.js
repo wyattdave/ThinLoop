@@ -6,7 +6,7 @@ export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
 }
 
-async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onTool, onMeter, onResult, takeSteering }) {
+async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onTool, onMeter, onResult, takeSteering, signal }) {
   const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
@@ -22,6 +22,7 @@ async function executeTurn({ session, provider, task, userContent = null, resume
   if (!resume) await session.append([{ role: 'user', ...oUser }]);
   try {
     while (true) {
+      signal?.throwIfAborted();
       let aMessages = await session.read();
       // One-shot skill bodies ride along for this turn's inference only —
       // visible across the turn's tool iterations, never saved to the transcript.
@@ -52,7 +53,9 @@ async function executeTurn({ session, provider, task, userContent = null, resume
       let sText = '';
       let oUsage;
       try {
-        for await (const oEvent of provider.stream({ messages: aWire, tools: [tool] })) {
+        signal?.throwIfAborted();
+        for await (const oEvent of provider.stream({ messages: aWire, tools: [tool], signal })) {
+          signal?.throwIfAborted();
           if (oEvent.textDelta) {
             sText += oEvent.textDelta;
             onText(oEvent.textDelta);
@@ -60,6 +63,10 @@ async function executeTurn({ session, provider, task, userContent = null, resume
           if (oEvent.toolCall) aCalls.push(oEvent.toolCall);
           if (oEvent.usage) oUsage = oEvent.usage;
         }
+        signal?.throwIfAborted();
+      } catch (error) {
+        if (signal?.aborted && sText) await session.append([{ role: 'assistant', content: sText }]);
+        throw error;
       } finally {
         if (Number.isFinite(oUsage?.prompt_tokens) && Number.isFinite(oUsage?.completion_tokens)) {
           iInput += oUsage.prompt_tokens;
@@ -70,10 +77,11 @@ async function executeTurn({ session, provider, task, userContent = null, resume
       for (const oCall of aCalls) {
         let oResult;
         try {
+          signal?.throwIfAborted();
           if (oCall.function.name !== tool.function.name) throw new Error(`Unknown tool: ${oCall.function.name}`);
           const oArgs = JSON.parse(oCall.function.arguments);
           onTool(oArgs.command);
-          oResult = await runShell(oArgs, session, backend);
+          oResult = await runShell(oArgs, session, backend, signal);
         } catch (oError) {
           oResult = { error: oError.message };
         }
@@ -81,6 +89,7 @@ async function executeTurn({ session, provider, task, userContent = null, resume
         onResult?.(oResult);
       }
       await session.append(aBatch);
+      signal?.throwIfAborted();
       const aSteering = takeSteering?.() ?? [];
       if (aSteering.length) await session.append(aSteering.map(task => ({
         role: 'user', ...(typeof task === 'string' ? { content: task } : task)
@@ -88,9 +97,12 @@ async function executeTurn({ session, provider, task, userContent = null, resume
       if (!aCalls.length && !aSteering.length) { sFinal = sText; break; }
     }
     bFinished = true;
+  } catch (error) {
+    if (signal?.aborted) await session.append([{ role: 'assistant', content: 'Stopped by user.' }]);
+    throw error;
   } finally {
     const oMeter = {
-      status: bFinished ? 'completed' : 'failed', contextBytes: iContextBytes,
+      status: bFinished ? 'completed' : signal?.aborted ? 'stopped' : 'failed', contextBytes: iContextBytes,
       inputTokens: bUsageKnown ? iInput : null, outputTokens: bUsageKnown ? iOutput : null,
       estimatedUsd: bUsageKnown && prices ? (iInput * prices.input + iOutput * prices.output) / 1e6 : null,
       elapsedMs: Math.round(performance.now() - iStart)

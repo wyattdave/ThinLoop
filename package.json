@@ -11,6 +11,7 @@
     "thinloop": "cli.js"
   },
   "files": [
+    "assets/thinloop.ico",
     "cli.js",
     "prompt.md",
     "core/",
@@ -28,6 +29,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "qrcode": "^1.5.4",
     "yaml": "^2.9.1"
   }
 }

@@ -33,11 +33,11 @@ export function endpoint(sBase, sResource, bLocalOnly) {
 
 export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = false, headers = {}, effort, getKey = () => expand(process.env[apiKeyEnv] ?? '') }) {
   return {
-    async *stream({ messages, tools }) {
+    async *stream({ messages, tools, signal }) {
       const sKey = getKey();
       const oUrl = endpoint(apiBase, 'chat/completions', localOnly);
       const oResponse = await fetch(oUrl, {
-        method: 'POST', redirect: 'error',
+        method: 'POST', redirect: 'error', signal,
         headers: { ...headers, 'Content-Type': 'application/json', ...(sKey && { Authorization: `Bearer ${sKey}` }) },
         body: JSON.stringify({ model: expand(model), messages, tools, stream: true, stream_options: { include_usage: true },
           ...(aEfforts.includes(effort) && { reasoning_effort: effort }) })

@@ -20,6 +20,9 @@ async function main() {
     'api-key-env': { type: 'string' },
     model: { type: 'string', default: process.env.THINLOOP_MODEL },
     'no-open': { type: 'boolean' },
+    browser: { type: 'string' },
+    desktop: { type: 'boolean' },
+    lan: { type: 'boolean' },
     'stop-when-closed': { type: 'boolean' },
     yes: { type: 'boolean' },
     prompt: { type: 'string', short: 'p' },
@@ -29,7 +32,8 @@ async function main() {
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--no-open] [--stop-when-closed]\nthinloop startmenu [remove]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
+    console.log('thinloop web --lan  # enable private Wi-Fi pairing for this run');
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -48,13 +52,13 @@ async function main() {
     console.log(`${sAction}: ${await changeTrust(sFolder, sAction === 'trust')}`);
     return;
   }
-  if (sAction === 'startmenu' && (positionals.length === 1 || (positionals.length === 2 && sFolder === 'remove'))) {
+  if (['startmenu', 'shortcut'].includes(sAction) && (positionals.length === 1 || (positionals.length === 2 && sFolder === 'remove'))) {
     const { startMenuShortcut } = await import('./web/startmenu.js');
     if (positionals.length === 2) {
       await startMenuShortcut('remove');
       console.log('Removed the Start Menu shortcut.');
     } else {
-      const oResult = await startMenuShortcut('create');
+      const oResult = await startMenuShortcut('create', { browser: values.browser, desktop: values.desktop });
       console.log(`Start Menu shortcut created.\nIt runs ${oResult.command.replaceAll('"', '')} with no console window (via ${oResult.script}); closing the web UI window stops the server.`);
     }
     return;
@@ -84,8 +88,7 @@ async function main() {
     if (!oResult.cancelled) console.log('Uninstall complete: sign-ins, conversations and settings are gone.');
     return;
   }
-  if (positionals.length && !((['skills', 'web', 'setup-gitbash', 'uninstall'].includes(sAction) && positionals.length === 1) ||
-      (sAction === 'startmenu' && positionals.length <= 2))) throw new Error('Unknown arguments; see --help.');
+  if (positionals.length && !(['skills', 'web', 'setup-gitbash', 'uninstall'].includes(sAction) && positionals.length === 1)) throw new Error('Unknown arguments; see --help.');
   if (sAction !== 'web') await installStarterSkill();
   if (sAction === 'skills') {
     const oDiscovery = await discover(process.cwd());
@@ -105,19 +108,21 @@ async function main() {
   let selection = registry.default;
   if (sAction === 'web') {
     const { startWeb } = await import('./web/server.js');
-    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'] });
+    const { browserOverride, preferredBrowser, openAppWindow, launchWorkbench } = await import('./web/launch.js');
+    const browser = values['no-open'] ? undefined : await preferredBrowser(browserOverride(values.browser));
+    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'], lan: values.lan });
     if (process.platform === 'win32' && values['stop-when-closed'] && !values['no-open']) {
-      const { launchWorkbench } = await import('./web/launch.js');
-      return launchWorkbench(harnessHome, start);
+      return launchWorkbench(harnessHome, start, openAppWindow, browser);
     }
-    const { url } = await start();
+    const { url, lanUrl } = await start();
+    if (lanUrl) console.log(`LAN: ${lanUrl} · Pair a device from local Settings → Remote / LAN.`);
     const sStop = values['stop-when-closed'] ? 'Closing the last window stops the server once active turns finish.' : 'Ctrl+C stops the local server.';
     if (values['no-open']) {
       console.log(`UI launch skipped (--no-open).\nOpen ${url}\n${sStop}`);
     } else {
-      const { openAppWindow } = await import('./web/launch.js');
-      const sHow = await openAppWindow(url);
-      console.log(`${sHow === 'edge-app' ? 'Opened a standalone Edge app window.' : 'Opened the URL in your default browser.'}\n${url}\n${sStop}`);
+      const sHow = await openAppWindow(url, { browser });
+      const sWindow = { 'chrome-app': 'a standalone Chrome app window', 'edge-app': 'a standalone Edge app window' };
+      console.log(`Opened ${sWindow[sHow] ?? 'the URL in your default browser'}.\n${url}\n${sStop}`);
     }
     return;
   }
