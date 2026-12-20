@@ -22,11 +22,12 @@ import { copilotAccount, copilotLogin } from '../providers/copilot.js';
 import { providerRegistry } from '../providers/registry.js';
 import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../providers/opencode-go.js';
 import { selectFolder } from './select-folder.js';
+import { createLan } from './lan.js';
 
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false, lan = false }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -91,9 +92,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function summary(oChat) {
     return { id: oChat.id, project: oChat.session.workspace, title: oChat.title, updated: oChat.updated,
       archived: archived.has(oChat.id),
-      busy: oChat.busy, babysit: oChat.babysit, status: oChat.otherOwner ? 'Running in another workbench' : oChat.busy ? 'Working' :
+      busy: oChat.busy, runId: oChat.runId, babysit: oChat.babysit, status: oChat.otherOwner ? 'Running in another workbench' :
+        oChat.busy ? (oChat.controller.signal.aborted ? 'Stopping' : 'Working') :
         oChat.reconnect ? 'Waiting for connection' : drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
-        oChat.uncertain ? 'Needs input' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
+        oChat.uncertain ? 'Needs input' : oChat.stopped ? 'Stopped' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
       retryAt: oChat.reconnect?.retryAt, queued: oChat.queue.length, steering: oChat.steer.length };
   }
   const aSessionIds = await readdir(sSessions).catch(oError => {
@@ -111,7 +113,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const aMessages = await oSession.read();
       const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !(i === 1 &&
         /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(m.content)));
-      const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated);
+       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated);
+       oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
       oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && /\?\s*$/.test(aMessages.at(-1).content ?? '');
       const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
       if (sMeters.trim()) {
@@ -139,6 +142,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!chat.busy) void drain(chat).catch(error => { chat.error = error.message; publish({ type: 'refresh', id: chat.id }); });
   }
   async function drain(oChat) {
+    oChat.controller = new AbortController();
+    const { signal } = oChat.controller;
+    oChat.runId = randomUUID();
+    oChat.stopped = false;
     oChat.busy = true;
     try {
       while (oChat.queue.length) {
@@ -157,11 +164,17 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           const reply = await oChat.session.workbenchTurn(task, recoveryId, async ({ resume, beforeShell }) => {
             oChat.otherOwner = null;
             if (shell) {
-              const result = await runShell({ command: sTask.slice(1), timeoutMs: 120000 }, oChat.session, backend, beforeShell);
-              await oChat.session.append([{ role: 'user', content: sTask }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
+              const messages = [{ role: 'user', content: sTask }];
+              try {
+                const result = await runShell({ command: sTask.slice(1), timeoutMs: 120000 }, oChat.session, backend, signal, beforeShell);
+                messages.push({ role: 'assistant', content: JSON.stringify(result, null, 2) });
+              } finally {
+                if (signal.aborted) messages.push({ role: 'assistant', content: 'Stopped by user.' });
+                await oChat.session.append(messages);
+              }
               return '';
             }
-            return executeTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend, beforeShell,
+            return executeTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend, beforeShell, signal,
               onRetry: async (attempt, limit) => {
                 oChat.base = await oChat.session.read();
                 oChat.live = [];
@@ -196,10 +209,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             oChat.reconnect = await oChat.session.activeTurn();
             paused = true;
           } else if (oChat.uncertain) paused = true;
-          else if (oChat.babysit && /429|402|quota|usage.limit|credits exhausted/i.test(oError.message)) {
+          else if (!signal.aborted && oChat.babysit && /429|402|quota|usage.limit|credits exhausted/i.test(oError.message)) {
             const account = (await usage(true)).find(row => row.id === selection.provider);
             const empty = account?.windows.filter(w => w.remaining === 0) ?? [];
-            if (oChat.babysit && (empty.length || /quota|usage.limit|credits exhausted/i.test(oError.message))) {
+            if (!signal.aborted && oChat.babysit && (empty.length || /quota|usage.limit|credits exhausted/i.test(oError.message))) {
               const runAt = Math.max(Date.now() + (empty.length ? 1000 : 300000), ...empty.map(w => w.reset || Date.now() + 300000));
               await editDrafts(rows => [...rows, { key: randomUUID(), project: oChat.session.workspace, id: oChat.id,
                 task: 'Continue the interrupted turn from the saved conversation.', ...selection, babysit: true, waiting: true, updated: Date.now(), runAt }]);
@@ -208,12 +221,23 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             }
           }
         }
-        oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task: task.content ?? task, userContent: typeof task === 'string' ? undefined : task, selection })));
         oChat.updated = Date.now();
+        if (signal.aborted) {
+          oChat.stopped = true;
+          oChat.error = '';
+          if (oChat.reconnect) {
+            await oChat.session.cancelRetry(oChat.reconnect.id);
+            oChat.reconnect = null;
+          } else if (paused && !oChat.uncertain) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === oChat.id)));
+          break;
+        }
+        oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task: task.content ?? task, userContent: typeof task === 'string' ? undefined : task, selection })));
         if (paused) break;
       }
     } finally {
       oChat.busy = false;
+      oChat.controller = null;
+      oChat.runId = null;
       oChat.live = [];
       oChat.base = null;
       publish({ type: 'refresh', id: oChat.id });
@@ -240,6 +264,15 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   async function action(oBody) {
     let oChat = oChats.get(oBody.id);
+    if (oBody.action === 'stop') {
+      if (!oChat) throw new Error('Conversation not found.');
+      if (oChat.busy && oBody.runId === oChat.runId) {
+        oChat.queue.length = oChat.steer.length = 0;
+        oChat.controller.abort(new Error('Stopped by user.'));
+        publish({ type: 'refresh', id: oChat.id });
+      }
+      return summary(oChat);
+    }
     if (oBody.action === 'usage') return usage();
     if (oBody.action === 'babysit' && oChat) {
       await setBabysit(oChat, Boolean(oBody.babysit));
@@ -545,6 +578,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
     }
     const oUser = { content: sTask, ...(aImages.length && { images: aImages }) };
+    if (oChat.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
     if (oChat.reconnect) {
       // Preserve the outstanding turn when the user sends more work during a long outage.
       oChat.queue.unshift({ ...oChat.reconnect.task, recoveryId: oChat.reconnect.id });
@@ -566,9 +600,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
     publish({ type: 'index', id: chat.id });
   }
-  const oServer = createServer(async (req, res) => {
-    const sHost = `127.0.0.1:${oServer.address().port}`;
-    if (req.headers.host !== sHost || (req.headers.origin && req.headers.origin !== `http://${sHost}`)) {
+  const oLan = createLan(home, handleRequest);
+  const oServer = createServer(handleRequest);
+  async function handleRequest(req, res) {
+    const bLocal = req.socket.server === oServer && ['127.0.0.1', '::1'].includes(req.socket.remoteAddress);
+    const sHost = bLocal ? `127.0.0.1:${req.socket.localPort}` : oLan.host;
+    if (!sHost || req.headers.host !== sHost || (req.headers.origin && req.headers.origin !== `http://${sHost}`)) {
       res.writeHead(403).end(); return;
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -576,13 +613,27 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
     try {
+      let deviceId;
+      if (!bLocal) {
+        if (await oLan.pair(req, res)) return;
+        deviceId = oLan.device(req);
+        if (!deviceId) {
+          if (req.method === 'GET' && req.url === '/') res.writeHead(303, { Location: '/pair' }).end();
+          else res.writeHead(401).end();
+          return;
+        }
+      }
       if (req.method === 'GET' && oAssets.has(req.url)) {
         const [sFile, sType] = oAssets.get(req.url);
         const oBytes = await readFile(new URL(`./public/${sFile}`, import.meta.url));
         res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(oBytes); return;
       }
-      if (req.headers.authorization !== `Bearer ${sToken}`) { res.writeHead(403).end(); return; }
+      // Reject browser-form and cross-origin API calls even on trusted loopback.
+      if (req.headers['sec-fetch-site'] === 'cross-site' || (req.method === 'POST' &&
+          req.headers['content-type']?.split(';')[0] !== 'application/json' &&
+          !(bLocal && req.headers.authorization === `Bearer ${sToken}`))) { res.writeHead(403).end(); return; }
       if (req.url === '/events' && req.method === 'GET') {
+        if (!bLocal) oLan.track(res, deviceId);
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write(': connected\n\n'); oClients.add(res);
         clearTimeout(oIdleTimer);
@@ -600,10 +651,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (iSize > 20 * 1024 * 1024) throw new Error('Request too large.'); // One image can exceed 1 MB.
         aChunks.push(oChunk);
       }
-      const oResult = await action(JSON.parse(Buffer.concat(aChunks).toString()));
+      if (!bLocal && !oLan.device(req)) { res.writeHead(401).end(); return; }
+      const oBody = JSON.parse(Buffer.concat(aChunks).toString());
+      const bManage = typeof oBody.action === 'string' && oBody.action.startsWith('lan-');
+      if (bManage && !bLocal) { res.writeHead(403).end(); return; }
+      const oResult = bManage ? await oLan.manage(oBody.action, oBody.deviceId) : await action(oBody);
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
     } catch (oError) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: oError.message })); }
-  });
+  }
   // Fixed default port with automatic fallback while it is busy.
   for (let iOffset = 0; ; iOffset++) {
     const oFailure = await new Promise(resolve => {
@@ -661,12 +716,17 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   const oUpdateTimer = setInterval(() => { void refreshUpdate(); }, 3600000);
   oUpdateTimer.unref();
   oServer.once('close', () => {
+    oLan.close();
     clearInterval(timer);
     clearInterval(oUpdateTimer);
     clearTimeout(oIdleTimer);
   });
+  if (lan) {
+    try { await oLan.manage('lan-enable'); }
+    catch (error) { oServer.close(); throw error; }
+  }
   // A hidden launch may fail to open a browser; don't leave an orphan server.
   if (stopWhenClosed) scheduleShutdown(60000);
   const url = `http://127.0.0.1:${oServer.address().port}/#${sToken}`;
-  return { url, server: oServer };
+  return { url, server: oServer, lanUrl: oLan.status().url };
 }

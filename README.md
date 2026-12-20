@@ -1,6 +1,6 @@
 # thinloop
 
-A lightweight CLI focused harness for Windows. One `shell` tool, your workspace, and a private web UI served from `127.0.0.1` - no sandbox, no cloud middleman; the shell runs with your Windows account's permissions.
+A lightweight CLI focused harness for Windows. One `shell` tool, your workspace, and a web UI served from `127.0.0.1` by default, with optional paired LAN access. The shell runs with your Windows account's permissions.
 
 ## Requirements
 
@@ -23,7 +23,7 @@ thinloop checks npm for a newer version when it starts (and hourly afterwards). 
 
 ## Install and launch
 
-Nothing installed? Run it straight from npm - the server starts and a **standalone Edge app window** (no tabs or address bar) opens automatically:
+Nothing installed? Run it straight from npm - the server opens a standalone browser window (Edge by default) without tabs or an address bar:
 
 ```powershell
 npx @wyattdave/thinloop web
@@ -40,14 +40,29 @@ thinloop web
 
 Both bind to `127.0.0.1:4321` (falling back to later ports if busy) and print a private, token-bearing URL. `Ctrl+C` stops the server.
 
-**Start Menu icon** — create a clickable shortcut that starts the server and opens the standalone window:
+### Choose Your Browser (Install & Shortcut)
+
+Install once so the shortcut targets a global copy that survives `npx` cache cleanup. Choose one PowerShell block:
+
+**Chrome**
 
 ```powershell
-thinloop startmenu        # adds thinloop to the Start Menu
-thinloop startmenu remove # removes it
+npm install --global @wyattdave/thinloop
+$env:BROWSER="chrome"; npx @wyattdave/thinloop shortcut
 ```
 
-The shortcut starts ThinLoop without a console window and opens the standalone Edge app. After the last UI window closes, the local server stops after eight seconds so a reload can reconnect. A launch that never connects to the UI stops after one minute. The shortcut always targets an installed copy — `thinloop startmenu` refuses to create one while thinloop is only available through npx, because npx reuses its local cache without re-checking the registry and a pinned shortcut would keep launching a stale version. Install first (`npm i -g @wyattdave/thinloop`); if your shortcut predates the hidden launcher, regenerate it once from the updated install.
+**Edge**
+
+```powershell
+npm install --global @wyattdave/thinloop
+$env:BROWSER="edge"; npx @wyattdave/thinloop shortcut
+```
+
+For a Desktop icon as well as a Start Menu entry, run `thinloop shortcut --browser=chrome --desktop` (or `--browser=edge`). Rerun with the same destinations to change browsers or refresh an old icon. Both shortcuts use `%USERPROFILE%\.myharness\thinloop.ico`. `thinloop shortcut remove` removes both; `startmenu` remains an alias for `shortcut`.
+
+`thinloop web` uses `--browser` first, then `THINLOOP_BROWSER`, then `BROWSER`, then `"browser"` in `%USERPROFILE%\.myharness\config.json`, and finally Edge. Shortcut setup saves an explicit flag or environment choice there and pins the selected browser in the shortcut. If Chrome is unavailable, ThinLoop tries Edge; if Edge is unavailable, it opens the Windows default browser.
+
+The shortcut runs without a console. After the last UI window closes, the local server stops after eight seconds so a reload can reconnect. A launch that never connects stops after one minute.
 
 **Other launch modes** (npx is fine for a try-out; install globally before creating a Start Menu shortcut):
 
@@ -59,6 +74,12 @@ thinloop -p "Report the Node version using Git Bash."   # headless one-shot
 ```
 
 Because the web UI ships a `manifest.json`, Edge can also pin it: open the URL in Edge and choose **Install** to keep a standalone app window of your own.
+
+### Pair a phone or tablet on private Wi-Fi
+
+By default only `127.0.0.1` listens. Run `thinloop web --lan` or enable **Settings → Remote / LAN** on the PC to open an additional IPv4 listener for this run. Allow the displayed port on **Private** networks only in Windows Defender Firewall. Use trusted Wi-Fi: HTTP does not encrypt the pairing URL, device cookie, or commands. A paired device can run commands with your Windows account's permissions.
+
+Choose **Pair New Device** and scan the QR on the phone, or open the displayed LAN address and enter the code. The code works once within five minutes. The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port. For a home-screen shortcut, use the browser's native menu where supported.
 
 ## Sign in to a provider
 
@@ -97,6 +118,8 @@ The Windows Start Menu shortcut reopens the workbench that owns a running turn. 
 After a process exit, opening ThinLoop resumes a checkpointed turn in its original conversation with the same model. Finished replies and confirmed shell commands are not replayed. If a shell command was launched but its result cannot be verified, the conversation shows **Input required** and identifies the command. Babysit remains optional for exhausted subscription credits. Recovery begins with turns started on this version; it does not launch ThinLoop while Windows is asleep or the application is closed.
 
 The chat groups consecutive shell commands into a collapsed row. Expand it to read the full commands. During a turn the composer shows the current activity: waiting for the model, running a command, or writing a reply. Models that stream a public reasoning summary can also show that summary here while they work.
+
+While a conversation is running, **■ Stop** in its composer cancels the model response or foreground shell command and clears that conversation’s queued and steering messages. You can then send another message in the same thread. Already completed actions and previously detached background jobs are unaffected.
 
 Composer prefixes: `/<skill-name>` loads a skill, `!command` runs the workspace shell directly, `@path` attaches a file or folder listing, `@diff` attaches Git changes, `#rule` saves a project memory, `/mcp` lists configured MCP prompts.
 

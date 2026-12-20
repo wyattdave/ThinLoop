@@ -42,7 +42,8 @@ export async function savedJobResult(sJob) {
     stderr: await preview(path.join(sJob, 'stderr.txt')) };
 }
 
-export async function runShell({ command, timeoutMs, background = false }, oSession, oBackend, beforeLaunch) {
+export async function runShell({ command, timeoutMs, background = false }, oSession, oBackend, signal, beforeLaunch) {
+  signal?.throwIfAborted();
   if (typeof command !== 'string' || !command.trim() || typeof background !== 'boolean' ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
     throw new Error('Expected command, timeoutMs (1..2147483647), and optional boolean background');
@@ -54,6 +55,7 @@ export async function runShell({ command, timeoutMs, background = false }, oSess
   await writeFile(path.join(sJob, bBash ? 'command.sh' : 'command.ps1'), bBash ? command.replace(/\r\n/g, '\n') : `\uFEFF${command}`);
   await beforeLaunch?.(command, path.basename(sJob));
   if (background) {
+    signal?.throwIfAborted();
     const oChild = spawn(process.execPath, [sWorker, sJob, String(timeoutMs), oBackend.kind, oBackend.executable], {
       cwd: oSession.workspace, detached: true, windowsHide: true, stdio: 'ignore'
     });
@@ -62,7 +64,7 @@ export async function runShell({ command, timeoutMs, background = false }, oSess
     return { jobDirectory: sJob, workerPid: oChild.pid, background };
   }
   const { executeJob } = await import('./shell-worker.js');
-  const oStatus = await executeJob(sJob, timeoutMs, oSession.workspace, oBackend);
+  const oStatus = await executeJob(sJob, timeoutMs, oSession.workspace, oBackend, signal);
   return {
     jobDirectory: sJob, ...oStatus,
     stdout: await preview(path.join(sJob, 'stdout.txt')),
