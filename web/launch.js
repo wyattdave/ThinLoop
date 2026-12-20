@@ -47,14 +47,18 @@ export async function launchWorkbench(sHome, start, openWindow = openAppWindow, 
     if (reply !== 'opened') throw new Error('Could not reopen the running workbench.');
     return;
   }
+  let workbench;
   try {
-    const workbench = await start();
+    workbench = await start();
     workbench.server.once('close', () => listener.close());
     ready.resolve(workbench);
     await openWindow(workbench.url, { browser: sBrowser });
   } catch (error) {
     ready.resolve(null);
-    listener.close();
+    if (workbench) {
+      workbench.server.close();
+      workbench.server.closeAllConnections();
+    } else listener.close();
     throw error;
   }
 }

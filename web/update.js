@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { stat } from 'node:fs/promises';
 
 const exec = promisify(execFile);
 
@@ -24,17 +26,17 @@ export function isNewer(sLatest, sCurrent) {
 // How this instance was launched: a global `thinloop` install can update
 // itself in place; an npx run always fetches fresh, so the "update" is simply
 // relaunching with @latest.
-async function installKind(run, sSelfUrl = import.meta.url) {
-  // A copy running from the npx cache cannot update itself in place, even
-  // when a global install also exists: restarting re-enters the same cache.
-  if (sSelfUrl && /[/\\]_npx[/\\]/i.test(sSelfUrl)) return 'npx';
-  try {
-    const { stdout } = await run('where.exe', ['thinloop']);
-    return stdout.trim().split(/\r?\n/).some(sLine => /\.(cmd|bat|exe)$/i.test(sLine)) ? 'global' : 'npx';
-  } catch { return 'npx'; }
+async function installPrefix(sSelfUrl, inspect) {
+  const sFile = fileURLToPath(sSelfUrl);
+  if (/[/\\]_npx[/\\]/i.test(sFile)) return null;
+  const sPrefix = sFile.replace(/[/\\]node_modules[/\\]@wyattdave[/\\]thinloop[/\\]web[/\\]update\.js$/i, '');
+  if (sPrefix === sFile) return null;
+  // Local dependencies have the same directory layout but no global npm shim.
+  try { return (await inspect(path.join(sPrefix, 'thinloop.cmd'))).isFile() ? sPrefix : null; }
+  catch { return null; }
 }
 
-export async function updateStatus(sCurrent, { fetchImpl = fetch, run = exec, selfUrl = import.meta.url } = {}) {
+export async function updateStatus(sCurrent, { fetchImpl = fetch, selfUrl = import.meta.url, inspect = stat } = {}) {
   let sLatest = null;
   try {
     const oResponse = await fetchImpl(oPackageInfo.registry, { headers: { Accept: 'application/json' },
@@ -43,15 +45,17 @@ export async function updateStatus(sCurrent, { fetchImpl = fetch, run = exec, se
   } catch { /* Offline or blocked: the card offers a manual retry. */ }
   return { current: sCurrent, latest: sLatest,
     upToDate: sLatest === null ? null : !isNewer(sLatest, sCurrent),
-    install: await installKind(run, selfUrl), npmUrl: oPackageInfo.npmUrl };
+    install: await installPrefix(selfUrl, inspect) ? 'global' : /\/_npx\//i.test(selfUrl) ? 'npx' : 'source', npmUrl: oPackageInfo.npmUrl };
 }
 
-export async function runGlobalUpdate(run = exec) {
+export async function runGlobalUpdate(run = exec, selfUrl = import.meta.url, inspect = stat) {
+  const sPrefix = await installPrefix(selfUrl, inspect);
+  if (!sPrefix) throw new Error('This copy is not a global installation.');
   // npm is a .cmd shim; Windows Node refuses to spawn .cmd files directly
   // (spawn EINVAL since the CVE-2024-27980 hardening), so npm runs through
   // cmd.exe, which resolves npm.cmd from the PATH.
   const { stdout } = await run(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'),
     ['/d', '/s', '/c', `npm install --global ${oPackageInfo.name}@latest`],
-    { timeout: 600000, windowsHide: true });
+    { timeout: 600000, windowsHide: true, env: { ...process.env, npm_config_prefix: sPrefix } });
   return stdout;
 }

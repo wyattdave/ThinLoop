@@ -2,6 +2,7 @@
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createSession, resumeSession } from './core/session.js';
 import { runTurn } from './core/loop.js';
 import { discover, loadSkill, skillLine, installStarterSkill } from './core/discovery.js';
@@ -22,6 +23,7 @@ async function main() {
     'no-open': { type: 'boolean' },
     browser: { type: 'string' },
     desktop: { type: 'boolean' },
+    workbench: { type: 'boolean' },
     lan: { type: 'boolean' },
     'stop-when-closed': { type: 'boolean' },
     yes: { type: 'boolean' },
@@ -59,7 +61,7 @@ async function main() {
       console.log('Removed the Start Menu shortcut.');
     } else {
       const oResult = await startMenuShortcut('create', { browser: values.browser, desktop: values.desktop });
-      console.log(`Start Menu shortcut created.\nIt runs ${oResult.command.replaceAll('"', '')} with no console window (via ${oResult.script}); closing the web UI window stops the server.`);
+      console.log(`Start Menu shortcut created.\nIt runs ${oResult.command.replaceAll('"', '')} with no console window (via ${oResult.script}); reopen it to reconnect, or use the power button to shut down.`);
     }
     return;
   }
@@ -110,8 +112,18 @@ async function main() {
     const { startWeb } = await import('./web/server.js');
     const { browserOverride, preferredBrowser, openAppWindow, launchWorkbench } = await import('./web/launch.js');
     const browser = values['no-open'] ? undefined : await preferredBrowser(browserOverride(values.browser));
-    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: values['stop-when-closed'], lan: values.lan });
-    if (process.platform === 'win32' && values['stop-when-closed'] && !values['no-open']) {
+    const restart = () => {
+      // A UI-requested restart opens a fresh window with the new server's token.
+      const child = spawn(process.execPath, process.argv.slice(1).filter(arg => arg !== '--no-open'), {
+        detached: true, windowsHide: true, stdio: 'ignore'
+      });
+      child.unref();
+    };
+    // Installed shortcuts from older releases pass --stop-when-closed. A
+    // suspended app window is indistinguishable from a closed one over HTTP.
+    const bShortcut = !values['no-open'] && (values.workbench || values['stop-when-closed']);
+    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: !bShortcut && values['stop-when-closed'], lan: values.lan, restart });
+    if (bShortcut) {
       return launchWorkbench(harnessHome, start, openAppWindow, browser);
     }
     const { url, lanUrl } = await start();

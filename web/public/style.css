@@ -1,5 +1,5 @@
-:root {color-scheme:dark;--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;font:15px/1.5 "Segoe UI Variable", "Segoe UI",sans-serif}
-:root[data-theme=light]{color-scheme:light;--bg:#f7f8f5;--rail:#eeeeeb;--surface:#fff;--line:#cccfc9;--text:#202320;--muted:#60665f;--accent:#246c39}
+:root {color-scheme:dark;--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;--info:#6cb2ff;--danger:#ff6b62;font:15px/1.5 "Segoe UI Variable", "Segoe UI",sans-serif}
+:root[data-theme=light]{color-scheme:light;--bg:#f7f8f5;--rail:#eeeeeb;--surface:#fff;--line:#cccfc9;--text:#202320;--muted:#60665f;--accent:#246c39;--info:#0969da;--danger:#cf222e}
 *{box-sizing:border-box} [hidden]{display:none!important}
 /* Themed scrollbars: thin, theme-coloured thumb, no arrow buttons */
 *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
@@ -66,6 +66,11 @@ header{height:57px;padding:0 20px;border-bottom:1px solid var(--line);justify-co
 #canvas.active:not(.centerFocus) #composer{bottom:56px}
 #canvas.active:not(.centerFocus) #meter{bottom:24px;background:var(--bg)}
 article{margin:14px 0 24px}article strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
+/* User messages highlight differently from assistant text in the chat stream */
+article[data-type=user]{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--info);border-radius:10px;padding:10px 12px;margin:14px 0}
+article[data-type=user] strong{color:var(--info)}
+article[data-type=user] .message{margin:4px 0}
+article[data-type=text]{margin:6px 0 10px}
 pre,.message{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}pre{font:13px/1.5 Consolas,monospace}
 #panelBody pre,#dialogBody pre{background:var(--rail);padding:12px;overflow:auto}
 #terminal{flex:none;max-height:34vh;display:flex;flex-direction:column;background:var(--rail);border-top:1px solid var(--line)}
@@ -139,6 +144,21 @@ progress{width:100%;accent-color:var(--accent)}
 #mailRows{overflow:auto;min-height:0;flex:1;margin:-12px -12px 0}
 .mailRow{width:100%;display:grid;grid-template-columns:30px minmax(0,1fr) auto 26px;gap:2px 9px;align-items:baseline;padding:12px;border-radius:0;border-bottom:1px solid var(--line);border-left:3px solid transparent}
 .mailRow[aria-current=true]{border-left-color:var(--accent);background:var(--surface)}
+/* Conversation status highlights: live and needs-input turn blue, failures red */
+.mailRow.running,.mailRow.attention{border-left-color:var(--info)}
+.mailRow.running:not([aria-current=true]){background:color-mix(in srgb,var(--info) 9%,var(--bg))}
+.mailRow.attention:not([aria-current=true]){background:color-mix(in srgb,var(--info) 7%,var(--bg))}
+.mailRow.running .mailMain small,.mailRow.attention .mailMain small{color:var(--info)}
+.mailRow.attention .mailMain small{font-weight:650}
+.mailRow.failed{border-left-color:var(--danger)}
+.mailRow.failed:not([aria-current=true]){background:color-mix(in srgb,var(--danger) 9%,var(--bg))}
+.mailRow.failed .mailMain small{color:var(--danger)}
+@keyframes runningPulse{from{border-left-color:var(--info)}to{border-left-color:color-mix(in srgb,var(--info) 45%,transparent)}}
+@media(prefers-reduced-motion:no-preference){.mailRow.running{animation:runningPulse 2.6s ease-in-out infinite alternate}}
+/* Same flags in the sidebar project tree and pins: a left rule and tinted text */
+.lists button.running,.lists button.attention{color:var(--info)}
+.lists button.failed{color:var(--danger)}
+.lists button.running::before,.lists button.attention::before,.lists button.failed::before{content:'● '}
 .mailAvatar{grid-row:1 / 4;align-self:center;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--surface);border:1px solid var(--line);font-size:12px;font-weight:650}
 .mailMain{grid-row:1 / 4;display:grid;gap:2px;min-width:0;overflow:hidden;text-align:left}
 .mailMain strong,.mailMain b,.mailMain small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
