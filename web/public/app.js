@@ -332,6 +332,47 @@ function layout() {
   byId('canvas').classList.toggle('active', Boolean(sId));
   byId('task').placeholder = !sProject ? 'Choose a project folder to start…' :
     oDetail?.busy ? 'Steer this turn, or Ctrl+Enter to queue…' : 'Ask anything about your workspace…';
+  renderQueue();
+}
+// ---- Queued prompts: a compact outbox above the composer input ----
+function renderQueue() {
+  const eBox = byId('queueBox');
+  const aQueue = oDetail?.queuePreview ?? [];
+  eBox.hidden = !aQueue.length;
+  if (!aQueue.length) return;
+  const label = element('span', 'QUEUED');
+  label.className = 'eyebrow';
+  label.setAttribute('aria-hidden', 'true');
+  eBox.replaceChildren(label, ...aQueue.map((o, i) => {
+    const row = element('div');
+    row.className = 'queueRow';
+    const edit = button(`${i + 1}. ${o.text}`, async () => {
+      if (byId('task').value.trim()) throw new Error('The composer already holds a message. Send or clear it first.');
+      const removed = await api('queue-drop', { queueId: o.id });
+      byId('task').value = removed.prompt;
+      aAttachments = (removed.images ?? []).map((oImage, n) =>
+        ({ ...oImage, token: `@image-${n + 1}`, bytes: Math.ceil(oImage.url.split(',')[1].length * 3 / 4) }));
+      renderAttachments();
+      await detail();
+      focusComposer();
+      notice('Queued prompt is back in the composer.');
+    });
+    edit.type = 'button';
+    edit.className = 'queueText';
+    edit.title = 'Pull this queued prompt back into the composer';
+    edit.setAttribute('aria-label', `Edit queued prompt ${i + 1}`);
+    const cancel = button('×', async () => {
+      await api('queue-drop', { queueId: o.id });
+      await detail();
+      notice('Queued prompt cancelled.');
+    });
+    cancel.type = 'button';
+    cancel.className = 'mailAction';
+    cancel.title = 'Cancel this queued prompt';
+    cancel.setAttribute('aria-label', `Cancel queued prompt ${i + 1}`);
+    row.append(edit, cancel);
+    return row;
+  }));
 }
 async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
@@ -1000,7 +1041,7 @@ function draftButton(draft) {
   remove.title = 'Delete this draft';
   remove.setAttribute('aria-label', 'Delete this draft');
   const row = element('div');
-  row.className = 'draftRow';
+  row.className = `draftRow ${draft.error ? 'failed' : draft.runAt ? 'scheduled' : 'draft'}`;
   row.append(main, remove);
   return row;
 }
@@ -1062,10 +1103,10 @@ function mailbox(folder) {
   list.replaceChildren(...rows.map(row => {
     const sender = basename(row.project);
     const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
-    const status = isDraft ? row.error || (row.runAt ? `Scheduled · ${new Date(row.runAt).toLocaleString()}` : 'Draft') :
+    const status = isDraft ? row.error || (row.runAt ? `◷ Scheduled · ${new Date(row.runAt).toLocaleString()}` : '✎ Draft') :
       ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
-    // Status colour flags: running and needs-input highlight blue, failures red.
-    const flag = isDraft ? (row.error ? 'failed' : '') : statusFlag(row);
+    // Status colour flags: live turns and scheduled drafts highlight blue, plain drafts green, failures red.
+    const flag = isDraft ? (row.error ? 'failed' : row.runAt ? 'scheduled' : 'draft') : statusFlag(row);
     const main = isDraft ? draftButton(row) : chatButton(row);
     if (!isDraft) main.className = 'mailMain';
     const item = element('div');

@@ -110,7 +110,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         oChat.busy ? (oChat.controller.signal.aborted ? 'Stopping' : 'Working') :
         oChat.reconnect ? 'Waiting for connection' : drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
         oChat.uncertain ? 'Needs input' : oChat.stopped ? 'Stopped' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
-      retryAt: oChat.reconnect?.retryAt, queued: oChat.queue.length, steering: oChat.steer.length };
+      retryAt: oChat.reconnect?.retryAt, queued: oChat.queue.length, steering: oChat.steer.length,
+      queuePreview: oChat.queue.filter(task => task.id).map(task => ({ id: task.id, text: (task.prompt ?? '').split(/\r?\n/, 1)[0].slice(0, 200) })) };
   }
   const aSessionIds = await readdir(sSessions).catch(oError => {
     if (oError.code === 'ENOENT') return [];
@@ -286,6 +287,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         publish({ type: 'refresh', id: oChat.id });
       }
       return summary(oChat);
+    }
+    if (oBody.action === 'queue-drop' && oChat) {
+      // Queued prompts can be pulled back into the composer or cancelled before their turn starts.
+      const iIndex = oChat.queue.findIndex(task => task.id === oBody.queueId);
+      if (iIndex === -1) throw new Error('Queued prompt already dispatched or removed.');
+      const [removed] = oChat.queue.splice(iIndex, 1);
+      publish({ type: 'refresh', id: oChat.id });
+      return { prompt: removed.prompt ?? removed.task, images: removed.userContent?.images ?? [], ...summary(oChat) };
     }
     if (oBody.action === 'usage') return usage();
     if (oBody.action === 'babysit' && oChat) {
@@ -502,6 +511,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.id && !oChat) throw new Error('Unknown conversation.');
     let sTask = oBody.task?.trim();
     if (!sTask) throw new Error('Enter a message.');
+    const sPrompt = sTask; // The typed text before skill and @mention expansion, reused for queued-prompt previews.
     const aImages = validateImages(oBody.images);
     const selection = registry?.selection(oBody.provider, oBody.model, oBody.effort);
     let oDiscovery;
@@ -615,7 +625,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(aImages.length ? oUser : sTask);
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
-    else oChat.queue.push({ task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral });
+    else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral });
     startDrain(oChat);
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);

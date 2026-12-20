@@ -135,6 +135,50 @@ test('web workbench streams, steers the current turn and queues a separate meter
   assert.ok(aFiles.some(o => o.name === 'cli.js'));
 });
 
+test('queued prompts preview their typed text and can be pulled back or cancelled', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-qedit-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  await writeFile(path.join(sHome, 'note.txt'), 'fixture file contents');
+  const aRequests = [];
+  const oStarted = Promise.withResolvers();
+  const oGate = Promise.withResolvers();
+  const provider = { async *stream({ messages }) {
+    aRequests.push(messages.at(-1).content);
+    if (aRequests.length === 1) { oStarted.resolve(); await oGate.promise; }
+    yield { textDelta: 'ok' };
+  } };
+  const { url, server } = await startWeb({ provider, port: 0, home: sHome, cwd: sHome, model: 'fixture', updateStatus: async () => null });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const headers = { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' };
+  const call = async oBody => {
+    const oResponse = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers, body: JSON.stringify(oBody) });
+    const oData = await oResponse.json();
+    assert.equal(oResponse.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+  const project = (await call({ action: 'state' })).projects[0];
+  const { id } = await call({ action: 'send', project, task: 'start' });
+  await oStarted.promise;
+  await call({ action: 'send', id, task: 'check @note.txt', queue: true });
+  await call({ action: 'send', id, task: 'second queued', queue: true });
+  let oDetail = await call({ action: 'detail', id });
+  // The preview carries the typed prompt, not the expanded @mention text.
+  assert.deepEqual(oDetail.queuePreview.map(o => o.text), ['check @note.txt', 'second queued']);
+  const [first] = oDetail.queuePreview;
+  const pulled = await call({ action: 'queue-drop', id, queueId: first.id });
+  assert.equal(pulled.prompt, 'check @note.txt');
+  assert.deepEqual(pulled.images, []);
+  oDetail = await call({ action: 'detail', id });
+  assert.deepEqual(oDetail.queuePreview.map(o => o.text), ['second queued']);
+  await call({ action: 'queue-drop', id, queueId: oDetail.queuePreview[0].id });
+  const stale = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers, body: JSON.stringify({ action: 'queue-drop', id, queueId: first.id }) });
+  assert.equal(stale.status, 400);
+  oGate.resolve();
+  for (let i = 0; i < 200 && (await call({ action: 'detail', id })).busy; i++) await delay(20);
+  assert.deepEqual(aRequests, ['start']);
+});
+
 test('folder selection remembers projects without trusting them; accounts are always available', async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-projects-'));
   t.after(() => rm(sHome, { recursive: true, force: true }));

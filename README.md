@@ -103,8 +103,8 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 
 ## The web workbench
 
-- **Composer** — pick provider, model and reasoning effort, then send. `Enter` sends or steers a running turn; `Ctrl+Enter` queues a follow-up turn; `Shift+Enter` inserts a newline. Assistant replies render as Markdown (headings, lists, tables, fenced code, links).
-- **Inbox / Drafts / Archive / Projects** — the sidebar treats conversations like mail: the project is the sender, the opening prompt is the subject, the status line shows progress. The archive icon hides a conversation without deleting it; the **Archive** view restores it.
+- **Composer** — pick provider, model and reasoning effort, then send. `Enter` sends or steers a running turn; `Ctrl+Enter` queues a follow-up turn — queued prompts wait in a box above the input, where one click pulls a prompt back into the composer for editing or cancels it; `Shift+Enter` inserts a newline. Assistant replies render as Markdown (headings, lists, tables, fenced code, links).
+- **Inbox / Drafts / Archive / Projects** — the sidebar treats conversations like mail: the project is the sender, the opening prompt is the subject, the status line shows progress; in **Drafts**, scheduled drafts highlight blue and plain drafts green. The archive icon hides a conversation without deleting it; the **Archive** view restores it.
 - **Hide project** — expand a project under **Projects** and select **Hide project…** to archive all its conversations and hide the project. To bring it back, use **Choose folder…**, select the same folder, and send the first message in a new conversation. The previous conversations stay in **Archive**.
 - **Filter search** — `Ctrl+K` focuses the sidebar search; it matches conversation **prompt text** (not just titles), narrows by project, and shows a ten-row scrollable list with snippets.
 - **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** re-queues a turn automatically when the subscription allowance resets.

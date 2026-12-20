@@ -31,6 +31,12 @@ header{height:57px;padding:0 20px;border-bottom:1px solid var(--line);justify-co
 #composer{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;flex:none;position:relative}#composer:focus-within{border-color:var(--muted)}
 #attachments{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 #attachments:empty{display:none}
+/* Queued prompts wait in a compact outbox above the input: click to edit, × to cancel */
+#queueBox{display:grid;gap:4px;margin:0 0 8px;padding:7px 10px;border:1px dashed var(--line);border-radius:8px;background:color-mix(in srgb,var(--info) 5%,var(--surface))}
+.queueRow{display:flex;align-items:center;gap:2px;min-width:0}
+.queueText{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px/1.4 Consolas,monospace;color:var(--text);padding:3px 5px}
+.queueText:hover{background:var(--rail)}
+.queueRow .mailAction{flex:none;font-size:13px;padding:3px 6px}
 .shellGroup{margin:8px 0;color:var(--muted);font:12px/1.5 Consolas,monospace}
 .shellGroup summary{cursor:pointer;padding:4px 0}
 .shellGroup pre{margin:4px 0;padding:8px 12px;border-left:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
@@ -155,6 +161,13 @@ progress{width:100%;accent-color:var(--accent)}
 .mailRow.failed{border-left-color:var(--danger)}
 .mailRow.failed:not([aria-current=true]){background:color-mix(in srgb,var(--danger) 9%,var(--bg))}
 .mailRow.failed .mailMain small{color:var(--danger)}
+/* Draft rows: plain drafts read green, scheduled ones blue, failures red */
+.mailRow.draft{border-left-color:var(--accent)}
+.mailRow.draft:not([aria-current=true]){background:color-mix(in srgb,var(--accent) 8%,var(--bg))}
+.mailRow.draft .mailMain small{color:var(--accent)}
+.mailRow.scheduled{border-left-color:var(--info)}
+.mailRow.scheduled:not([aria-current=true]){background:color-mix(in srgb,var(--info) 9%,var(--bg))}
+.mailRow.scheduled .mailMain small{color:var(--info)}
 @keyframes runningPulse{from{border-left-color:var(--info)}to{border-left-color:color-mix(in srgb,var(--info) 45%,transparent)}}
 @media(prefers-reduced-motion:no-preference){.mailRow.running{animation:runningPulse 2.6s ease-in-out infinite alternate}}
 /* Same flags in the sidebar project tree and pins: a left rule and tinted text */
@@ -175,6 +188,9 @@ progress{width:100%;accent-color:var(--accent)}
 .mailAction:hover{color:var(--text)}
 .chatRow{display:flex;align-items:center;gap:2px}
 .projectChats .draftRow{display:flex;align-items:center;gap:2px}
+.projectChats .draftRow.draft .mailMain{color:var(--accent)}
+.projectChats .draftRow.scheduled .mailMain{color:var(--info)}
+.projectChats .draftRow.failed .mailMain{color:var(--danger)}
 .projectChats .draftRow .mailMain{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:13px}
 .chatRow>button:first-child{flex:1;min-width:0}
 .chatRow .mailAction{width:auto;flex:none;font-size:14px}
