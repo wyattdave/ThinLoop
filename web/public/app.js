@@ -32,6 +32,9 @@ const oPickerCache = new Map();
 let iPickerRequest = 0;
 let aAttachments = [];
 const aPins = new Set(JSON.parse(localStorage.getItem('thinloop.pins') || '[]'));
+// Composer prompt history: the last ten sent prompts, cycled with ArrowUp/Down when the input is blank.
+const aPromptHistory = JSON.parse(localStorage.getItem('thinloop.prompts') || '[]');
+let iHistoryIndex = -1; // -1 = not browsing; otherwise an index into aPromptHistory.
 const oScheme = matchMedia('(prefers-color-scheme: light)');
 const oPicker = JSON.parse(localStorage.getItem('thinloop.picker') || '{}');
 oPicker.models ??= {};
@@ -233,6 +236,7 @@ function chatButton(oChat) {
   const eButton = button(oChat.title, () => selectChat(oChat.id));
   eButton.title = `${oChat.project} · ${oChat.title}`;
   eButton.setAttribute('aria-current', String(oChat.id === sId));
+  eButton.className = statusFlag(oChat);
   return eButton;
 }
 function chatRow(oChat) {
@@ -813,6 +817,7 @@ async function send(bQueue) {
     if (oSavingDraft) throw new Error('Wait for the draft to finish saving before sending.');
     const key = draftKey;
     if (await localCommand(sText.trim())) {
+      rememberPrompt(sText);
       if (key) await api('discard-draft', { key });
       draftKey = ''; draftRunAt = null; eTask.value = ''; renderScheduleButton(); return;
     }
@@ -821,6 +826,7 @@ async function send(bQueue) {
     if (oProfile && !model) throw new Error('Select a model in Settings first.');
     const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
     const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key, ...(aImages.length && { images: aImages }) });
+    rememberPrompt(sText);
     draftKey = ''; draftRunAt = null; renderScheduleButton();
     if (eTask.value === sText) eTask.value = '';
     aAttachments = [];
@@ -844,13 +850,46 @@ listen(byId('babysit'), 'change', async () => {
     catch (error) { byId('babysit').checked = !byId('babysit').checked; throw error; }
   }
 });
+// ---- Composer prompt history ----
+function rememberPrompt(sText) {
+  const sTrimmed = sText.trim();
+  if (!sTrimmed) return;
+  // Deduplicate against the most recent entry, keep the last ten, newest first.
+  const aRest = aPromptHistory.filter(s => s !== sTrimmed);
+  aRest.unshift(sTrimmed);
+  aPromptHistory.splice(0, aRest.length, ...aRest);
+  aPromptHistory.length = Math.min(aPromptHistory.length, 10);
+  localStorage.setItem('thinloop.prompts', JSON.stringify(aPromptHistory));
+  iHistoryIndex = -1;
+}
+
+function browsePromptHistory(oEvent) {
+  const eTask = byId('task');
+  // Start browsing only from a blank composer; keep browsing while the recalled prompt is unedited.
+  if ((eTask.value !== '' && iHistoryIndex < 0) || !aPromptHistory.length) return false;
+  if (oEvent.key === 'ArrowUp') {
+    oEvent.preventDefault();
+    iHistoryIndex = Math.min(iHistoryIndex + 1, aPromptHistory.length - 1);
+  } else if (oEvent.key === 'ArrowDown') {
+    if (iHistoryIndex < 0) return false;
+    oEvent.preventDefault();
+    iHistoryIndex--;
+    if (iHistoryIndex < 0) { eTask.value = ''; return true; }
+  } else return false;
+  eTask.value = aPromptHistory[iHistoryIndex] ?? '';
+  // Put the cursor at the start so a further ArrowUp moves through older entries.
+  eTask.setSelectionRange(0, 0);
+  return true;
+}
+
 byId('task').onkeydown = oEvent => {
   if (interceptKeys(oEvent)) return;
+  if (browsePromptHistory(oEvent)) return;
   if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
     oEvent.preventDefault(); send(oEvent.ctrlKey).catch(o => notice(o.message));
   }
 };
-byId('task').oninput = () => { void applyPickerTrigger().catch(o => notice(o.message)); };
+byId('task').oninput = () => { iHistoryIndex = -1; void applyPickerTrigger().catch(o => notice(o.message)); };
 byId('task').onpaste = oEvent => { void acceptPaste(oEvent).catch(o => notice(o.message)); };
 // Dragging image files onto the composer attaches them like a paste.
 byId('composer').addEventListener('dragover', oEvent => oEvent.preventDefault());
@@ -1022,10 +1061,12 @@ function mailbox(folder) {
     const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
     const status = isDraft ? row.error || (row.runAt ? `Scheduled · ${new Date(row.runAt).toLocaleString()}` : 'Draft') :
       ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
+    // Status colour flags: running and needs-input highlight blue, failures red.
+    const flag = isDraft ? (row.error ? 'failed' : '') : statusFlag(row);
     const main = isDraft ? draftButton(row) : chatButton(row);
     if (!isDraft) main.className = 'mailMain';
     const item = element('div');
-    item.className = 'mailRow';
+    item.className = `mailRow${flag ? ` ${flag}` : ''}`;
     item.title = `${row.project}\n${subject}\n${status}`;
     item.setAttribute('aria-current', String(isDraft ? draftKey === row.key : sId === row.id));
     const avatar = element('span', sender.slice(0, 1).toUpperCase());
@@ -1521,7 +1562,10 @@ function remoteCard() {
       try { await refresh(toggle.checked ? 'lan-enable' : 'lan-disable'); }
       finally { toggle.checked = state.enabled; toggle.disabled = false; }
     });
-    eCard.replaceChildren(element('h2', 'Remote / LAN'), field('Enable LAN access for this run', toggle));
+    const lanLabel = element('label');
+    lanLabel.className = 'check';
+    lanLabel.append(toggle, 'Enable LAN access for this run');
+    eCard.replaceChildren(element('h2', 'Remote / LAN'), lanLabel);
     if (!state.enabled) return;
     eCard.append(element('p', `${state.url} · HTTP is unencrypted. Allow this port only on Private networks in Windows Defender Firewall.`),
       button('Pair New Device', async () => {
@@ -1879,3 +1923,9 @@ byId('creditSummary').onclick = () => showPanel('Usage');
 void events();
 void refreshUsage().catch(() => {});
 setInterval(() => refreshUsage().catch(() => {}), 60000);
+// Sidebar status flag shared by the mailbox rows and the project tree: live and
+// needs-input conversations are blue, failures are red.
+function statusFlag(oRow) {
+  return ['Working', 'Stopping', 'Running in another workbench'].includes(oRow.status) ? 'running' :
+    oRow.status === 'Needs input' ? 'attention' : oRow.status === 'Failed' ? 'failed' : '';
+}
