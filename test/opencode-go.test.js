@@ -123,20 +123,21 @@ test('adapter streams through the Go endpoint with the harness session header', 
   t.mock.method(globalThis, 'fetch', async (sUrl, oInit) => {
     if (new URL(sUrl).pathname.endsWith('/models')) {
       assert.equal(oInit.headers.Authorization, 'Bearer key-x');
-      return Response.json({ data: [{ id: 'glm-4.7' }] });
+      return Response.json({ data: [{ id: 'glm-4.7', capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] } } }] });
     }
     oSeen = { url: new URL(sUrl), headers: oInit.headers, body: JSON.parse(oInit.body) };
     return new Response('data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
   });
   const oAdapter = opencodeGoAdapter(sHome);
-  assert.deepEqual(await oAdapter.models(), [{ id: 'glm-4.7' }]);  const aEvents = await Array.fromAsync(oAdapter.build('glm-4.7', 'high')
+  assert.deepEqual(await oAdapter.models(), [{ id: 'glm-4.7', efforts: ['low', 'high', 'max'] }]);
+  const aEvents = await Array.fromAsync(oAdapter.build('glm-4.7', 'max')
     .stream({ messages: [{ role: 'user', content: 'x' }], tools: [shellTool] }));
   assert.deepEqual(aEvents, [{ textDelta: 'hi' }]);
   assert.equal(oSeen.url.href, 'https://opencode.ai/zen/go/v1/chat/completions');
   assert.equal(oSeen.headers.Authorization, 'Bearer key-x');
   assert.ok(typeof oSeen.headers['x-opencode-session'] === 'string' && oSeen.headers['x-opencode-session'].length >= 8);
   assert.equal(oSeen.body.model, 'glm-4.7');
-  assert.equal(oSeen.body.reasoning_effort, 'high');
+  assert.equal(oSeen.body.reasoning_effort, 'max');
   await clearGoAuth(sHome);
   assert.equal(await readGoAuth(sHome), null);
 });

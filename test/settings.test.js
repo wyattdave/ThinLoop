@@ -25,6 +25,7 @@ test('reasoning effort is sent to each API shape and limited to the catalog leve
   oProfile.levels.two = ['low', 'high'];
   oRegistry.selection('compatible', 'two', 'high');
   assert.throws(() => oRegistry.selection('compatible', 'two', 'xhigh'), /does not support/);
+  assert.throws(() => oRegistry.selection('compatible', 'two', 'max'), /does not support/);
   assert.throws(() => oRegistry.selection('compatible', 'one', 'extreme'), /Unknown reasoning effort/);
   await Array.fromAsync(oRegistry.build(oRegistry.selection('compatible', 'one', 'medium')).stream({ messages: [], tools: [shellTool] }));
   assert.equal(aBodies.at(-1)[1].reasoning_effort, 'medium');
@@ -39,11 +40,11 @@ test('Codex catalog keeps listed models with their reasoning levels', async t =>
   t.mock.method(globalThis, 'fetch', async sUrl => {
     assert.match(sUrl, /client_version=0\.\d+\.0/);
     return Response.json({ models: [
-      { slug: 'visible-a', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }], default_reasoning_level: 'high' },
+      { slug: 'visible-a', visibility: 'list', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }, { effort: 'max' }, { effort: 'ultra' }], default_reasoning_level: 'high' },
       { slug: 'hidden', visibility: 'hide', supported_reasoning_levels: [{ effort: 'low' }] }
     ] });
   });
-  assert.deepEqual(await codexModels({ accessToken: 'x' }), [{ id: 'visible-a', efforts: ['low', 'high'], default: 'high' }]);
+  assert.deepEqual(await codexModels({ accessToken: 'x' }), [{ id: 'visible-a', efforts: ['low', 'high', 'max'], default: 'high' }]);
 });
 
 test('skills can be created, edited, imported, listed and deleted from Settings', async t => {

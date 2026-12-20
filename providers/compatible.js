@@ -1,4 +1,6 @@
-export const aEfforts = ['low', 'medium', 'high', 'xhigh'];
+// The shared reasoning-effort vocabulary; each provider catalog declares
+// which of these levels its models accept.
+export const aEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export function expand(sValue) {
   return sValue.replace(/\$\{([A-Za-z_]\w*)\}/g, (_, sName) => {

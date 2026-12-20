@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { harnessHome } from '../core/trust.js';
-import { compatibleProvider } from './compatible.js';
+import { aEfforts, compatibleProvider } from './compatible.js';
 import { writeAuthJson } from './codex-auth.js';
 
 // Every OpenCode Go endpoint and identifier in one place: if the Console moves
@@ -93,7 +93,13 @@ export async function goModels(sToken, oOverride = {}) {
   if (!oResponse.ok) throw new Error(`OpenCode Go model discovery: HTTP ${oResponse.status}. Check your sign-in or API key.`);
   const { data } = await oResponse.json();
   if (!Array.isArray(data)) throw new Error('OpenCode Go returned an invalid model list.');
-  return data.map(m => ({ id: m.id })).filter(m => typeof m.id === 'string' && m.id.trim());
+  // The catalog declares the reasoning levels each model accepts
+  // (capabilities.reasoning.effort); keeping them lets the effort picker offer
+  // exactly the levels a model supports.
+  return data
+    .filter(m => typeof m?.id === 'string' && m.id.trim())
+    .map(m => ({ id: m.id, efforts: Array.isArray(m.capabilities?.reasoning?.effort)
+      ? m.capabilities.reasoning.effort.filter(s => aEfforts.includes(s)) : [] }));
 }
 
 // Option A: native RFC 8628 device-code PIN flow, built-in fetch only.

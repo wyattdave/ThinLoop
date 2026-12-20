@@ -95,7 +95,7 @@ thinloop login   # OpenAI device flow: open the URL, enter the code, authorize
 Alternatives, in the CLI (`thinloop login copilot`) or in the web UI under **Settings → Providers**:
 
 - **GitHub Copilot** — *Sign in with GitHub* through the installed `gh` CLI.
-- **OpenCode Go** — *Connect* for the OpenCode Console device PIN flow (the modal shows a one-time PIN and a *Copy PIN & Open Browser* button), or *Use an API key instead* to paste a key that is validated against `/v1/models` before it is saved. **Disconnect** removes the stored login.
+- **OpenCode Go** — *Connect* for the OpenCode Console device PIN flow (the modal shows a one-time PIN and a *Copy PIN & Open Browser* button), or *Use an API key instead* to paste a key that is validated against `/v1/models` before it is saved. Reasoning levels come from the model catalog, so the effort picker offers exactly the levels each model declares. **Disconnect** removes the stored login.
 
 Credentials live in `%USERPROFILE%\.myharness\auth.json`, written through a user-only Windows ACL. Removing the file forgets the sign-ins.
 

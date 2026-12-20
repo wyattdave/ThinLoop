@@ -5,7 +5,7 @@ if (location.hash) {
   sessionStorage.setItem('thinloop.key', sToken);
   history.replaceState(null, '', location.pathname);
 }
-const aEfforts = ['low', 'medium', 'high', 'xhigh'];
+const aEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 let oState = { chats: [], projects: [], hiddenProjects: [], providers: [] };
 let sProject = '';
 let sId = '';

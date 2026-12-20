@@ -10,9 +10,10 @@ import { changeTrust, harnessHome, readConfig } from './core/trust.js';
 import { resolveShell } from './tools/shell-backend.js';
 import { login } from './providers/codex-auth.js';
 import { copilotLogin } from './providers/copilot.js';
+import { aEfforts } from './providers/compatible.js';
 import { providerRegistry } from './providers/registry.js';
 
-const sHelp = '/help · /model [ID] · /effort [low|medium|high|xhigh] · /theme [dark|light|system] · /context · /undo · /skills · /<skill-name> · /quit';
+const sHelp = '/help · /model [ID] · /effort [low|medium|high|xhigh|max] · /theme [dark|light|system] · /context · /undo · /skills · /<skill-name> · /quit';
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
@@ -35,7 +36,7 @@ async function main() {
   } });
   if (values.help) {
     console.log('thinloop web --lan  # enable private Wi-Fi pairing for this run');
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh|max]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -159,7 +160,7 @@ async function main() {
           if (sArg) selection = registry.selection(selection.provider, sArg);
           console.log(`${selection.provider} · ${selection.model}`); return;
         case '/effort':
-          if (sArg && !['low', 'medium', 'high', 'xhigh'].includes(sArg)) throw new Error('Choose low, medium, high or xhigh.');
+          if (sArg && !aEfforts.includes(sArg)) throw new Error('Choose low, medium, high, xhigh or max.');
           selection = registry.selection(selection.provider, selection.model, sArg || undefined);
           console.log(`Reasoning effort: ${sArg || 'provider default'}`); return;
         case '/theme':
