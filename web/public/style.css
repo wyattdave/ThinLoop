@@ -73,15 +73,17 @@ article[data-type=user] .message{margin:4px 0}
 article[data-type=text]{margin:6px 0 10px}
 pre,.message{white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}pre{font:13px/1.5 Consolas,monospace}
 #panelBody pre,#dialogBody pre{background:var(--rail);padding:12px;overflow:auto}
-#terminal{flex:none;max-height:34vh;display:flex;flex-direction:column;background:var(--rail);border-top:1px solid var(--line)}
-.terminalBar{display:flex;align-items:center;gap:10px;padding:4px 12px;border-bottom:1px solid var(--line)}
-.terminalBar strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
-#terminalCwd{font:11px Consolas,monospace;color:var(--muted);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.terminalBar button{font:11px Consolas,monospace;color:var(--muted);padding:2px 6px}
-#output{flex:1;min-height:40px;overflow:auto;margin:0;padding:8px 12px;font:13px/1.5 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
-#terminalForm{display:flex;align-items:center;gap:8px;padding:8px 12px;border-top:1px solid var(--line)}
-#terminalPrompt{font:13px Consolas,monospace;color:var(--accent);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:45%}
-#terminalInput{flex:1;min-width:0;font:13px Consolas,monospace;background:transparent;border:0;outline:none;color:var(--text);padding:0}
+#terminal{position:relative;flex:none;height:34vh;min-height:130px;max-height:75vh;display:flex;flex-direction:column;background:var(--rail);border-top:1px solid var(--line)}
+#terminalGrip{position:absolute;top:-3px;width:100%;height:5px;cursor:ns-resize;touch-action:none;z-index:1}
+#terminalGrip:hover,#terminalGrip:active{background:var(--info)}
+.terminalBar{display:flex;align-items:center;gap:3px;padding:0 8px 0 16px;color:var(--muted)}
+.terminalBar strong{margin-right:auto;font-size:11px;line-height:32px;font-weight:500;letter-spacing:.05em;color:var(--text);border-bottom:1px solid var(--info)}
+.terminalBar span{display:flex;align-items:center;gap:6px;margin-right:8px;font-size:12px}
+.terminalBar svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.4;fill:none;display:block}
+.terminalBar button{padding:5px;border-radius:4px}
+.terminalBar button:hover{color:var(--text)}
+#terminalViewport{flex:1;min-height:0;overflow:hidden;padding:9px 4px 4px 16px}
+#terminalViewport>div,#terminalViewport .xterm{height:100%}
 #meter{min-height:18px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #panel{flex:0 0 min(36vw,530px);min-width:0;border-left:1px solid var(--line);padding:14px;background:var(--rail);display:flex;flex-direction:column}
 .panelTitle{justify-content:space-between;margin-bottom:14px}#tabs{border-bottom:1px solid var(--line);gap:1px}#tabs button{font-size:13px}

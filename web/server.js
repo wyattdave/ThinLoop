@@ -9,7 +9,7 @@ import { discover, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, imp
 import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
-import { runTerminalCommand } from './terminal.js';
+import { terminalServer } from './terminal.js';
 import { installGitBash } from '../tools/setup-gitbash.js';
 import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.js';
 import { installStarterSkill } from '../core/discovery.js';
@@ -26,6 +26,12 @@ import { createLan } from './lan.js';
 
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
+
+oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
+for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
+  oAssets.set(`/${name}.mjs`, [new URL(`./${name}.mjs`, import.meta.resolve(`@xterm/${name}`)), 'text/javascript']);
+}
+oAssets.set('/xterm.css', [new URL(import.meta.resolve('@xterm/xterm/css/xterm.css')), 'text/css']);
 
 export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false, lan = false, restart }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
@@ -61,13 +67,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         scheduleShutdown(8000);
         return;
       }
+      stopTerminals();
       oServer.close();
       oServer.closeAllConnections();
     }, iDelay);
     oIdleTimer.unref();
   }
   const oLogins = new Map();
-  const oTerminals = new Map(); // Bottom-panel working directory per project.
+  const oTerminals = terminalServer(aProjects);
   let drafts = oConfig.drafts ?? [];
   const archived = new Set(oConfig.archived ?? []);
   const hiddenProjects = new Set(oConfig.hiddenProjects ?? []);
@@ -452,13 +459,6 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     const sProject = oChat?.session.workspace ?? oBody.project;
     if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
     if (oBody.action === 'mcp') return mcpCatalog(oConfig.mcpServers ?? {}, sProject);
-    if (oBody.action === 'terminal') {
-      const sCwd = oTerminals.get(sProject) ?? sProject;
-      const oResult = await runTerminalCommand(oBody.command, sCwd);
-      if (oResult.cwd && path.isAbsolute(oResult.cwd)) oTerminals.set(sProject, oResult.cwd);
-      else oResult.cwd = sCwd;
-      return oResult;
-    }
     if (oBody.action === 'discard-draft') {
       await editDrafts(rows => rows.filter(row => row.key !== oBody.key));
       return { removed: true };
@@ -629,8 +629,23 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
     publish({ type: 'index', id: chat.id });
   }
-  const oLan = createLan(home, handleRequest);
+  const oLan = createLan(home, handleRequest, undefined, upgrade);
   const oServer = createServer(handleRequest);
+  oServer.on('upgrade', upgrade);
+  function upgrade(req, socket, head) {
+    const local = req.socket.server === oServer;
+    const host = local ? `127.0.0.1:${socket.localPort}` : oLan.host;
+    const device = !local && oLan.device(req);
+    if (bClosing || req.url !== '/terminal' || !host || req.headers.host !== host ||
+        req.headers.origin !== `http://${host}` || (!local && !device)) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
+    }
+    if (device) oLan.track(socket, device);
+    oTerminals.handleUpgrade(req, socket, head, ws => oTerminals.emit('connection', ws));
+  }
+  function stopTerminals() {
+    for (const client of oTerminals.clients) client.terminate();
+  }
   async function handleRequest(req, res) {
     const bLocal = req.socket.server === oServer && ['127.0.0.1', '::1'].includes(req.socket.remoteAddress);
     const sHost = bLocal ? `127.0.0.1:${req.socket.localPort}` : oLan.host;
@@ -640,7 +655,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
     try {
       let deviceId;
       if (!bLocal) {
@@ -654,7 +669,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
       if (req.method === 'GET' && oAssets.has(req.url)) {
         const [sFile, sType] = oAssets.get(req.url);
-        const oBytes = await readFile(new URL(`./public/${sFile}`, import.meta.url));
+        const oBytes = await readFile(sFile instanceof URL ? sFile : new URL(`./public/${sFile}`, import.meta.url));
         res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(oBytes); return;
       }
       // Reject browser-form and cross-origin API calls even on trusted loopback.
@@ -691,6 +706,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         bClosing = true;
         clearTimeout(oIdleTimer);
         const close = () => {
+          stopTerminals();
           oServer.close(() => { if (bRestart) restart(); });
           oServer.closeAllConnections();
         };

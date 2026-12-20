@@ -2,6 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/xterm.css">
   <title>thinloop · workbench</title><link rel="stylesheet" href="/style.css">
   <link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#151617">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -68,11 +69,14 @@
     <div id="meter" aria-live="polite"></div>
   </section>
   <div id="terminal" hidden>
-    <div class="terminalBar"><strong>TERMINAL</strong><span id="terminalCwd"></span>
-      <button type="button" id="terminalClear" title="Clear the terminal">clear</button>
-      <button type="button" id="terminalHide" title="Hide the terminal (Ctrl J)">×</button></div>
-    <pre id="output"></pre>
-    <form id="terminalForm"><span id="terminalPrompt">PS&gt;</span><input id="terminalInput" autocomplete="off" spellcheck="false" aria-label="PowerShell command" placeholder="PowerShell…"></form>
+    <div id="terminalGrip" title="Drag to resize · Double-click to reset"></div>
+    <div class="terminalBar"><strong>TERMINAL</strong>
+      <span><svg viewBox="0 0 16 16"><path d="M2 3l5 5-5 5M8 13h6"/></svg>PowerShell</span>
+      <button id="terminalClear" title="Clear scrollback" aria-label="Clear scrollback"><svg viewBox="0 0 16 16"><path d="M2 3h12M2 7h6M2 11h4M10 9l5 5m0-5-5 5"/></svg></button>
+      <button id="terminalRestart" title="Restart PowerShell" aria-label="Restart PowerShell"><svg viewBox="0 0 16 16"><path d="M3 6a5.5 5.5 0 1 1 0 5M3 2v4h4"/></svg></button>
+      <button id="terminalHide" title="Hide terminal (Ctrl+J)" aria-label="Hide terminal"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13"/></svg></button>
+    </div>
+    <div id="terminalViewport"></div>
   </div>
   <section id="settingsView" hidden aria-label="Settings"><div id="settingsInner"></div></section>
 </main>

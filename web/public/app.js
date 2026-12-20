@@ -1,3 +1,4 @@
+import { showTerminal } from '/terminal.js';
 const byId = s => document.getElementById(s);
 const sToken = location.hash.slice(1) || sessionStorage.getItem('thinloop.key');
 if (location.hash) {
@@ -335,8 +336,9 @@ function layout() {
 async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
   draftKey = ''; draftRunAt = null; byId('babysit').checked = false;
+  if (sProject !== sNew) byId('terminal').hidden = true;
   sId = ''; oDetail = null; sProject = sNew; sFile = ''; sFolder = '';
-  byId('meter').textContent = ''; byId('output').textContent = ''; byId('thread').replaceChildren();
+  byId('meter').textContent = ''; byId('thread').replaceChildren();
   byId('canvas').scrollTop = 0;
   byId('task').value = '';
   aAttachments = []; renderAttachments(); closePicker();
@@ -550,7 +552,7 @@ async function detail() {
   const openGroups = oDetail?.id === id ? [...byId('thread').querySelectorAll('.shellGroup')].map(group => group.open) : [];
   oDetail = oNew;
   drawUsage(usageRows);
-  byId('thread').replaceChildren(); byId('output').textContent = '';
+  byId('thread').replaceChildren();
   oDetail.messages.forEach((o, i) => {
     if (o.role === 'system' || (i === 1 && o.role === 'user' && /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(o.content))) return;
     if (o.content || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', o.content ?? '', false, o.images);
@@ -583,6 +585,7 @@ async function selectChat(id, save = true) {
   byId('babysit').checked = Boolean(oChat.babysit);
   closeDialog();
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
+  if (sProject !== oChat.project) byId('terminal').hidden = true;
   sProject = oChat.project; sId = id; oDetail = null;
   closeSettings();
   renderIndex();
@@ -1665,54 +1668,19 @@ function sessionActions() {
   return aItems;
 }
 // ---- Bottom PowerShell terminal panel ----
-let sTermCwd = '';
-let bTermBusy = false;
-function renderTerminalPrompt() {
-  byId('terminalPrompt').textContent = `PS ${sTermCwd || '…'}>`;
-  byId('terminalCwd').textContent = sTermCwd;
-}
-function appendTerm(sText) {
-  const eOutput = byId('output');
-  eOutput.append(document.createTextNode(sText));
-  eOutput.scrollTop = eOutput.scrollHeight;
-}
-async function termInit() {
-  try { sTermCwd = (await api('terminal', { command: '$null' })).cwd || sProject; }
-  catch { sTermCwd = sProject; }
-  renderTerminalPrompt();
-}
-async function terminalToggle() {
-  const eTerminal = byId('terminal');
-  eTerminal.hidden = !eTerminal.hidden;
+function terminalToggle() {
   closeDialog();
-  if (eTerminal.hidden) return;
-  if (!sTermCwd || sTermProject !== sProject) await termInit();
-  sTermProject = sProject;
-  byId('terminalInput').focus();
+  if (byId('terminal').hidden) {
+    if (!sProject) return notice('Choose a project first.');
+    showTerminal(sProject);
+  } else {
+    byId('terminal').hidden = true;
+    focusComposer();
+  }
 }
-let sTermProject = '';
-listen(byId('terminalForm'), 'submit', async oEvent => {
-  oEvent.preventDefault();
-  const eInput = byId('terminalInput');
-  const sCommand = eInput.value;
-  if (!sCommand.trim() || bTermBusy) return;
-  if (!sTermCwd) await termInit();
-  eInput.value = '';
-  bTermBusy = true;
-  appendTerm(`PS ${sTermCwd}> ${sCommand}\n`);
-  try {
-    const oResult = await api('terminal', { command: sCommand });
-    sTermCwd = oResult.cwd || sTermCwd;
-    sTermProject = sProject;
-    renderTerminalPrompt();
-    appendTerm(`${oResult.stdout ?? ''}${oResult.stderr ? `${oResult.stderr}\n` : ''}` +
-      `${oResult.timedOut ? '[terminal] timed out\n' : ''}${oResult.exitCode ? `[exit ${oResult.exitCode}]\n` : ''}\n`);
-  } catch (oError) { appendTerm(`[terminal] ${oError.message}\n`); }
-  finally { bTermBusy = false; byId('terminalInput').focus(); }
-});
-listen(byId('terminalClear'), 'click', () => { byId('output').textContent = ''; });
-listen(byId('terminalHide'), 'click', () => { byId('terminal').hidden = true; });
+listen(byId('terminalHide'), 'click', terminalToggle);
 document.addEventListener('keydown', oEvent => {
+  if (byId('terminalViewport').contains(oEvent.target) && oEvent.key.toLowerCase() !== 'j') return;
   if (oEvent.ctrlKey && ['k', 'j'].includes(oEvent.key.toLowerCase())) {
     oEvent.preventDefault();
     if (oEvent.key.toLowerCase() === 'k') byId('searchInput').focus();

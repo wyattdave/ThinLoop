@@ -1,3 +1,4 @@
+import WebSocket from 'ws';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -415,7 +416,7 @@ test('state exposes shell backend and update status; npx runs cannot self-update
   assert.match(oRefusal.error, /npx @wyattdave\/thinloop@latest/);
 });
 
-test('the bottom terminal runs PowerShell and keeps its working directory', { skip: process.platform !== 'win32' }, async t => {
+test('the bottom terminal runs PowerShell and keeps its working directory', { timeout: 45000, skip: process.platform !== 'win32' }, async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-term-'));
   t.after(() => rm(sHome, { recursive: true, force: true }));
   const sProject = path.join(sHome, 'project');
@@ -423,24 +424,38 @@ test('the bottom terminal runs PowerShell and keeps its working directory', { sk
   const { server, url } = await startWeb({ port: 0, home: sHome, cwd: sProject, pickFolder: async () => null });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const oUrl = new URL(url);
-  const call = async oBody => {
-    const oResponse = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}` },
-      body: JSON.stringify({ project: sProject, ...oBody }) });
-    const oData = await oResponse.json();
-    assert.equal(oResponse.status, 200, JSON.stringify(oData));
-    return oData;
+  const address = oUrl.origin.replace('http:', 'ws:') + '/terminal';
+  const denied = new WebSocket(address, { origin: 'https://example.org' });
+  const [error] = await once(denied, 'error');
+  assert.match(error.message, /403/);
+  const socket = new WebSocket(address, { origin: oUrl.origin });
+  t.after(() => socket.terminate());
+  await once(socket, 'open');
+  const send = frame => socket.send(JSON.stringify(frame));
+  send({ project: sProject, cols: 120, rows: 25 });
+  const [ready] = await once(socket, 'message');
+  assert.deepEqual(JSON.parse(ready), { ready: true });
+  let output = '';
+  socket.on('message', data => { output += data.toString(); });
+  const waitFor = async text => {
+    for (let i = 0; i < 300; i++) {
+      if (output.includes(text)) return;
+      await delay(50);
+    }
+    assert.fail(`Missing ${text}: ${output}`);
   };
-  const oHello = await call({ action: 'terminal', command: 'Write-Output hello-terminal' });
-  assert.match(oHello.stdout, /hello-terminal/);
-  assert.equal(oHello.exitCode, 0);
-  assert.equal(path.relative(sProject, oHello.cwd), '');
-  const oMove = await call({ action: 'terminal', command: `Set-Location -LiteralPath '${sHome.replaceAll("'", "''")}'` });
-  assert.equal(path.relative(sHome, oMove.cwd), ''); // Set-Location persists across lines.
-  const oPwd = await call({ action: 'terminal', command: 'Write-Output (Get-Location).Path' });
-  assert.ok(oPwd.stdout.toLowerCase().includes(path.basename(sHome).toLowerCase()));
-  const oFail = await call({ action: 'terminal', command: 'exit 7' });
-  assert.equal(oFail.exitCode, 7);
-  assert.equal(path.relative(sHome, oFail.cwd), ''); // A failing line keeps the directory.
+  send({ cols: 100, rows: 30 });
+  send({ input: '$answer = Read-Host ("type" + "Here")\r' });
+  await waitFor('typeHere:');
+  send({ input: 'test-value\r' });
+  send({ input: 'cd ..\r' });
+  send({ input: 'Write-Host "${answer}:$((Get-Location).ProviderPath)"\r' });
+  await waitFor(`test-value:${sHome}`);
+  send({ input: 'node -p "[process.stdin.isTTY, process.stdout.isTTY].join(123)"\r' });
+  await waitFor('true123true');
+  const closed = once(socket, 'close');
+  send({ input: 'exit 7\r' });
+  assert.match((await closed)[1].toString(), /code 7/);
 });
 
 test('pasted images ride the transcript and reach the provider as content parts', async t => {
@@ -604,4 +619,6 @@ test('running a saved draft consumes just that key and restores its conversation
   const saved = JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8'));
   assert.deepEqual(saved.drafts.map(d => d.key), [keep.key]);
   assert.deepEqual(saved.archived, []);
+  // Wait for asynchronous turn writes before removing the session directory.
+  for (let i = 0; i < 100 && (await call('detail', { id })).busy; i++) await delay(50);
 });

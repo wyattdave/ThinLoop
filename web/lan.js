@@ -10,7 +10,7 @@ import QRCode from 'qrcode';
 const digest = sValue => createHash('sha256').update(sValue).digest();
 const sForm = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pair with ThinLoop</title><h1>Pair with ThinLoop</h1><form method="post" action="/pair"><label>Pairing code <input name="code" required autocomplete="off"></label> <button>Pair device</button></form>';
 
-export function createLan(home, handle, now = () => Date.now()) {
+export function createLan(home, handle, now = () => Date.now(), upgrade) {
   const sFile = path.join(home, 'devices.json');
   const sPipe = `\\\\.\\pipe\\thinloop-lan-${digest(path.resolve(home).toLowerCase()).toString('hex')}`;
   let server, lock, pairing, host;
@@ -35,6 +35,7 @@ export function createLan(home, handle, now = () => Date.now()) {
   }
   function close() {
     host = pairing = null;
+    for (const stream of streams.keys()) stream.destroy();
     if (server?.listening) server.close();
     server?.closeAllConnections();
     if (lock?.listening) lock.close();
@@ -53,6 +54,7 @@ export function createLan(home, handle, now = () => Date.now()) {
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (!Array.isArray(devices)) throw new Error('Invalid devices.json.');
       server = createServer(handle);
+      if (upgrade) server.on('upgrade', upgrade);
       for (let port = 4322; ; port++) {
         server.listen(port, '0.0.0.0');
         try { await once(server, 'listening'); break; }
