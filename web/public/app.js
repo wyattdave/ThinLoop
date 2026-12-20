@@ -87,7 +87,7 @@ byId('closeDialog').onclick = closeDialog;
 async function api(action, oFields = {}) {
   const oResponse = await fetch('/api', { method: 'POST', headers: {
     ...(sToken && { Authorization: `Bearer ${sToken}` }), 'Content-Type': 'application/json'
-  }, signal: ['state', 'detail'].includes(action) ? AbortSignal.timeout(20000) : undefined,
+  }, signal: ['state', 'detail', 'send', 'stop', 'queue-drop', 'draft', 'discard-draft'].includes(action) ? AbortSignal.timeout(20000) : undefined,
     body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
   if (oResponse.status === 401) { location.replace('/pair'); throw new Error('Device pairing required.'); }
   if (oResponse.status === 403) throw new Error('This request is not allowed from this window.');
@@ -337,42 +337,60 @@ function layout() {
 // ---- Queued prompts: a compact outbox above the composer input ----
 function renderQueue() {
   const eBox = byId('queueBox');
+  const aSteer = oDetail?.steerPreview ?? [];
   const aQueue = oDetail?.queuePreview ?? [];
-  eBox.hidden = !aQueue.length;
-  if (!aQueue.length) return;
-  const label = element('span', 'QUEUED');
-  label.className = 'eyebrow';
-  label.setAttribute('aria-hidden', 'true');
-  eBox.replaceChildren(label, ...aQueue.map((o, i) => {
-    const row = element('div');
-    row.className = 'queueRow';
-    const edit = button(`${i + 1}. ${o.text}`, async () => {
-      if (byId('task').value.trim()) throw new Error('The composer already holds a message. Send or clear it first.');
-      const removed = await api('queue-drop', { queueId: o.id });
-      byId('task').value = removed.prompt;
-      aAttachments = (removed.images ?? []).map((oImage, n) =>
-        ({ ...oImage, token: `@image-${n + 1}`, bytes: Math.ceil(oImage.url.split(',')[1].length * 3 / 4) }));
-      renderAttachments();
-      await detail();
-      focusComposer();
-      notice('Queued prompt is back in the composer.');
-    });
-    edit.type = 'button';
-    edit.className = 'queueText';
-    edit.title = 'Pull this queued prompt back into the composer';
-    edit.setAttribute('aria-label', `Edit queued prompt ${i + 1}`);
-    const cancel = button('×', async () => {
-      await api('queue-drop', { queueId: o.id });
-      await detail();
-      notice('Queued prompt cancelled.');
-    });
-    cancel.type = 'button';
-    cancel.className = 'mailAction';
-    cancel.title = 'Cancel this queued prompt';
-    cancel.setAttribute('aria-label', `Cancel queued prompt ${i + 1}`);
-    row.append(edit, cancel);
-    return row;
-  }));
+  eBox.hidden = !aSteer.length && !aQueue.length;
+  if (eBox.hidden) return;
+  const aChildren = [];
+  if (aSteer.length) {
+    const steerLabel = element('span', 'STEERING NEXT STEP');
+    steerLabel.className = 'eyebrow';
+    steerLabel.setAttribute('aria-hidden', 'true');
+    aChildren.push(steerLabel, ...aSteer.map((sText, i) => {
+      const row = element('div');
+      row.className = 'queueRow';
+      const item = element('span', `${i + 1}. ${sText}`);
+      item.className = 'queueText';
+      row.append(item);
+      return row;
+    }));
+  }
+  if (aQueue.length) {
+    const label = element('span', 'QUEUED');
+    label.className = 'eyebrow';
+    label.setAttribute('aria-hidden', 'true');
+    aChildren.push(label, ...aQueue.map((o, i) => {
+      const row = element('div');
+      row.className = 'queueRow';
+      const edit = button(`${i + 1}. ${o.text}`, async () => {
+        if (byId('task').value.trim()) throw new Error('The composer already holds a message. Send or clear it first.');
+        const removed = await api('queue-drop', { queueId: o.id });
+        byId('task').value = removed.prompt;
+        aAttachments = (removed.images ?? []).map((oImage, n) =>
+          ({ ...oImage, token: `@image-${n + 1}`, bytes: Math.ceil(oImage.url.split(',')[1].length * 3 / 4) }));
+        renderAttachments();
+        await detail();
+        focusComposer();
+        notice('Queued prompt is back in the composer.');
+      });
+      edit.type = 'button';
+      edit.className = 'queueText';
+      edit.title = 'Pull this queued prompt back into the composer';
+      edit.setAttribute('aria-label', `Edit queued prompt ${i + 1}`);
+      const cancel = button('×', async () => {
+        await api('queue-drop', { queueId: o.id });
+        await detail();
+        notice('Queued prompt cancelled.');
+      });
+      cancel.type = 'button';
+      cancel.className = 'mailAction';
+      cancel.title = 'Cancel this queued prompt';
+      cancel.setAttribute('aria-label', `Cancel queued prompt ${i + 1}`);
+      row.append(edit, cancel);
+      return row;
+    }));
+  }
+  eBox.replaceChildren(...aChildren);
 }
 async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
@@ -585,11 +603,15 @@ function display(sType, sText, bContinue = false, oImages = null) {
 function renderMarkdown(eTarget, sSource) {
   eTarget.replaceChildren(...markdownBlocks(sSource));
 }
+let iDetailRequest = 0;
+let iRenderedDetail = 0;
 async function detail() {
   const id = sId;
   if (!id) return;
+  const iRequest = ++iDetailRequest;
   const oNew = await api('detail');
-  if (id !== sId || (oDetail?.id === id && oDetail.sequence > oNew.sequence)) return;
+  if (id !== sId || iRequest < iRenderedDetail) return;
+  iRenderedDetail = iRequest;
   const openGroups = oDetail?.id === id ? [...byId('thread').querySelectorAll('.shellGroup')].map(group => group.open) : [];
   oDetail = oNew;
   drawUsage(usageRows);
@@ -1860,20 +1882,36 @@ listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab)
 
 let bWindowClosed = false;
 let oStream;
+let oReader;
 let iLastEvent = 0;
-window.addEventListener('pagehide', () => { bWindowClosed = true; oStream?.abort(); }, { once: true });
-window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
-function checkConnection() {
-  if (!document.hidden && Date.now() - iLastEvent > 45000) oStream?.abort();
+let iLastTick = Date.now();
+function abortStream() {
+  oStream?.abort();
+  void oReader?.cancel().catch(() => {});
 }
-document.addEventListener('visibilitychange', checkConnection);
-window.addEventListener('focus', checkConnection);
-window.addEventListener('online', () => oStream?.abort());
-setInterval(checkConnection, 10000);
+window.addEventListener('pagehide', () => { bWindowClosed = true; abortStream(); }, { once: true });
+window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+function checkConnection(bWake = false) {
+  const iNow = Date.now();
+  const bSlept = iNow - iLastTick > 15000;
+  iLastTick = iNow;
+  if (bSlept || (!document.hidden && iNow - iLastEvent > 25000)) {
+    abortStream();
+    return;
+  }
+  if (bWake && !document.hidden && iNow - iLastEvent > 5000) {
+    void index().then(() => detail()).catch(() => abortStream());
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkConnection(true); });
+window.addEventListener('focus', () => checkConnection(true));
+window.addEventListener('online', () => abortStream());
+setInterval(() => checkConnection(false), 5000);
 async function events() {
   let iRetry = 500;
   while (!bWindowClosed) {
     oStream = new AbortController();
+    oReader = null;
     iLastEvent = Date.now();
     try {
       const oResponse = await fetch('/events', { signal: oStream.signal, headers: sToken ? { Authorization: `Bearer ${sToken}` } : {} });
@@ -1883,7 +1921,10 @@ async function events() {
       byId('connectionStatus').hidden = true;
       iRetry = 500;
       let sBuffer = '';
-      for await (const sChunk of oResponse.body.pipeThrough(new TextDecoderStream())) {
+      oReader = oResponse.body.pipeThrough(new TextDecoderStream()).getReader();
+      while (true) {
+        const { value: sChunk, done } = await oReader.read();
+        if (done) break;
         iLastEvent = Date.now();
         sBuffer += sChunk;
         let iEnd;
@@ -1901,7 +1942,12 @@ async function events() {
         }
       }
     } catch { /* Retry a lost connection without discarding the composer. */ }
-    finally { oStream.abort(); }
+    finally {
+      const oCurrent = oReader;
+      oReader = null;
+      void oCurrent?.cancel().catch(() => {});
+      oStream.abort();
+    }
     if (bWindowClosed) return;
     const eStatus = byId('connectionStatus');
     eStatus.textContent = 'Reconnecting to ThinLoop… If the server was stopped, reopen the ThinLoop shortcut.';

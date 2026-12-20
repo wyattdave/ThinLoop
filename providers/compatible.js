@@ -7,22 +7,32 @@ export function expand(sValue) {
   });
 }
 
-export async function* eventData(oBody, onActivity) {
+export async function* eventData(oBody, onActivity, signal) {
+  const oReader = oBody.pipeThrough(new TextDecoderStream()).getReader();
+  const onAbort = () => { void oReader.cancel().catch(() => {}); };
+  signal?.addEventListener('abort', onAbort, { once: true });
   let sBuffer = '';
   let aData = [];
-  for await (const sChunk of oBody.pipeThrough(new TextDecoderStream())) {
-    onActivity?.();
-    sBuffer += sChunk;
-    let iEnd;
-    while ((iEnd = sBuffer.indexOf('\n')) !== -1) {
-      const sLine = sBuffer.slice(0, iEnd).replace(/\r$/, '');
-      sBuffer = sBuffer.slice(iEnd + 1);
-      if (sLine.startsWith('data:')) aData.push(sLine.slice(5).trimStart());
-      if (!sLine && aData.length) {
-        yield aData.join('\n');
-        aData = [];
+  try {
+    while (true) {
+      const { value: sChunk, done } = await oReader.read();
+      if (done) break;
+      onActivity?.();
+      sBuffer += sChunk;
+      let iEnd;
+      while ((iEnd = sBuffer.indexOf('\n')) !== -1) {
+        const sLine = sBuffer.slice(0, iEnd).replace(/\r$/, '');
+        sBuffer = sBuffer.slice(iEnd + 1);
+        if (sLine.startsWith('data:')) aData.push(sLine.slice(5).trimStart());
+        if (!sLine && aData.length) {
+          yield aData.join('\n');
+          aData = [];
+        }
       }
     }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    oReader.releaseLock();
   }
 }
 
@@ -46,7 +56,7 @@ export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = fals
       if (!oResponse.ok) throw new Error(`Provider HTTP ${oResponse.status}: ${(await oResponse.text()).replace(/\s+/g, ' ').slice(0, 300)}`);
       const oCalls = new Map();
       let sFinish;
-      for await (const sEvent of eventData(oResponse.body, onActivity)) {
+      for await (const sEvent of eventData(oResponse.body, onActivity, signal)) {
         if (sEvent.trim() === '[DONE]') break;
         const oChunk = JSON.parse(sEvent);
         if (oChunk.error) throw new Error(oChunk.error.message ?? 'Provider stream error');

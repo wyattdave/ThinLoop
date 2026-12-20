@@ -112,7 +112,7 @@ export function openSession(sDirectory, sWorkspace) {
       try { result = await run({ resume, beforeShell }); }
       catch (error) {
         if (error.code === 'RETRY_LATER') {
-          marker.retryAt = Date.now() + 300000;
+          marker.retryAt = Date.now() + 60000;
           await save(marker, sActive);
         } else await rm(sActive, { force: true });
         throw error;

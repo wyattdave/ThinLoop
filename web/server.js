@@ -94,7 +94,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   let bChoosingFolder = false;
   function publish(oEvent) {
-    for (const oClient of oClients) oClient.write(`data: ${JSON.stringify(oEvent)}\n\n`);
+    const sPayload = `data: ${JSON.stringify(oEvent)}\n\n`;
+    for (const oClient of [...oClients]) {
+      if (oClient.destroyed || oClient.writableEnded) { oClients.delete(oClient); continue; }
+      try { oClient.write(sPayload); }
+      catch { oClients.delete(oClient); }
+    }
   }
   function register(oSession, sTitle, iUpdated) {
     const id = path.basename(oSession.directory);
@@ -111,6 +116,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         oChat.reconnect ? 'Waiting for connection' : drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
         oChat.uncertain ? 'Needs input' : oChat.stopped ? 'Stopped' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
       retryAt: oChat.reconnect?.retryAt, queued: oChat.queue.length, steering: oChat.steer.length,
+      steerPreview: oChat.steer.map(task => (typeof task === 'string' ? task : task.content ?? '').split(/\r?\n/, 1)[0].slice(0, 200)),
       queuePreview: oChat.queue.filter(task => task.id).map(task => ({ id: task.id, text: (task.prompt ?? '').split(/\r?\n/, 1)[0].slice(0, 200) })) };
   }
   const aSessionIds = await readdir(sSessions).catch(oError => {
@@ -790,8 +796,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   void refreshUpdate();
   const oUpdateTimer = setInterval(() => { void refreshUpdate(); }, 3600000);
   const heartbeat = setInterval(() => {
-    for (const client of oClients) if (!client.writableNeedDrain) client.write(': heartbeat\n\n');
-  }, 15000);
+    for (const client of [...oClients]) {
+      if (client.destroyed || client.writableEnded) { oClients.delete(client); continue; }
+      try { if (!client.writableNeedDrain) client.write(': heartbeat\n\n'); }
+      catch { oClients.delete(client); }
+    }
+  }, 10000);
   heartbeat.unref();
   oUpdateTimer.unref();
   oServer.once('close', () => {

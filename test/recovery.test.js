@@ -7,6 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWeb } from '../web/server.js';
 import { createSession } from '../core/session.js';
+import { eventData } from '../providers/compatible.js';
 
 async function workbench(t, home, provider) {
   const { url, server } = await startWeb({ home, cwd: home, provider, model: 'fixture', port: 0, updateStatus: async () => null });
@@ -148,4 +149,36 @@ test('a long connection outage survives restart separately from the Babysit cred
   assert.equal(requests, 2);
   assert.deepEqual(done.messages.filter(m => m.role === 'user').map(m => m.content), ['Original task', 'Next task']);
   assert.equal(await session.activeTurn(), null);
+});
+
+test('eventData exits promptly when aborted on a stalled stream and steerPreview surfaces pending steer prompts', async t => {
+  const controller = new AbortController();
+  let cancelled = false;
+  const body = new ReadableStream({
+    start(ctrl) { ctrl.enqueue(new TextEncoder().encode('data: hello\n\n')); },
+    cancel() { cancelled = true; }
+  });
+  const seen = [];
+  for await (const chunk of eventData(body, () => {}, controller.signal)) {
+    seen.push(chunk);
+    controller.abort(new Error('sleep timeout'));
+  }
+  assert.deepEqual(seen, ['hello']);
+  assert.equal(cancelled, true);
+
+  const home = await mkdtemp(path.join(tmpdir(), 'thinloop-steer-preview-'));
+  const gate = Promise.withResolvers();
+  let turn = 0;
+  const { call, finished } = await workbench(t, home, { async *stream() {
+    turn++;
+    if (turn === 1) await gate.promise;
+    yield { textDelta: `Turn ${turn}` };
+  } });
+  const { id } = await call('send', { task: 'First' });
+  await call('send', { id, task: 'Steer prompt\nsecond line' });
+  const busy = await call('detail', { id });
+  assert.deepEqual(busy.steerPreview, ['Steer prompt']);
+  gate.resolve();
+  const done = await finished(id);
+  assert.deepEqual(done.steerPreview, []);
 });

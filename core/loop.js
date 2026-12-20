@@ -25,9 +25,17 @@ async function readCompletion(provider, request, { onSummary, onText, onRetry, o
     const attemptSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     let sText = '';
     let lastActivity = Date.now();
-    const onActivity = () => { lastActivity = Date.now(); };
+    let lastTick = lastActivity;
+    let wokeAt = 0;
+    const onActivity = () => { lastActivity = Date.now(); wokeAt = 0; };
     const watchdog = onRetry && setInterval(() => {
-      if (Date.now() - lastActivity >= 120000) controller.abort(new DOMException('Provider connection idle.', 'TimeoutError'));
+      const now = Date.now();
+      // A large wall-clock jump means the OS slept; abort a silent socket quickly after wake.
+      if (now - lastTick > 15000) wokeAt = now;
+      lastTick = now;
+      if (now - lastActivity >= 120000 || (wokeAt && now - wokeAt >= 15000 && lastActivity < wokeAt)) {
+        controller.abort(new DOMException('Provider connection idle.', 'TimeoutError'));
+      }
     }, 5000);
     try {
       const aCalls = [];
