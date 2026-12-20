@@ -7,10 +7,11 @@ export function expand(sValue) {
   });
 }
 
-export async function* eventData(oBody) {
+export async function* eventData(oBody, onActivity) {
   let sBuffer = '';
   let aData = [];
   for await (const sChunk of oBody.pipeThrough(new TextDecoderStream())) {
+    onActivity?.();
     sBuffer += sChunk;
     let iEnd;
     while ((iEnd = sBuffer.indexOf('\n')) !== -1) {
@@ -33,7 +34,7 @@ export function endpoint(sBase, sResource, bLocalOnly) {
 
 export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = false, headers = {}, effort, getKey = () => expand(process.env[apiKeyEnv] ?? '') }) {
   return {
-    async *stream({ messages, tools, signal }) {
+    async *stream({ messages, tools, signal, onActivity }) {
       const sKey = getKey();
       const oUrl = endpoint(apiBase, 'chat/completions', localOnly);
       const oResponse = await fetch(oUrl, {
@@ -45,7 +46,7 @@ export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = fals
       if (!oResponse.ok) throw new Error(`Provider HTTP ${oResponse.status}: ${(await oResponse.text()).replace(/\s+/g, ' ').slice(0, 300)}`);
       const oCalls = new Map();
       let sFinish;
-      for await (const sEvent of eventData(oResponse.body)) {
+      for await (const sEvent of eventData(oResponse.body, onActivity)) {
         if (sEvent.trim() === '[DONE]') break;
         const oChunk = JSON.parse(sEvent);
         if (oChunk.error) throw new Error(oChunk.error.message ?? 'Provider stream error');

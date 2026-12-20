@@ -15,7 +15,7 @@ import { runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.j
 import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
-import { runTurn } from '../core/loop.js';
+import { executeTurn } from '../core/loop.js';
 import { workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
 import { copilotAccount, copilotLogin } from '../providers/copilot.js';
@@ -50,7 +50,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     clearTimeout(oIdleTimer);
     oIdleTimer = setTimeout(() => {
       if (oClients.size) return;
-      if ([...oChats.values()].some(oChat => oChat.busy)) {
+      if ([...oChats.values()].some(oChat => oChat.busy || oChat.reconnect)) {
         scheduleShutdown(8000);
         return;
       }
@@ -92,10 +92,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function summary(oChat) {
     return { id: oChat.id, project: oChat.session.workspace, title: oChat.title, updated: oChat.updated,
       archived: archived.has(oChat.id),
-       busy: oChat.busy, runId: oChat.runId, babysit: oChat.babysit, status: oChat.busy ? (oChat.controller.signal.aborted ? 'Stopping' : 'Working') :
-        drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
-         oChat.stopped ? 'Stopped' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
-      queued: oChat.queue.length, steering: oChat.steer.length };
+      busy: oChat.busy, runId: oChat.runId, babysit: oChat.babysit, status: oChat.otherOwner ? 'Running in another workbench' :
+        oChat.busy ? (oChat.controller.signal.aborted ? 'Stopping' : 'Working') :
+        oChat.reconnect ? 'Waiting for connection' : drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
+        oChat.uncertain ? 'Needs input' : oChat.stopped ? 'Stopped' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
+      retryAt: oChat.reconnect?.retryAt, queued: oChat.queue.length, steering: oChat.steer.length };
   }
   const aSessionIds = await readdir(sSessions).catch(oError => {
     if (oError.code === 'ENOENT') return [];
@@ -121,15 +122,24 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         oChat.meter = meters.at(-1);
         oChat.cost = meters.every(m => Number.isFinite(m.estimatedUsd)) ? meters.reduce((sum, m) => sum + m.estimatedUsd, 0) : null;
       }
+      const marker = await oSession.activeTurn();
+      if (marker?.retryAt > Date.now()) oChat.reconnect = marker;
+      else if (marker) {
+        oChat.queue.push({ ...marker.task, recoveryId: marker.id });
+        startDrain(oChat);
+      }
     } catch (oError) { console.error(`Skipping session ${id}: ${oError.message}`); }
   }
   for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
   function appendLive(oChat, type, text, images = null) {
     oChat.sequence = (oChat.sequence ?? 0) + 1;
     const oLast = oChat.live.at(-1);
-    if (type === 'text' && oLast?.type === type) oLast.text += text;
+    if ((type === 'text' || type === 'summary') && oLast?.type === type) oLast.text += text;
     else oChat.live.push({ type, text, ...(images?.length && { images }) });
     publish({ id: oChat.id, type, text, sequence: oChat.sequence, ...(images?.length && { images }) });
+  }
+  function startDrain(chat) {
+    if (!chat.busy) void drain(chat).catch(error => { chat.error = error.message; publish({ type: 'refresh', id: chat.id }); });
   }
   async function drain(oChat) {
     oChat.controller = new AbortController();
@@ -139,45 +149,67 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     oChat.busy = true;
     try {
       while (oChat.queue.length) {
-        const { task: sTask, userContent, selection, shell, resume, ephemeral } = oChat.queue.shift();
+        const { recoveryId, ...task } = oChat.queue.shift();
+        const { task: sTask, userContent, selection, shell, ephemeral } = task;
         let paused = false;
         oChat.live = [];
         oChat.error = '';
+        oChat.uncertain = false;
         try {
           oChat.base = await oChat.session.read();
-          appendLive(oChat, 'user', sTask, userContent?.images);
+          if (recoveryId) appendLive(oChat, 'recovery', 'Resuming interrupted turn');
+          else appendLive(oChat, 'user', sTask, userContent?.images);
           publish({ type: 'refresh', id: oChat.id });
           const bFixed = provider && selection.provider === registry.default.provider && selection.model === registry.default.model;
-          if (shell) {
-            oChat.needsInput = false;
-            await oChat.session.turn(async () => {
-              await oChat.session.append([{ role: 'user', content: sTask }]);
+          const reply = await oChat.session.workbenchTurn(task, recoveryId, async ({ resume, beforeShell }) => {
+            oChat.otherOwner = null;
+            if (shell) {
+              const messages = [{ role: 'user', content: sTask }];
               try {
-                const result = await runShell({ command: sTask.slice(1), timeoutMs: 120000 }, oChat.session, backend, signal);
-                await oChat.session.append([{ role: 'assistant', content: JSON.stringify(result, null, 2) }]);
+                const result = await runShell({ command: sTask.slice(1), timeoutMs: 120000 }, oChat.session, backend, signal, beforeShell);
+                messages.push({ role: 'assistant', content: JSON.stringify(result, null, 2) });
               } finally {
-                if (signal.aborted) await oChat.session.append([{ role: 'assistant', content: 'Stopped by user.' }]);
+                if (signal.aborted) messages.push({ role: 'assistant', content: 'Stopped by user.' });
+                await oChat.session.append(messages);
+              }
+              return '';
+            }
+            return executeTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend, beforeShell, signal,
+              onRetry: async (attempt, limit) => {
+                oChat.base = await oChat.session.read();
+                oChat.live = [];
+                appendLive(oChat, 'recovery', `Reconnecting to model · attempt ${attempt} of ${limit}`);
+                publish({ type: 'refresh', id: oChat.id });
+              },
+              onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
+              onSummary: s => appendLive(oChat, 'summary', s),
+              onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
+              onMeter: o => {
+                oChat.meter = o;
+                oChat.cost = Number.isFinite(oChat.cost) && Number.isFinite(o.estimatedUsd) ? oChat.cost + o.estimatedUsd : null;
+              },
+              takeSteering: () => {
+                const aTasks = oChat.steer.splice(0);
+                aTasks.forEach(o => appendLive(oChat, 'user', o.content ?? o, o.images));
+                return aTasks;
               }
             });
-          } else {
-            const reply = await runTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend, signal,
-            onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
-            onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
-            onMeter: o => {
-              oChat.meter = o;
-              oChat.cost = Number.isFinite(oChat.cost) && Number.isFinite(o.estimatedUsd) ? oChat.cost + o.estimatedUsd : null;
-            },
-            takeSteering: () => {
-              const aTasks = oChat.steer.splice(0);
-              aTasks.forEach(o => appendLive(oChat, 'user', o.content ?? o, o.images));
-              return aTasks;
-            }
           });
-            oChat.needsInput = /\?\s*$/.test(reply);
-          }
+          oChat.otherOwner = null;
+          oChat.needsInput = /\?\s*$/.test(reply ?? '');
         } catch (oError) {
-          if (!signal.aborted) oChat.error = oError.message;
-          if (!signal.aborted && oChat.babysit && /429|402|quota|usage.limit|credits exhausted/i.test(oError.message)) {
+          if (recoveryId && oError.code === 'TURN_BUSY') {
+            oChat.otherOwner = recoveryId;
+            break;
+          }
+          oChat.error = oError.message;
+          oChat.otherOwner = null;
+          oChat.uncertain = oError.code === 'UNCERTAIN_COMMAND';
+          if (oError.code === 'RETRY_LATER') {
+            oChat.reconnect = await oChat.session.activeTurn();
+            paused = true;
+          } else if (oChat.uncertain) paused = true;
+          else if (!signal.aborted && oChat.babysit && /429|402|quota|usage.limit|credits exhausted/i.test(oError.message)) {
             const account = (await usage(true)).find(row => row.id === selection.provider);
             const empty = account?.windows.filter(w => w.remaining === 0) ?? [];
             if (!signal.aborted && oChat.babysit && (empty.length || /quota|usage.limit|credits exhausted/i.test(oError.message))) {
@@ -193,7 +225,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (signal.aborted) {
           oChat.stopped = true;
           oChat.error = '';
-          if (paused) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === oChat.id)));
+          if (oChat.reconnect) {
+            await oChat.session.cancelRetry(oChat.reconnect.id);
+            oChat.reconnect = null;
+          } else if (paused && !oChat.uncertain) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === oChat.id)));
           break;
         }
         oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task: task.content ?? task, userContent: typeof task === 'string' ? undefined : task, selection })));
@@ -334,7 +369,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'undo' && oChat) {
       if (oChat.busy) throw new Error('Wait for the current turn before undoing it.');
       await oChat.session.undo();
-      oChat.error = ''; oChat.meter = null;
+      oChat.error = ''; oChat.meter = null; oChat.reconnect = null; oChat.uncertain = false; oChat.needsInput = false;
       publish({ type: 'refresh', id: oChat.id });
       return { notice: 'Previous conversation context restored.' };
     }
@@ -352,7 +387,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'index' });
       return summary(oChat);
     });
-    if (oBody.action === 'detail' && oChat) return { ...summary(oChat), messages: oChat.base ?? await oChat.session.read(), live: oChat.live, sequence: oChat.sequence ?? 0, meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, error: oChat.error };
+    if (oBody.action === 'detail' && oChat) return { ...summary(oChat), messages: oChat.base ?? await oChat.session.read(), live: oChat.live, sequence: oChat.sequence ?? 0, meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, error: oChat.error, uncertain: oChat.uncertain };
     if (oBody.action === 'system-prompt') {
       return { prompt: await readFile(new URL('../prompt.md', import.meta.url), 'utf8') };
     }
@@ -445,6 +480,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { trusted: oBody.value };
     }
     if (oBody.action !== 'send') return workspaceAction(sProject, oBody);
+    if (oChat?.otherOwner) throw new Error('This turn is running in another workbench.');
     if (oBody.id && !oChat) throw new Error('Unknown conversation.');
     let sTask = oBody.task?.trim();
     if (!sTask) throw new Error('Enter a message.');
@@ -543,10 +579,15 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     const oUser = { content: sTask, ...(aImages.length && { images: aImages }) };
     if (oChat.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
+    if (oChat.reconnect) {
+      // Preserve the outstanding turn when the user sends more work during a long outage.
+      oChat.queue.unshift({ ...oChat.reconnect.task, recoveryId: oChat.reconnect.id });
+      oChat.reconnect = null;
+    }
     if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(aImages.length ? oUser : sTask);
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
     else oChat.queue.push({ task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral });
-    if (!oChat.busy) void drain(oChat).catch(error => { oChat.error = error.message; publish({ type: 'refresh', id: oChat.id }); });
+    startDrain(oChat);
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);
   }
@@ -636,8 +677,26 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (dispatching) return;
     dispatching = true;
     try {
+      for (const chat of oChats.values()) {
+        if (!chat.busy && chat.reconnect?.retryAt <= Date.now()) {
+          const marker = chat.reconnect;
+          chat.reconnect = null;
+          chat.queue.unshift({ ...marker.task, recoveryId: marker.id });
+          startDrain(chat);
+        }
+        if (!chat.otherOwner || chat.busy) continue;
+        const marker = await chat.session.activeTurn();
+        if (marker) {
+          chat.queue.unshift({ ...marker.task, recoveryId: marker.id });
+          startDrain(chat);
+        } else {
+          chat.otherOwner = null;
+          publish({ type: 'refresh', id: chat.id });
+        }
+      }
       for (const draft of drafts.filter(d => d.runAt && d.runAt <= Date.now())) {
-        if (oChats.get(draft.id)?.busy) continue;
+        const chat = oChats.get(draft.id);
+        if (chat?.busy || chat?.uncertain || chat?.otherOwner || chat?.reconnect) continue;
         if (draft.waiting) {
           const account = (await usage()).find(row => row.id === draft.provider);
           if (account?.windows.some(w => w.remaining === 0)) continue;

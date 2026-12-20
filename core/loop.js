@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { runShell, shellTool } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
 
@@ -6,7 +7,56 @@ export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
 }
 
-async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onTool, onMeter, onResult, takeSteering, signal }) {
+function transientStreamError(error) {
+  if (/\b(?:quota|credits exhausted|usage.limit|402|429)\b/i.test(error.message)) return false;
+  const code = error.cause?.code ?? error.code;
+  return ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'EAI_AGAIN', 'ENOTFOUND',
+    'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT'].includes(code) ||
+    error.name === 'TimeoutError' || (!code && /^(fetch failed|terminated)$/.test(error.message)) ||
+    /^(Responses stream interrupted\.|Incomplete completion: stream interrupted)$/.test(error.message) ||
+    /^(?:Provider|Responses) HTTP (?:408|500|502|503|504)\b/.test(error.message);
+}
+
+// Retry only inference, before any tool calls from this response are dispatched.
+async function readCompletion(provider, request, { onSummary, onText, onRetry, onStoppedText, signal }) {
+  const backoff = [2000, 8000, 30000];
+  for (let attempt = 0; ; attempt++) {
+    const controller = new AbortController();
+    const attemptSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    let sText = '';
+    let lastActivity = Date.now();
+    const onActivity = () => { lastActivity = Date.now(); };
+    const watchdog = onRetry && setInterval(() => {
+      if (Date.now() - lastActivity >= 120000) controller.abort(new DOMException('Provider connection idle.', 'TimeoutError'));
+    }, 5000);
+    try {
+      const aCalls = [];
+      let oUsage;
+      attemptSignal.throwIfAborted();
+      for await (const event of provider.stream({ ...request, signal: attemptSignal, onActivity })) {
+        attemptSignal.throwIfAborted();
+        onActivity();
+        if (event.summaryDelta) onSummary?.(event.summaryDelta);
+        if (event.textDelta) { sText += event.textDelta; onText(event.textDelta); }
+        if (event.toolCall) aCalls.push(event.toolCall);
+        if (event.usage) oUsage = event.usage;
+      }
+      attemptSignal.throwIfAborted();
+      return { aCalls, sText, oUsage };
+    } catch (error) {
+      if (signal?.aborted) {
+        if (sText) await onStoppedText(sText);
+        throw signal.reason;
+      }
+      if (!onRetry || !(controller.signal.aborted || transientStreamError(error))) throw error;
+      if (attempt >= backoff.length) throw Object.assign(new Error('Model connection still unavailable.', { cause: error }), { code: 'RETRY_LATER' });
+    } finally { clearInterval(watchdog); }
+    await onRetry(attempt + 1, backoff.length);
+    await delay(backoff[attempt], undefined, { signal });
+  }
+}
+
+export async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, takeSteering, signal }) {
   const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
@@ -49,30 +99,13 @@ async function executeTurn({ session, provider, task, userContent = null, resume
           ] }
         : oMessage);
       iContextBytes = Buffer.byteLength(JSON.stringify(aWire));
-      const aCalls = [];
-      let sText = '';
-      let oUsage;
-      try {
-        signal?.throwIfAborted();
-        for await (const oEvent of provider.stream({ messages: aWire, tools: [tool], signal })) {
-          signal?.throwIfAborted();
-          if (oEvent.textDelta) {
-            sText += oEvent.textDelta;
-            onText(oEvent.textDelta);
-          }
-          if (oEvent.toolCall) aCalls.push(oEvent.toolCall);
-          if (oEvent.usage) oUsage = oEvent.usage;
-        }
-        signal?.throwIfAborted();
-      } catch (error) {
-        if (signal?.aborted && sText) await session.append([{ role: 'assistant', content: sText }]);
-        throw error;
-      } finally {
-        if (Number.isFinite(oUsage?.prompt_tokens) && Number.isFinite(oUsage?.completion_tokens)) {
-          iInput += oUsage.prompt_tokens;
-          iOutput += oUsage.completion_tokens;
-        } else bUsageKnown = false;
-      }
+      const { aCalls, sText, oUsage } = await readCompletion(provider, { messages: aWire, tools: [tool], showSummary: Boolean(onSummary) },
+        { onSummary, onText, signal, onStoppedText: content => session.append([{ role: 'assistant', content }]),
+          onRetry: onRetry && (async (...args) => { bUsageKnown = false; await onRetry(...args); }) });
+      if (Number.isFinite(oUsage?.prompt_tokens) && Number.isFinite(oUsage?.completion_tokens)) {
+        iInput += oUsage.prompt_tokens;
+        iOutput += oUsage.completion_tokens;
+      } else bUsageKnown = false;
       const aBatch = [{ role: 'assistant', content: sText || null, ...(aCalls.length && { tool_calls: aCalls }) }];
       for (const oCall of aCalls) {
         let oResult;
@@ -81,7 +114,7 @@ async function executeTurn({ session, provider, task, userContent = null, resume
           if (oCall.function.name !== tool.function.name) throw new Error(`Unknown tool: ${oCall.function.name}`);
           const oArgs = JSON.parse(oCall.function.arguments);
           onTool(oArgs.command);
-          oResult = await runShell(oArgs, session, backend, signal);
+          oResult = await runShell(oArgs, session, backend, signal, beforeShell && ((command, jobId) => beforeShell(command, jobId, aBatch)));
         } catch (oError) {
           oResult = { error: oError.message };
         }
@@ -98,6 +131,7 @@ async function executeTurn({ session, provider, task, userContent = null, resume
     }
     bFinished = true;
   } catch (error) {
+    bUsageKnown = false;
     if (signal?.aborted) await session.append([{ role: 'assistant', content: 'Stopped by user.' }]);
     throw error;
   } finally {

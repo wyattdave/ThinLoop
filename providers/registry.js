@@ -88,7 +88,9 @@ export function providerRegistry(oOptions, sHome = harnessHome) {
       const o = profile(provider);
       if (provider === 'copilot') return oCopilot.build(model, effort);
       if (provider === 'opencode-go') return oGo.build(model, effort);
-      if (provider === 'openai-responses') return responsesProvider(model, () => credentials(sHome), { effort });
+      if (provider === 'openai-responses') return responsesProvider(model, () => credentials(sHome), {
+        effort, supportsSummary: Boolean(effort || o.levels[model]?.length)
+      });
       return compatibleProvider({ apiBase: o.base, getKey: () => key(o), model, effort });
     }
   };

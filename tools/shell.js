@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { open, mkdir, writeFile } from 'node:fs/promises';
+import { open, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +36,13 @@ async function preview(sFile) {
   }
 }
 
-export async function runShell({ command, timeoutMs, background = false }, oSession, oBackend, signal) {
+export async function savedJobResult(sJob) {
+  const status = JSON.parse(await readFile(path.join(sJob, 'status.json'), 'utf8'));
+  return { jobDirectory: sJob, ...status, stdout: await preview(path.join(sJob, 'stdout.txt')),
+    stderr: await preview(path.join(sJob, 'stderr.txt')) };
+}
+
+export async function runShell({ command, timeoutMs, background = false }, oSession, oBackend, signal, beforeLaunch) {
   signal?.throwIfAborted();
   if (typeof command !== 'string' || !command.trim() || typeof background !== 'boolean' ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
@@ -47,6 +53,7 @@ export async function runShell({ command, timeoutMs, background = false }, oSess
   oBackend ??= await resolveShell();
   const bBash = oBackend.kind === 'bash';
   await writeFile(path.join(sJob, bBash ? 'command.sh' : 'command.ps1'), bBash ? command.replace(/\r\n/g, '\n') : `\uFEFF${command}`);
+  await beforeLaunch?.(command, path.basename(sJob));
   if (background) {
     signal?.throwIfAborted();
     const oChild = spawn(process.execPath, [sWorker, sJob, String(timeoutMs), oBackend.kind, oBackend.executable], {

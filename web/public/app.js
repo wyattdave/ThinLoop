@@ -315,6 +315,7 @@ function layout() {
   if (bSettings) byId('crumb').textContent = 'Settings';
   byId('welcome').hidden = Boolean(sId);
   byId('thread').hidden = !sId;
+  if (!oDetail?.busy) byId('activity').hidden = true;
   byId('canvas').classList.toggle('active', Boolean(sId));
   byId('task').placeholder = !sProject ? 'Choose a project folder to start…' :
     oDetail?.busy ? 'Steer this turn, or Ctrl+Enter to queue…' : 'Ask anything about your workspace…';
@@ -460,22 +461,46 @@ function scrollThread(eCanvas, eThread) {
   eCanvas.scrollTop = eCanvas.scrollHeight;
   eThread.scrollTop = eThread.scrollHeight;
 }
+function showActivity(type, text = '') {
+  const labels = { user: 'Waiting for model', summary: 'Model summary', command: 'Running shell command', result: 'Waiting for model', text: 'Writing reply' };
+  const label = type === 'recovery' ? text : labels[type];
+  if (!label) return;
+  const summary = byId('activitySummary');
+  if (type === 'summary') summary.append(document.createTextNode(text));
+  else if (summary.firstChild) summary.replaceChildren();
+  if (byId('activityLabel').textContent !== label) byId('activityLabel').textContent = label;
+  byId('activity').hidden = false;
+}
+function displayCommand(eThread, sCommand) {
+  let group = eThread.lastElementChild;
+  if (!group?.matches('details.shellGroup')) {
+    group = element('details');
+    group.className = 'shellGroup';
+    group.append(element('summary'));
+    eThread.append(group);
+  }
+  group.append(element('pre', sCommand));
+  const count = group.childElementCount - 1;
+  group.firstElementChild.textContent = count === 1 ? '1 shell command' : `${count} shell commands`;
+}
 function display(sType, sText, bContinue = false, oImages = null) {
   const eThread = byId('thread');
   const eCanvas = byId('canvas');
   // Model shell activity stays in the conversation thread; the terminal
   // panel is the user's own PowerShell session and stays clean.
-  if (sType === 'result') return;
+  if (sType === 'result' || sType === 'summary' || sType === 'recovery') return;
   if (sType === 'user' && !sText.trim() && !(oImages ?? []).length) return;
   const eLast = eThread.lastElementChild;
   const bScroll = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
-  if (bContinue && eLast?.dataset.type === sType && sType === 'text') {
+  if (sType === 'command') {
+    displayCommand(eThread, sText);
+  } else if (bContinue && eLast?.dataset.type === sType && sType === 'text') {
     eLast.dataset.raw = (eLast.dataset.raw || '') + sText;
     renderMarkdown(eLast.lastElementChild, eLast.dataset.raw);
   } else {
     const eArticle = element('article');
     eArticle.dataset.type = sType;
-    const eContent = element(sType === 'command' ? 'pre' : 'div');
+    const eContent = element('div');
     if (sType === 'user' && oImages?.length) {
       const eStrip = element('div');
       eStrip.className = 'sentImages';
@@ -494,7 +519,7 @@ function display(sType, sText, bContinue = false, oImages = null) {
       eArticle.dataset.raw = sText;
       renderMarkdown(eContent, sText);
     } else eContent.textContent = sText;
-    eArticle.append(element('strong', { user: 'YOU', command: 'SHELL', text: 'THINLOOP' }[sType]), eContent);
+    eArticle.append(element('strong', { user: 'YOU', text: 'THINLOOP' }[sType]), eContent);
     eThread.append(eArticle);
   }
   if (bScroll) {
@@ -510,6 +535,7 @@ async function detail() {
   if (!id) return;
   const oNew = await api('detail');
   if (id !== sId || (oDetail?.id === id && oDetail.sequence > oNew.sequence)) return;
+  const openGroups = oDetail?.id === id ? [...byId('thread').querySelectorAll('.shellGroup')].map(group => group.open) : [];
   oDetail = oNew;
   drawUsage(usageRows);
   byId('thread').replaceChildren(); byId('output').textContent = '';
@@ -522,10 +548,18 @@ async function detail() {
       display('command', sArgs);
     }
   });
-  oDetail.live.forEach(o => display(o.type, o.text, false, o.images));
+  byId('activitySummary').replaceChildren();
+  if (oDetail.busy) showActivity('user');
+  oDetail.live.forEach(o => {
+    display(o.type, o.text, false, o.images);
+    if (oDetail.busy) showActivity(o.type, o.text);
+  });
+  if (oDetail.uncertain) byId('thread').append(element('pre', oDetail.error));
+  byId('thread').querySelectorAll('.shellGroup').forEach((group, i) => { group.open = Boolean(openGroups[i]); });
   const m = oDetail.meter;
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
-  byId('meter').textContent = oDetail.error || (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
+  byId('meter').textContent = oDetail.retryAt ? `Waiting for connection · retry at ${new Date(oDetail.retryAt).toLocaleTimeString()}` :
+    oDetail.error || (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
 }
@@ -1745,6 +1779,7 @@ async function events() {
           if (o.type === 'refresh' || o.type === 'index') {
             await index(); if (o.id === sId) await detail();
           } else if (o.id === sId && oDetail && o.sequence > oDetail.sequence) {
+            if (oDetail.busy) showActivity(o.type, o.text);
             display(o.type, o.text, o.type === 'text', o.images); oDetail.sequence = o.sequence;
           }
         }
