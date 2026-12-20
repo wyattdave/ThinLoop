@@ -113,6 +113,8 @@ Type `/` at the start of a prompt to filter skills and commands, or `@` to filte
 
 The Windows Start Menu shortcut reopens the workbench that owns a running turn. Closing the last window lets active and queued turns finish before automatic shutdown.
 
+While a conversation is running, **■ Stop** in its composer cancels the model response or foreground shell command and clears that conversation’s queued and steering messages. You can then send another message in the same thread. Already completed actions and previously detached background jobs are unaffected.
+
 Composer prefixes: `/<skill-name>` loads a skill, `!command` runs the workspace shell directly, `@path` attaches a file or folder listing, `@diff` attaches Git changes, `#rule` saves a project memory, `/mcp` lists configured MCP prompts.
 
 ## CLI usage

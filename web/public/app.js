@@ -305,6 +305,10 @@ async function index() {
   checkSelectedProvider();
 }
 function layout() {
+  const stop = byId('stopTurn');
+  stop.hidden = !oDetail?.busy || oDetail.id !== sId;
+  stop.disabled = oDetail?.status === 'Stopping';
+  stop.textContent = stop.disabled ? 'Stopping…' : '■ Stop';
   byId('canvas').hidden = bSettings;
   byId('settingsView').hidden = !bSettings;
   byId('back').hidden = !bSettings;
@@ -521,7 +525,7 @@ async function detail() {
   oDetail.live.forEach(o => display(o.type, o.text, false, o.images));
   const m = oDetail.meter;
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
-  byId('meter').textContent = oDetail.error || (oDetail.busy ? `Working · ${oDetail.queued} queued · ${oDetail.steering} steering` :
+  byId('meter').textContent = oDetail.error || (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
 }
@@ -785,6 +789,11 @@ async function send(bQueue) {
   } finally { bSending = false; }
 }
 byId('composer').onsubmit = oEvent => { oEvent.preventDefault(); send(false).catch(o => notice(o.message)); };
+listen(byId('stopTurn'), 'click', async () => {
+  if (!oDetail?.busy || oDetail.id !== sId) return;
+  await api('stop', { runId: oDetail.runId });
+  await detail();
+});
 listen(byId('babysit'), 'change', async () => {
   if (sId && !draftKey) {
     try { await api('babysit', { babysit: byId('babysit').checked }); }

@@ -15,6 +15,52 @@ import { startMenuShortcut } from '../web/startmenu.js';
 
 const exec = promisify(execFile);
 
+test('Stop interrupts a stream or foreground shell, drops queued work and allows a new turn', { timeout: 20000 }, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-stop-'));
+  const streaming = Promise.withResolvers();
+  const provider = { async *stream({ signal, messages }) {
+    if (messages.at(-1).content === 'again') { yield { textDelta: 'Finished.' }; return; }
+    yield { textDelta: 'Partial answer' };
+    streaming.resolve();
+    await delay(30000, null, { signal });
+  } };
+  const { server, url } = await startWeb({ home, cwd: home, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(home, { recursive: true, force: true }); });
+  async function api(action, fields) {
+    const response = await fetch(new URL('/api', url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: home, ...fields }) });
+    const data = await response.json();
+    assert.equal(response.status, 200, data.error);
+    return data;
+  }
+  async function until(check) {
+    for (let i = 0; i < 200; i++) {
+      const value = await check();
+      if (value) return value;
+      await delay(25);
+    }
+    assert.fail('Timed out waiting for conversation');
+  }
+  const { id, runId } = await api('send', { task: 'start' });
+  await streaming.promise;
+  await api('send', { id, task: 'queued', queue: true });
+  await api('send', { id, task: 'steering' });
+  await api('stop', { id, runId });
+  const idle = () => until(async () => { const chat = await api('detail', { id }); return !chat.busy && chat; });
+  const stopped = await idle();
+  assert.equal(stopped.status, 'Stopped');
+  assert.equal(stopped.meter.status, 'stopped');
+  assert.deepEqual(stopped.messages.slice(-3).map(o => o.content), ['start', 'Partial answer', 'Stopped by user.']);
+  const shell = await api('send', { id, task: '!powershell.exe -NoProfile -Command "Set-Content running.txt ready; Start-Sleep -Seconds 30"' });
+  await until(() => stat(path.join(home, 'running.txt')).then(() => true, () => false));
+  assert.equal((await api('stop', { id, runId })).status, 'Working'); // stale click from another tab
+  await api('stop', { id, runId: shell.runId });
+  const interrupted = await idle();
+  assert.equal(JSON.parse(interrupted.messages.at(-2).content).stopped, true);
+  await api('send', { id, task: 'again' });
+  assert.equal((await idle()).messages.at(-1).content, 'Finished.');
+});
+
 test('web workbench streams, steers the current turn and queues a separate metered turn', async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-web-'));
   t.after(() => rm(sHome, { recursive: true, force: true }));
