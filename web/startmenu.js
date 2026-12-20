@@ -22,8 +22,7 @@ export function hiddenScriptPath(sHome = harnessHome) {
 // A Start Menu icon that launches the harness with no console at all:
 // the shortcut runs a tiny VBScript through wscript (a GUI-subsystem binary,
 // so nothing ever appears in the taskbar), which starts the server hidden.
-// The server runs with --stop-when-closed, so closing the web UI window
-// stops it again.
+// The workbench owns one persistent listener per user.
 export async function startMenuShortcut(mode = 'create', { home = harnessHome, menuPath = shortcutPath(),
   scriptPath = hiddenScriptPath(home), browser, desktop = false, desktopPath, run = exec, where = exec } = {}) {
   if (process.platform !== 'win32') throw new Error('Start Menu shortcuts require Windows.');
@@ -48,7 +47,7 @@ export async function startMenuShortcut(mode = 'create', { home = harnessHome, m
     // shims can actually execute here, and never a copy from the npx cache.
     const sInstalled = stdout.trim().split(/\r?\n/).find(sLine =>
       /\.(cmd|bat|exe)$/i.test(sLine) && !/[\\/]_npx[\\/]/i.test(sLine));
-    if (sInstalled) sCommand = `"${sInstalled}" web --stop-when-closed`;
+    if (sInstalled) sCommand = `"${sInstalled}" web --workbench`;
   } catch { /* Not installed globally. */ }
   // Never bake an npx command into the shortcut: npx reuses its local cache
   // without re-checking the registry, so the shortcut would keep launching

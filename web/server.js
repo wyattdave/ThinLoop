@@ -563,6 +563,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (!row || (oBody.runAt && (row.runAt !== oBody.runAt || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
       return rows.filter(row => row.key !== oBody.key);
     }
+    if (oChat?.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
     if (!oChat) {
       oChat = await serializeMutation(async () => {
         const bHidden = hiddenProjects.has(sProject);
@@ -590,7 +591,17 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       });
     } else {
       if (typeof oBody.babysit === 'boolean' && oBody.babysit !== oChat.babysit) await setBabysit(oChat, oBody.babysit);
-      if (oBody.key) await editDrafts(removeSentDraft);
+      if (oBody.key) await serializeMutation(async () => {
+        let remaining;
+        await updateConfig(home, config => {
+          config.drafts = remaining = removeSentDraft(config.drafts ?? []);
+          config.archived = (config.archived ?? []).filter(id => id !== oChat.id);
+          config.hiddenProjects = (config.hiddenProjects ?? []).filter(project => project !== sProject);
+        });
+        drafts = remaining;
+        archived.delete(oChat.id);
+        hiddenProjects.delete(sProject);
+      });
     }
     if (!oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id)) {
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
@@ -752,11 +763,16 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   timer.unref();
   void refreshUpdate();
   const oUpdateTimer = setInterval(() => { void refreshUpdate(); }, 3600000);
+  const heartbeat = setInterval(() => {
+    for (const client of oClients) if (!client.writableNeedDrain) client.write(': heartbeat\n\n');
+  }, 15000);
+  heartbeat.unref();
   oUpdateTimer.unref();
   oServer.once('close', () => {
     oLan.close();
     clearInterval(timer);
     clearInterval(oUpdateTimer);
+    clearInterval(heartbeat);
     clearTimeout(oIdleTimer);
   });
   if (lan) {

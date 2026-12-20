@@ -83,7 +83,8 @@ byId('closeDialog').onclick = closeDialog;
 async function api(action, oFields = {}) {
   const oResponse = await fetch('/api', { method: 'POST', headers: {
     ...(sToken && { Authorization: `Bearer ${sToken}` }), 'Content-Type': 'application/json'
-  }, body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
+  }, signal: ['state', 'detail'].includes(action) ? AbortSignal.timeout(20000) : undefined,
+    body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
   if (oResponse.status === 401) { location.replace('/pair'); throw new Error('Device pairing required.'); }
   if (oResponse.status === 403) throw new Error('This request is not allowed from this window.');
   const oData = await oResponse.json().catch(() => { throw new Error(`Request failed (HTTP ${oResponse.status}).`); });
@@ -295,8 +296,14 @@ function renderIndex() {
   renderPicker();
   if (!bSettings) byId('crumb').textContent = [basename(sProject), oState.chats.find(o => o.id === sId)?.title || 'New conversation'].filter(Boolean).join('  /  ');
 }
+let iStateRequest = 0;
+let iRenderedState = 0;
 async function index() {
-  oState = await api('state');
+  const iRequest = ++iStateRequest;
+  const state = await api('state');
+  if (iRequest < iRenderedState) return;
+  iRenderedState = iRequest;
+  oState = state;
   byId('settings').disabled = false;
   byId('shutdown').hidden = !canManageServer();
   sProject ||= oState.projects[0] ?? '';
@@ -803,6 +810,7 @@ async function send(bQueue) {
   if (!sProject) throw new Error('Choose a project folder first.');
   bSending = true;
   try {
+    if (oSavingDraft) throw new Error('Wait for the draft to finish saving before sending.');
     const key = draftKey;
     if (await localCommand(sText.trim())) {
       if (key) await api('discard-draft', { key });
@@ -812,13 +820,14 @@ async function send(bQueue) {
     const oProfile = currentProfile();
     if (oProfile && !model) throw new Error('Select a model in Settings first.');
     const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
-    const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key: draftKey, ...(aImages.length && { images: aImages }) });
+    const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key, ...(aImages.length && { images: aImages }) });
     draftKey = ''; draftRunAt = null; renderScheduleButton();
     if (eTask.value === sText) eTask.value = '';
     aAttachments = [];
     renderAttachments();
     if (oReply.notice) { dialog('Workbench', element('pre', oReply.notice)); return; }
     await index();
+    if (key) mailbox('Inbox');
     await selectChat(oReply.id, false);
     if (!byId('canvas').classList.contains('centerFocus')) eTask.focus();
   } finally { bSending = false; }
@@ -868,10 +877,20 @@ listen(byId('project'), 'click', async () => {
   if (!project) return;
   await index();
   const sDraft = byId('task').value;
+  const key = draftKey, runAt = draftRunAt, images = aAttachments, babysit = byId('babysit').checked;
   await reset(project, false);
   byId('task').value = sDraft;
+  draftKey = key; draftRunAt = runAt; aAttachments = images; byId('babysit').checked = babysit;
+  renderScheduleButton(); renderAttachments();
 });
+let oSavingDraft;
 async function saveDraft(runAt = null) {
+  if (bSending) throw new Error('Wait for the message to finish sending.');
+  if (oSavingDraft) return oSavingDraft;
+  oSavingDraft = persistDraft(runAt);
+  try { await oSavingDraft; } finally { oSavingDraft = null; }
+}
+async function persistDraft(runAt) {
   const result = await api('draft', { key: draftKey, task: byId('task').value, provider: byId('provider').value,
     model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, runAt, images: attachmentUrls() });
   draftKey = result.key;
@@ -1786,18 +1805,33 @@ for (const eTab of byId('tabs').children) listen(eTab, 'click', () => showPanel(
 byId('closePanel').onclick = () => { byId('panel').hidden = true; };
 listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab) : byId('closePanel').click());
 
-const oWindowConnection = new AbortController();
-window.addEventListener('pagehide', () => oWindowConnection.abort(), { once: true });
+let bWindowClosed = false;
+let oStream;
+let iLastEvent = 0;
+window.addEventListener('pagehide', () => { bWindowClosed = true; oStream?.abort(); }, { once: true });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+function checkConnection() {
+  if (!document.hidden && Date.now() - iLastEvent > 45000) oStream?.abort();
+}
+document.addEventListener('visibilitychange', checkConnection);
+window.addEventListener('focus', checkConnection);
+window.addEventListener('online', () => oStream?.abort());
+setInterval(checkConnection, 10000);
 async function events() {
-  while (!oWindowConnection.signal.aborted) {
+  let iRetry = 500;
+  while (!bWindowClosed) {
+    oStream = new AbortController();
+    iLastEvent = Date.now();
     try {
-      const oResponse = await fetch('/events', { signal: oWindowConnection.signal, headers: sToken ? { Authorization: `Bearer ${sToken}` } : {} });
+      const oResponse = await fetch('/events', { signal: oStream.signal, headers: sToken ? { Authorization: `Bearer ${sToken}` } : {} });
       if (oResponse.status === 401) { location.replace('/pair'); return; }
       if (!oResponse.ok) throw new Error('Local connection unavailable.');
-      await index(); await detail();
+      await index(); await detail(); layout();
+      byId('connectionStatus').hidden = true;
+      iRetry = 500;
       let sBuffer = '';
       for await (const sChunk of oResponse.body.pipeThrough(new TextDecoderStream())) {
+        iLastEvent = Date.now();
         sBuffer += sChunk;
         let iEnd;
         while ((iEnd = sBuffer.indexOf('\n\n')) !== -1) {
@@ -1813,8 +1847,14 @@ async function events() {
           }
         }
       }
-    } catch (oError) { notice(oError.message); }
-    await new Promise(resolve => setTimeout(resolve, 1500));
+    } catch { /* Retry a lost connection without discarding the composer. */ }
+    finally { oStream.abort(); }
+    if (bWindowClosed) return;
+    const eStatus = byId('connectionStatus');
+    eStatus.textContent = 'Reconnecting to ThinLoop… If the server was stopped, reopen the ThinLoop shortcut.';
+    eStatus.hidden = false;
+    await new Promise(resolve => setTimeout(resolve, iRetry));
+    iRetry = Math.min(5000, iRetry * 2);
   }
 }
 function percent(value) { return value == null ? 'Unknown' : `${Number(value.toFixed(1))}%`; }
@@ -1836,5 +1876,6 @@ async function refreshUsage() {
 }
 byId('canvas').classList.toggle('centerFocus', localStorage.getItem('thinloop.center') === 'true');
 byId('creditSummary').onclick = () => showPanel('Usage');
-try { await index(); layout(); void events(); void refreshUsage().catch(() => {}); setInterval(() => refreshUsage().catch(() => {}), 60000); }
-catch (oError) { dialog('Workbench connection', element('p', oError.message)); }
+void events();
+void refreshUsage().catch(() => {});
+setInterval(() => refreshUsage().catch(() => {}), 60000);

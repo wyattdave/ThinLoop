@@ -353,7 +353,7 @@ test('Start Menu shortcut launches the web UI hidden and can be removed', { skip
   const oResult = await startMenuShortcut('create', { ...oPaths, desktop: true, browser: 'chrome',
     where: async () => ({ stdout: `C:\\cache\\_npx\\fixture\\thinloop.cmd\r\n${sShim.slice(0, -4)}\r\n${sShim}\r\n` }) });
   assert.equal(oResult.created, true);
-  assert.equal(oResult.command, `"${sShim}" web --stop-when-closed --browser=chrome`);
+  assert.equal(oResult.command, `"${sShim}" web --workbench --browser=chrome`);
   assert.equal(JSON.parse(await readFile(path.join(sHome, 'config.json'))).browser, 'chrome');
   assert.deepEqual(await readFile(desktopPath), await readFile(sMenu));
   assert.deepEqual(await readFile(path.join(sHome, 'thinloop.ico')), await readFile(new URL('../assets/thinloop.ico', import.meta.url)));
@@ -367,7 +367,7 @@ test('Start Menu shortcut launches the web UI hidden and can be removed', { skip
     if (await stat(sMarker).then(() => true, () => false)) break;
     await delay(50);
   }
-  assert.equal((await readFile(sMarker, 'utf8')).trim(), 'web --stop-when-closed --browser=chrome');
+  assert.equal((await readFile(sMarker, 'utf8')).trim(), 'web --workbench --browser=chrome');
   const sRead = `$s = (New-Object -ComObject WScript.Shell).CreateShortcut('${sMenu.replaceAll("'", "''")}'); Write-Output "$($s.TargetPath)|$($s.Arguments)|$($s.IconLocation)"`;
   const { stdout } = await exec('powershell.exe', ['-NoProfile', '-EncodedCommand', Buffer.from(sRead, 'utf16le').toString('base64')]);
   const [sTarget, sArguments, sIcon] = stdout.trim().split('|');
@@ -577,4 +577,31 @@ test('a second shortcut opens the owning workbench', { skip: process.platform !=
   await launchWorkbench(home, async () => ({ server, url: 'private-url' }), (url, { browser }) => windows.push([url, browser]));
   await launchWorkbench(home, () => assert.fail('started a second server'), () => assert.fail('wrong owner'), 'chrome');
   assert.deepEqual(windows, [['private-url', 'edge'], ['private-url', 'chrome']]);
+});
+
+test('running a saved draft consumes just that key and restores its conversation to Inbox', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-draft-inbox-'));
+  const provider = { async *stream() { yield { textDelta: 'Done' }; } };
+  const { url, server } = await startWeb({ port: 0, cwd: home, home, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(home, { recursive: true, force: true }); });
+  async function call(action, fields = {}) {
+    const response = await fetch(new URL('/api', url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: home, task: 'same prompt', ...fields }) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  }
+  const keep = await call('draft');
+  const first = await call('draft');
+  const { id } = await call('send', { key: first.key });
+  const followup = await call('draft', { id });
+  await call('archive', { id });
+  await call('send', { id, key: followup.key });
+  await assert.rejects(call('send', { id, key: followup.key }), /already dispatched/);
+  const state = await call('state');
+  assert.deepEqual(state.drafts.map(d => d.key), [keep.key]);
+  assert.deepEqual(state.chats.map(c => [c.id, c.archived]), [[id, false]]);
+  const saved = JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8'));
+  assert.deepEqual(saved.drafts.map(d => d.key), [keep.key]);
+  assert.deepEqual(saved.archived, []);
 });

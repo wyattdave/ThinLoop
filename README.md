@@ -62,7 +62,7 @@ For a Desktop icon as well as a Start Menu entry, run `thinloop shortcut --brows
 
 `thinloop web` uses `--browser` first, then `THINLOOP_BROWSER`, then `BROWSER`, then `"browser"` in `%USERPROFILE%\.myharness\config.json`, and finally Edge. Shortcut setup saves an explicit flag or environment choice there and pins the selected browser in the shortcut. If Chrome is unavailable, ThinLoop tries Edge; if Edge is unavailable, it opens the Windows default browser.
 
-The shortcut runs without a console. Reopening it connects another window to the same server. After the last connected window closes, the server waits eight seconds so a reload can reconnect, and waits for active turns or recovery before stopping. A launch that never connects stops after one minute.
+The shortcut runs one local server without a console. Closing the window leaves it running, including scheduled drafts. Reopening the shortcut connects a new window to that server, or starts one if it stopped. Browser suspension and PC sleep do not request shutdown. When a window wakes, it reconnects and refreshes the conversation. If the process was terminated, reopen the Windows shortcut. Your saved conversations and drafts survive a restart.
 
 To stop the server explicitly, use the power button beside **Settings** in the local workbench. **Restart Thinloop** in **Settings → About** or the **Update** card starts a fresh window. Global updates target the installation that launched the workbench, even when another npm prefix is first on PATH.
 
@@ -70,7 +70,8 @@ To stop the server explicitly, use the power button beside **Settings** in the l
 
 ```powershell
 npx --package=@wyattdave/thinloop -c "thinloop web --no-open"   # headless: skip opening a window
-thinloop web --stop-when-closed  # opt into automatic shutdown from a terminal launch
+thinloop web --workbench         # same persistent, single-server mode as the Windows shortcut
+thinloop web --no-open --stop-when-closed  # temporary server; stop after the last client leaves
 thinloop                         # interactive terminal CLI
 thinloop -p "Report the Node version using Git Bash."   # headless one-shot
 ```
