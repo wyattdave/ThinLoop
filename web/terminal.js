@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { WebSocketServer, WebSocket } from 'ws';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 
-const exec = promisify(execFile);
 
 async function firstFile(aPaths) {
   for (const sPath of aPaths) {
@@ -24,36 +21,48 @@ function resolvePowershell() {
   return sResolver;
 }
 
-const psString = sValue => `'${sValue.replaceAll("'", "''")}'`;
+function validSize({ cols, rows }) {
+  return Number.isInteger(cols) && cols >= 2 && cols <= 1000 && Number.isInteger(rows) && rows >= 1 && rows <= 500;
+}
 
-// One PowerShell invocation per submitted line. A per-request sentinel written
-// after the command reports the working directory, so `Set-Location` persists
-// between lines even though each runs in its own process.
-export async function runTerminalCommand(sCommand, sCwd, { timeoutMs = 30000, run = exec, resolve = resolvePowershell } = {}) {
-  if (typeof sCommand !== 'string' || !sCommand.trim()) throw new Error('Enter a PowerShell command.');
-  const sExe = await resolve();
-  const sSentinel = `__THINLOOP_${randomUUID().replaceAll('-', '').toUpperCase()}__`;
-  const sScript = [
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    "$ErrorActionPreference = 'Continue'",
-    `Set-Location -LiteralPath ${psString(sCwd)}`,
-    sCommand,
-    `[Console]::Out.Write("${sSentinel}$($PWD.Path)")`
-  ].join('\n');
-  try {
-    const { stdout, stderr } = await run(sExe, ['-NoProfile', '-Command', sScript],
-      { timeout: timeoutMs, windowsHide: true, maxBuffer: 4 * 1024 * 1024 });
-    const iSentinel = stdout.indexOf(sSentinel);
-    if (iSentinel === -1) return { cwd: sCwd, stdout, stderr, exitCode: 0 };
-    return { cwd: stdout.slice(iSentinel + sSentinel.length) || sCwd, stdout: stdout.slice(0, iSentinel), stderr, exitCode: 0 };
-  } catch (oError) {
-    const bTimedOut = Boolean(oError.killed);
-    return {
-      cwd: sCwd,
-      stdout: oError.stdout ?? '',
-      stderr: `${oError.stderr ?? ''}${bTimedOut ? `\n[terminal] timed out after ${timeoutMs / 1000}s` : ''}`,
-      exitCode: typeof oError.code === 'number' ? oError.code : null,
-      timedOut: bTimedOut
-    };
-  }
+// Each socket owns a separate ConPTY. Never broadcast terminal data on the chat event stream.
+export function terminalServer(projects) {
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  sockets.on('connection', socket => {
+    let shell;
+    socket.on('error', () => socket.terminate());
+    socket.once('close', () => shell?.kill());
+    socket.once('message', async data => {
+      try {
+        const { project, cols, rows } = JSON.parse(data);
+        if (!projects.includes(project) || !validSize({ cols, rows })) return socket.close(1008, 'Invalid project or terminal size');
+        const [exe, { default: pty }] = await Promise.all([resolvePowershell(), import('node-pty')]);
+        if (socket.readyState !== WebSocket.OPEN) return;
+        shell = pty.spawn(exe, ['-NoLogo'], { cwd: project, cols, rows, name: 'xterm-256color' });
+        shell.onData(text => {
+          if (socket.readyState !== WebSocket.OPEN) return;
+          if (socket.bufferedAmount > 1024 * 1024) {
+            shell?.pause();
+            socket.send(text, () => shell?.resume());
+          } else socket.send(text);
+        });
+        shell.onExit(({ exitCode }) => {
+          socket.close(1000, `PowerShell exited with code ${exitCode}`);
+        });
+        socket.on('message', frame => {
+          try {
+            const message = JSON.parse(frame);
+            if (typeof message.input === 'string') shell.write(message.input);
+            else if (validSize(message)) shell.resize(message.cols, message.rows);
+            else socket.close(1008, 'Invalid terminal message');
+          } catch { socket.close(1011, 'Terminal input failed'); }
+        });
+        socket.send(JSON.stringify({ ready: true }));
+      } catch (error) {
+        socket.send(JSON.stringify({ error: error.message }));
+        socket.close(1011, 'Could not start PowerShell');
+      }
+    });
+  });
+  return sockets;
 }
