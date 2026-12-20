@@ -23,7 +23,7 @@ thinloop checks npm for a newer version when it starts (and hourly afterwards). 
 
 ## Install and launch
 
-Nothing installed? Run it straight from npm - the server starts and a **standalone Edge app window** (no tabs or address bar) opens automatically:
+Nothing installed? Run it straight from npm - the server opens a standalone browser window (Edge by default) without tabs or an address bar:
 
 ```powershell
 npx @wyattdave/thinloop web
@@ -40,14 +40,29 @@ thinloop web
 
 Both bind to `127.0.0.1:4321` (falling back to later ports if busy) and print a private, token-bearing URL. `Ctrl+C` stops the server.
 
-**Start Menu icon** — create a clickable shortcut that starts the server and opens the standalone window:
+### Choose Your Browser (Install & Shortcut)
+
+Install once so the shortcut targets a global copy that survives `npx` cache cleanup. Choose one PowerShell block:
+
+**Chrome**
 
 ```powershell
-thinloop startmenu        # adds thinloop to the Start Menu
-thinloop startmenu remove # removes it
+npm install --global @wyattdave/thinloop
+$env:BROWSER="chrome"; npx @wyattdave/thinloop shortcut
 ```
 
-The shortcut starts ThinLoop without a console window and opens the standalone Edge app. After the last UI window closes, the local server stops after eight seconds so a reload can reconnect. A launch that never connects to the UI stops after one minute. The shortcut always targets an installed copy — `thinloop startmenu` refuses to create one while thinloop is only available through npx, because npx reuses its local cache without re-checking the registry and a pinned shortcut would keep launching a stale version. Install first (`npm i -g @wyattdave/thinloop`); if your shortcut predates the hidden launcher, regenerate it once from the updated install.
+**Edge**
+
+```powershell
+npm install --global @wyattdave/thinloop
+$env:BROWSER="edge"; npx @wyattdave/thinloop shortcut
+```
+
+For a Desktop icon as well as a Start Menu entry, run `thinloop shortcut --browser=chrome --desktop` (or `--browser=edge`). Rerun with the same destinations to change browsers or refresh an old icon. Both shortcuts use `%USERPROFILE%\.myharness\thinloop.ico`. `thinloop shortcut remove` removes both; `startmenu` remains an alias for `shortcut`.
+
+`thinloop web` uses `--browser` first, then `THINLOOP_BROWSER`, then `BROWSER`, then `"browser"` in `%USERPROFILE%\.myharness\config.json`, and finally Edge. Shortcut setup saves an explicit flag or environment choice there and pins the selected browser in the shortcut. If Chrome is unavailable, ThinLoop tries Edge; if Edge is unavailable, it opens the Windows default browser.
+
+The shortcut runs without a console. After the last UI window closes, the local server stops after eight seconds so a reload can reconnect. A launch that never connects stops after one minute.
 
 **Other launch modes** (npx is fine for a try-out; install globally before creating a Start Menu shortcut):
 

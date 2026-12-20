@@ -11,6 +11,7 @@
     "thinloop": "cli.js"
   },
   "files": [
+    "assets/thinloop.ico",
     "cli.js",
     "prompt.md",
     "core/",
