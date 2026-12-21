@@ -666,3 +666,83 @@ test('running a saved draft consumes just that key and restores its conversation
   // Wait for asynchronous turn writes before removing the session directory.
   for (let i = 0; i < 100 && (await call('detail', { id })).busy; i++) await delay(50);
 });
+
+test('split view metadata tracks turns, tokens, started time and git file stats across restart', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-split-'));
+  const sRepo = path.join(sHome, 'repo');
+  await mkdir(sRepo, { recursive: true });
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (...args) => exec('git', args, { cwd: sRepo, windowsHide: true });
+  await git('init', '--quiet', '-b', 'main');
+  await git('config', 'user.name', 'Fixture');
+  await git('config', 'user.email', 'fixture@example.invalid');
+  await writeFile(path.join(sRepo, 'keep.txt'), 'v1');
+  await writeFile(path.join(sRepo, 'drop.txt'), 'gone');
+  await git('add', '-A');
+  await git('commit', '-m', 'init');
+  await writeFile(path.join(sRepo, 'keep.txt'), 'v2');
+  await rm(path.join(sRepo, 'drop.txt'));
+  await writeFile(path.join(sRepo, 'fresh.txt'), 'new');
+
+  let iTurn = 0;
+  const provider = { async *stream() {
+    iTurn++;
+    yield { summaryDelta: `Thinking step ${iTurn}` };
+    yield { textDelta: `Answer ${iTurn}.` };
+    yield { usage: { prompt_tokens: 10 * iTurn, completion_tokens: 5 * iTurn } };
+  } };
+  const options = { provider, port: 0, home: sHome, cwd: sRepo, model: 'fixture', updateStatus: async () => null };
+  let service = await startWeb(options);
+  const close = async () => {
+    service.server.closeAllConnections();
+    await new Promise(resolve => service.server.close(resolve));
+  };
+  t.after(close);
+  const call = async (action, fields = {}) => {
+    const oUrl = new URL(service.url);
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sRepo, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+  const idle = async id => {
+    for (let i = 0; i < 100; i++) {
+      const oDet = await call('detail', { id });
+      if (!oDet.busy) return oDet;
+      await delay(25);
+    }
+    assert.fail('Turn did not finish');
+  };
+
+  const { id } = await call('send', { task: 'First prompt', effort: 'high' });
+  await idle(id);
+  await call('send', { id, task: 'Follow-up prompt', effort: 'low' });
+  const oDetail = await idle(id);
+  assert.ok(Number.isFinite(oDetail.started));
+  assert.deepEqual(oDetail.tokens, { input: 30, output: 15 });
+  assert.equal(oDetail.turns.length, 2);
+  assert.equal(oDetail.turns[0].prompt, 'First prompt');
+  assert.equal(oDetail.turns[0].effort, 'high');
+  assert.equal(oDetail.turns[0].model, 'fixture');
+  assert.equal(oDetail.turns[0].summary, 'Thinking step 1');
+  assert.ok(Number.isFinite(oDetail.turns[0].startedAt) && Number.isFinite(oDetail.turns[0].finishedAt));
+  assert.equal(oDetail.turns[1].prompt, 'Follow-up prompt');
+  assert.equal(oDetail.turns[1].effort, 'low');
+  assert.equal(oDetail.turns[1].summary, 'Thinking step 2');
+
+  const oStats = await call('file-stats', { id });
+  assert.deepEqual(oStats, { added: 1, edited: 1, deleted: 1, available: true });
+
+  // Restart server and verify persisted turns, started time and cumulative tokens survive.
+  await close();
+  service = await startWeb(options);
+  const oRestored = await call('detail', { id });
+  assert.equal(oRestored.started, oDetail.started);
+  assert.deepEqual(oRestored.tokens, { input: 30, output: 15 });
+  assert.equal(oRestored.turns.length, 2);
+  assert.equal(oRestored.turns[1].summary, 'Thinking step 2');
+});

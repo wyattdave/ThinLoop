@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { copilotAccount, copilotAdapter, copilotLogin } from '../providers/copilot.js';
+import { accountToken, copilotAccount, copilotAdapter, copilotLogin } from '../providers/copilot.js';
 import { providerRegistry } from '../providers/registry.js';
 import { shellTool } from '../tools/shell.js';
 
@@ -57,3 +57,27 @@ test('GitHub sign-in handles split device codes, binds the account and loads mod
     assert.deepEqual(await Array.fromAsync(oAdapter.build(sModel).stream({ messages: [], tools: [shellTool] })), [{ textDelta: 'yes' }]);
   }
 });
+
+test('GitHub sign-in and token lookup use resolved portable gh path', async t => {
+  const sHome = await mkdtemp(path.join(tmpdir(), 'thinloop-github-portable-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sPortableGh = 'C:\\Users\\test\\AppData\\Local\\thinloop\\gh\\bin\\gh.exe';
+  const aCalls = [];
+  await copilotLogin(sHome, () => {}, {
+    resolveGh: async () => sPortableGh,
+    start(sExe) {
+      aCalls.push(['start', sExe]);
+      const oChild = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), stdout: new EventEmitter() });
+      queueMicrotask(() => oChild.emit('close', 0));
+      return oChild;
+    },
+    run: async sExe => { aCalls.push(['run', sExe]); return { stdout: 'portable-user\n' }; }
+  });
+  assert.deepEqual(aCalls, [['start', sPortableGh], ['run', sPortableGh]]);
+  const sToken = await accountToken(sHome, {
+    resolveGh: async () => sPortableGh,
+    run: async sExe => { aCalls.push(['token', sExe]); return { stdout: 'tok-123\n' }; }
+  });
+  assert.equal(sToken, 'tok-123');
+  assert.deepEqual(aCalls.at(-1), ['token', sPortableGh]);
+});

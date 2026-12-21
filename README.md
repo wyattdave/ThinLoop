@@ -5,7 +5,7 @@ A lightweight CLI focused harness for Windows. One `shell` tool, your workspace,
 ## Requirements
 
 - Windows 10/11 and Node.js 22+
-- Optional: GitHub CLI (`gh`) for the GitHub Copilot sign-in.
+- Optional: GitHub CLI (`gh`) for GitHub Copilot sign-in (downloaded automatically on demand per-user into `%LOCALAPPDATA%\thinloop\gh` if not already installed).
 
 Nothing else. The shell needs no setup: it runs Git Bash, which thinloop installs for you on demand — or built-in PowerShell in the meantime.
 

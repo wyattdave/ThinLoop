@@ -13,7 +13,7 @@ async function removeTree(sPath) {
 export async function uninstallThinloop({ home, portableRoot, removeShortcut, confirm, log = () => {} }) {
   const bPortable = await stat(portableRoot).then(() => true, () => false);
   log(`This deletes:\n  the Start Menu shortcut and its hidden launcher\n  ${home} (every conversation, sign-in, draft, skill and setting)` +
-    (bPortable ? `\n  ${portableRoot} (the on-demand Git Bash download)` : ''));
+    (bPortable ? `\n  ${portableRoot} (on-demand Git Bash / GitHub CLI downloads)` : ''));
   if (!await confirm()) { log('Cancelled; nothing was deleted.'); return { cancelled: true }; }
   const removed = [];
   const aFailed = [];

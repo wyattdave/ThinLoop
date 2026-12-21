@@ -9,16 +9,17 @@ import { savedJobResult } from '../tools/shell.js';
 export async function createSession(sWorkspace, sSessionsRoot = path.join(homedir(), '.myharness', 'sessions')) {
   const sDirectory = path.join(sSessionsRoot, randomUUID());
   await mkdir(sDirectory, { recursive: true });
-  await writeFile(path.join(sDirectory, 'workspace.json'), JSON.stringify({ workspace: sWorkspace }));
+  const iStarted = Date.now();
+  await writeFile(path.join(sDirectory, 'workspace.json'), JSON.stringify({ workspace: sWorkspace, started: iStarted }));
   const sTemplate = await readFile(new URL('../prompt.md', import.meta.url), 'utf8');
   const sPrompt = sTemplate.trim().replace(/\{\{(workspace|session)\}\}/g,
     (_, sKey) => sKey === 'workspace' ? sWorkspace : sDirectory);
-  const oSession = openSession(sDirectory, sWorkspace);
+  const oSession = openSession(sDirectory, sWorkspace, iStarted);
   await writeFile(path.join(sDirectory, 'transcript.json'), JSON.stringify([{ role: 'system', content: sPrompt }], null, 2));
   return oSession;
 }
 
-export function openSession(sDirectory, sWorkspace) {
+export function openSession(sDirectory, sWorkspace, iStarted = null) {
   const sTranscript = path.join(sDirectory, 'transcript.json');
   const sCheckpoint = path.join(sDirectory, 'undo.json');
   const sActive = path.join(sDirectory, 'active-turn.json');
@@ -50,7 +51,7 @@ export function openSession(sDirectory, sWorkspace) {
     try { return await fn(); } finally { await new Promise(resolve => oLock.close(resolve)); }
   }
   return {
-    directory: sDirectory, workspace: sWorkspace, read, append, activeTurn,
+    directory: sDirectory, workspace: sWorkspace, started: iStarted, read, append, activeTurn,
     cancelRetry: id => exclusive(async () => {
       const marker = await activeTurn();
       if (marker?.id === id && marker.retryAt) {
@@ -127,20 +128,27 @@ export function openSession(sDirectory, sWorkspace) {
       }
       await rm(sActive, { force: true });
     }),
-    recordMeter: oMeter => appendFile(path.join(sDirectory, 'meters.jsonl'), `${JSON.stringify(oMeter)}\n`)
+    recordMeter: oMeter => appendFile(path.join(sDirectory, 'meters.jsonl'), `${JSON.stringify(oMeter)}\n`),
+    recordTurn: oTurn => appendFile(path.join(sDirectory, 'turns.jsonl'), `${JSON.stringify(oTurn)}\n`)
   };
 }
 
 export async function sessionInfo(sDirectory) {
   let sWorkspace;
-  try { sWorkspace = JSON.parse(await readFile(path.join(sDirectory, 'workspace.json'), 'utf8')).workspace; }
-  catch (oError) {
+  let iStarted = null;
+  try {
+    const oMeta = JSON.parse(await readFile(path.join(sDirectory, 'workspace.json'), 'utf8'));
+    sWorkspace = oMeta.workspace;
+    if (Number.isFinite(oMeta.started)) iStarted = oMeta.started;
+  } catch (oError) {
     if (oError.code !== 'ENOENT') throw oError;
     const aMessages = JSON.parse(await readFile(path.join(sDirectory, 'transcript.json'), 'utf8'));
     sWorkspace = /The current workspace is (.+?), the starting directory/.exec(aMessages[0]?.content)?.[1];
   }
   if (!sWorkspace || !path.isAbsolute(sWorkspace)) throw new Error('Session has no valid workspace.');
-  return { workspace: sWorkspace, updated: (await stat(path.join(sDirectory, 'transcript.json'))).mtimeMs };
+  const oStat = await stat(path.join(sDirectory, 'transcript.json'));
+  const iBirth = oStat.birthtimeMs > 0 ? oStat.birthtimeMs : oStat.mtimeMs;
+  return { workspace: sWorkspace, updated: oStat.mtimeMs, started: iStarted ?? iBirth };
 }
 
 export const isSessionId = s => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(s);
