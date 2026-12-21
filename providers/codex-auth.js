@@ -9,6 +9,7 @@ import { harnessHome } from '../core/trust.js';
 const sIssuer = 'https://auth.openai.com';
 const sClient = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const exec = promisify(execFile);
+const oAuthCache = new Map();
 
 async function post(sPath, oBody, bForm = false) {
   return fetch(sIssuer + sPath, {
@@ -48,6 +49,7 @@ export async function writeAuthJson(sHome, oData) {
     await exec(path.join(sSystem, 'icacls.exe'), [sTemp, '/inheritance:r', '/grant:r', `*${sSid}:F`]);
     await writeFile(sTemp, JSON.stringify(oData));
     await rename(sTemp, path.join(sHome, 'auth.json'));
+    oAuthCache.delete(sHome);
   } finally {
     await rm(sTemp, { force: true });
   }
@@ -101,14 +103,17 @@ export async function credentials(sHome = harnessHome) {
       throw oError;
     }
   };
-  const valid = oAuth => oAuth.expiresAt > Date.now() + 60000;
+  const valid = oAuth => oAuth && oAuth.expiresAt > Date.now() + 60000;
+  const oCached = oAuthCache.get(sHome);
+  if (valid(oCached)) return oCached;
   const oAuth = await read();
-  if (valid(oAuth)) return oAuth;
+  if (valid(oAuth)) { oAuthCache.set(sHome, oAuth); return oAuth; }
   return withLock(sHome, async () => {
     const oCurrent = await read();
-    if (valid(oCurrent)) return oCurrent;
+    if (valid(oCurrent)) { oAuthCache.set(sHome, oCurrent); return oCurrent; }
     const oNew = await tokenGrant({ grant_type: 'refresh_token', refresh_token: oCurrent.refreshToken }, oCurrent);
     await saveCredentials(oNew, sHome);
+    oAuthCache.set(sHome, oNew);
     return oNew;
   });
 }

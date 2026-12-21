@@ -23,18 +23,35 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
   const sTranscript = path.join(sDirectory, 'transcript.json');
   const sCheckpoint = path.join(sDirectory, 'undo.json');
   const sActive = path.join(sDirectory, 'active-turn.json');
+  // Cache parsed transcript keyed by file stat stamp so external edits to
+  // transcript.json are always picked up immediately while repeated reads
+  // within a turn avoid re-parsing hundreds of KB of JSON.
+  let oReadCache = null;
+  function invalidateCache() { oReadCache = null; }
+  function cloneMessages(aMessages) { return structuredClone(aMessages); }
   async function activeTurn() {
     try { return JSON.parse(await readFile(sActive, 'utf8')); }
     catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   }
-  async function save(aMessages, sTarget = sTranscript) {
+  async function save(aMessages, sTarget = sTranscript, { pretty = sTarget === sTranscript } = {}) {
     const sTemp = `${sTarget}.${randomUUID()}.tmp`;
-    await writeFile(sTemp, JSON.stringify(aMessages, null, 2), 'utf8');
+    const sJson = pretty ? JSON.stringify(aMessages, null, 2) : JSON.stringify(aMessages);
+    await writeFile(sTemp, sJson, 'utf8');
     await rename(sTemp, sTarget);
+    if (sTarget === sTranscript) {
+      const oInfo = await stat(sTranscript).catch(() => null);
+      oReadCache = oInfo
+        ? { stamp: `${oInfo.size}:${oInfo.mtimeMs}:${oInfo.ctimeMs}`, messages: cloneMessages(aMessages) }
+        : null;
+    }
   }
   async function read() {
+    const oInfo = await stat(sTranscript);
+    const sStamp = `${oInfo.size}:${oInfo.mtimeMs}:${oInfo.ctimeMs}`;
+    if (oReadCache && oReadCache.stamp === sStamp) return cloneMessages(oReadCache.messages);
     const aMessages = JSON.parse(await readFile(sTranscript, 'utf8'));
     if (!Array.isArray(aMessages)) throw new Error('transcript.json must contain a message array');
+    oReadCache = { stamp: sStamp, messages: cloneMessages(aMessages) };
     return aMessages;
   }
   async function append(aNew) {
@@ -73,21 +90,42 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
         marker = await activeTurn();
         if (marker?.id !== recoveryId) return; // Another owner already handled this turn.
         if (marker.command !== undefined && messages.length <= marker.beforeShell) {
-          let result;
-          try { result = await savedJobResult(path.join(sDirectory, 'jobs', marker.jobId)); }
-          catch (cause) {
-            const error = new Error(`Interrupted shell command; verify its outcome before continuing:\n${marker.command}`, { cause });
-            error.code = 'UNCERTAIN_COMMAND';
-            throw error;
-          }
-          if (task.shell) {
-            await append([{ role: 'user', content: task.task }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
+          if (marker.jobs?.length > 1) {
+            const oByCall = new Map(marker.jobs.map(o => [o.id, o]));
+            const aTools = [];
+            for (const call of marker.batch[0].tool_calls) {
+              const oJob = oByCall.get(call.id);
+              if (!oJob) {
+                aTools.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ error: 'Not executed before the workbench stopped.' }) });
+                continue;
+              }
+              try {
+                const oRes = await savedJobResult(path.join(sDirectory, 'jobs', oJob.jobId));
+                aTools.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(oRes) });
+              } catch (cause) {
+                const error = new Error(`Interrupted shell command; verify its outcome before continuing:\n${oJob.command}`, { cause });
+                error.code = 'UNCERTAIN_COMMAND';
+                throw error;
+              }
+            }
+            await append([...marker.batch, ...aTools]);
           } else {
-            const batch = marker.batch;
-            const remaining = batch[0].tool_calls.slice(batch.length - 1);
-            // Only this job was launched. Let the model reconsider later calls after recovery.
-            await append([...batch, ...remaining.map((call, i) => ({ role: 'tool', tool_call_id: call.id,
-              content: JSON.stringify(i === 0 ? result : { error: 'Not executed before the workbench stopped.' }) }))]);
+            let result;
+            try { result = await savedJobResult(path.join(sDirectory, 'jobs', marker.jobId)); }
+            catch (cause) {
+              const error = new Error(`Interrupted shell command; verify its outcome before continuing:\n${marker.command}`, { cause });
+              error.code = 'UNCERTAIN_COMMAND';
+              throw error;
+            }
+            if (task.shell) {
+              await append([{ role: 'user', content: task.task }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
+            } else {
+              const batch = marker.batch;
+              const remaining = batch[0].tool_calls.slice(batch.length - 1);
+              // Only this job was launched. Let the model reconsider later calls after recovery.
+              await append([...batch, ...remaining.map((call, i) => ({ role: 'tool', tool_call_id: call.id,
+                content: JSON.stringify(i === 0 ? result : { error: 'Not executed before the workbench stopped.' }) }))]);
+            }
           }
           messages = await read();
         }
@@ -103,11 +141,12 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
         marker = { id: randomUUID(), startLength: messages.length, task };
         await save(marker, sActive);
       }
-      async function beforeShell(command, jobId, batch) {
+      async function beforeShell(command, jobId, batch, beforeShellLength, jobs = null) {
         marker.command = command;
         marker.jobId = jobId;
         marker.batch = batch;
-        marker.beforeShell = (await read()).length;
+        if (jobs) marker.jobs = jobs; else delete marker.jobs;
+        marker.beforeShell = Number.isInteger(beforeShellLength) ? beforeShellLength : (await read()).length;
         await save(marker, sActive);
       }
       let result;
@@ -133,7 +172,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
       return result;
     }),
     undo: () => exclusive(async () => {
-      try { await rename(sCheckpoint, sTranscript); } catch (oError) {
+      try { await rename(sCheckpoint, sTranscript); invalidateCache(); } catch (oError) {
         if (oError.code === 'ENOENT') throw new Error('No turn checkpoint is available.');
         throw oError;
       }

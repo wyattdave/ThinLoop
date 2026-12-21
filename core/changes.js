@@ -5,9 +5,26 @@ import { createPatch } from 'diff';
 // Keep pre-command text in memory only. Persist patches, not workspace copies.
 const skip = new Set(['.git', '.svn', '.hg', 'node_modules', '.venv', '.cache']);
 const maxBytes = 1024 * 1024;
+const maxConcurrency = 64;
 // One bounded cache for the foreground worker. Always re-stat files so edits
 // made between commands become the next baseline, not conversation changes.
 let last;
+const pendingChanges = new Map();
+
+export async function flushPendingChanges(root) {
+  const task = pendingChanges.get(root);
+  if (task) await task;
+}
+
+export function scheduleRecordChanges(root, job, before) {
+  const prev = pendingChanges.get(root) ?? Promise.resolve();
+  const next = prev.then(() => recordChanges(root, job, before))
+    .catch(error => console.warn(`Change tracking: ${error.message}`));
+  pendingChanges.set(root, next);
+  next.finally(() => { if (pendingChanges.get(root) === next) pendingChanges.delete(root); });
+  return next;
+}
+
 export async function snapshot(root, job, previous = last?.root === root ? last.files : undefined) {
   const session = path.resolve(job, '../..');
   const excluded = new Set([session, path.dirname(session)]);
@@ -32,22 +49,31 @@ export async function snapshot(root, job, previous = last?.root === root ? last.
     files.set(file, { stamp, text });
   }
   const pending = [];
+  async function flushPending() {
+    if (pending.length) await Promise.all(pending.splice(0));
+  }
   async function walk(dir, prefix) {
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const subdirs = [];
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       const file = prefix + entry.name;
       if (entry.isSymbolicLink() || excluded.has(full)) continue;
       if (entry.isDirectory()) {
-        if (!skip.has(entry.name)) await walk(full, file + '/');
+        if (!skip.has(entry.name)) subdirs.push([full, file + '/']);
       } else if (entry.isFile()) {
         pending.push(inspect(full, file));
-        if (pending.length === 16) await Promise.all(pending.splice(0));
+        if (pending.length >= maxConcurrency) await flushPending();
+      }
+    }
+    if (subdirs.length) {
+      for (let i = 0; i < subdirs.length; i += 8) {
+        await Promise.all(subdirs.slice(i, i + 8).map(([full, nextPrefix]) => walk(full, nextPrefix)));
       }
     }
   }
   await walk(root, '');
-  await Promise.all(pending);
+  await flushPending();
   last = { root, files };
   return files;
 }
@@ -69,6 +95,7 @@ export async function recordChanges(root, job, before) {
 }
 
 export async function conversationChanges(session, file) {
+  if (session.workspace) await flushPendingChanges(session.workspace);
   const jobs = path.join(session.directory, 'jobs');
   const records = [];
   const names = new Set();

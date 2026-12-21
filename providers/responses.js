@@ -40,13 +40,14 @@ export function responseInput(aMessages) {
 
 export function responsesProvider(sModel, getCredentials = credentials, { url = 'https://chatgpt.com/backend-api/codex/responses', headers = {}, effort, supportsSummary = aEfforts.includes(effort) } = {}) {
   return {
-    async *stream({ messages, tools, showSummary = false, signal, onActivity }) {
+    async *stream({ messages, tools, showSummary = false, cacheKey, signal, onActivity }) {
       const oAuth = await getCredentials();
       const reasoning = { ...(aEfforts.includes(effort) && { effort }), ...(showSummary && supportsSummary && { summary: 'auto' }) };
       const oResponse = await fetch(url, {
         method: 'POST', redirect: 'error', signal,
         headers: { ...headers, ...accountHeaders(oAuth), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
         body: JSON.stringify({ model: expand(sModel), stream: true, store: false,
+          ...(cacheKey && { prompt_cache_key: cacheKey }),
           ...(Object.keys(reasoning).length && { reasoning }),
           instructions: messages.filter(o => o.role === 'system').map(o => o.content).join('\n'),
           input: responseInput(messages), tools: tools.map(o => ({ type: 'function', ...o.function })) })

@@ -11,6 +11,19 @@ import { responsesProvider } from './responses.js';
 const exec = promisify(execFile);
 const sBase = 'https://api.githubcopilot.com';
 const oHeaders = { 'User-Agent': 'thinloop', 'Copilot-Integration-Id': 'copilot-developer-cli' };
+const iTokenTtlMs = 5 * 60 * 1000;
+const oTokenCache = new Map();
+const oGhCache = new Map();
+
+export function clearCopilotTokenCache(sHome) {
+  if (sHome) {
+    oTokenCache.delete(sHome);
+    oGhCache.delete(sHome);
+  } else {
+    oTokenCache.clear();
+    oGhCache.clear();
+  }
+}
 
 // Use GitHub CLI's browser flow and OS-backed account store, installing gh on
 // demand into %LOCALAPPDATA%\thinloop\gh if it is not already available.
@@ -53,6 +66,7 @@ export async function copilotLogin(sHome = harnessHome, onCode = ({ url, code, m
   const sLogin = stdout.trim();
   if (!/^[a-z0-9_-]+$/i.test(sLogin)) throw new Error('GitHub did not return an account name.');
   await writeFile(path.join(sHome, 'copilot-account.json'), JSON.stringify({ login: sLogin }));
+  clearCopilotTokenCache(sHome);
 }
 
 export async function copilotAccount(sHome) {
@@ -65,21 +79,55 @@ export async function copilotAccount(sHome) {
   }
 }
 
-export async function accountToken(sHome, { run = exec, resolveGh = h => findGh(h) } = {}) {
+export async function accountToken(sHome, { run = exec, resolveGh, fresh = false } = {}) {
+  const bDefault = run === exec && !resolveGh;
   const sLogin = await copilotAccount(sHome);
   if (!sLogin) throw new Error('Choose Sign in with GitHub in Settings first.');
-  const sGh = (await resolveGh(sHome)) ?? 'gh.exe';
+  if (bDefault && !fresh) {
+    const oCached = oTokenCache.get(sHome);
+    if (oCached && oCached.login === sLogin && oCached.expiresAt > Date.now()) return oCached.token;
+  }
+  let sGh;
+  if (resolveGh) {
+    sGh = (await resolveGh(sHome)) ?? 'gh.exe';
+  } else {
+    sGh = (!fresh && oGhCache.get(sHome)) || (await findGh(sHome)) || 'gh.exe';
+    if (sGh !== 'gh.exe') oGhCache.set(sHome, sGh);
+  }
   const { stdout } = await run(sGh, ['auth', 'token', '--hostname', 'github.com', '--user', sLogin], ghOptions(sHome))
-    .catch(() => { throw new Error('GitHub login unavailable. Sign in again in Settings.'); });
-  if (!stdout.trim()) throw new Error('GitHub login expired. Sign in again.');
-  return stdout.trim();
+    .catch(() => {
+      oGhCache.delete(sHome);
+      oTokenCache.delete(sHome);
+      throw new Error('GitHub login unavailable. Sign in again in Settings.');
+    });
+  const sToken = stdout.trim();
+  if (!sToken) {
+    oTokenCache.delete(sHome);
+    throw new Error('GitHub login expired. Sign in again.');
+  }
+  if (bDefault) oTokenCache.set(sHome, { login: sLogin, token: sToken, expiresAt: Date.now() + iTokenTtlMs });
+  return sToken;
 }
 
-export function copilotAdapter(sHome, getToken = () => accountToken(sHome)) {
+function copilotHeaders(oRequest) {
+  const aMessages = oRequest?.messages ?? [];
+  const oLast = aMessages.at(-1);
+  const bAgent = Boolean(oLast && oLast.role === 'tool');
+  return { ...oHeaders, 'X-Initiator': bAgent ? 'agent' : 'user' };
+}
+
+export function copilotAdapter(sHome, getToken) {
+  const bCustomToken = typeof getToken === 'function';
+  const fetchToken = fresh => (bCustomToken ? getToken(fresh) : accountToken(sHome, { fresh }));
   const oRoutes = new Map();
   async function models() {
-    const oResponse = await fetch(`${sBase}/models`, { redirect: 'error', signal: AbortSignal.timeout(15000),
-      headers: { ...oHeaders, Authorization: `Bearer ${await getToken()}` } });
+    let oResponse = await fetch(`${sBase}/models`, { redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { ...oHeaders, Authorization: `Bearer ${await fetchToken(false)}` } });
+    if ((oResponse.status === 401 || oResponse.status === 403) && !bCustomToken) {
+      clearCopilotTokenCache(sHome);
+      oResponse = await fetch(`${sBase}/models`, { redirect: 'error', signal: AbortSignal.timeout(15000),
+        headers: { ...oHeaders, Authorization: `Bearer ${await fetchToken(true)}` } });
+    }
     if (!oResponse.ok) throw new Error(`Copilot catalog HTTP ${oResponse.status}. Check your GitHub sign-in, Copilot subscription and organization policy.`);
     const { data } = await oResponse.json();
     if (!Array.isArray(data)) throw new Error('Copilot returned an invalid model catalog.');
@@ -105,11 +153,29 @@ export function copilotAdapter(sHome, getToken = () => accountToken(sHome)) {
       if (!oRoutes.size) await models();
       const sRoute = oRoutes.get(model);
       if (!sRoute) throw new Error('Select an available GitHub Copilot model.');
-      const accessToken = await getToken();
-      const oProvider = sRoute === 'responses'
-        ? responsesProvider(model, async () => ({ accessToken }), { url: `${sBase}/responses`, headers: oHeaders, effort })
-        : compatibleProvider({ apiBase: sBase, model, getKey: () => accessToken, headers: oHeaders, effort });
-      yield* oProvider.stream(oRequest);
+      const oReqHeaders = copilotHeaders(oRequest);
+      const runWith = async bFresh => {
+        const accessToken = await fetchToken(bFresh);
+        return sRoute === 'responses'
+          ? responsesProvider(model, async () => ({ accessToken }), { url: `${sBase}/responses`, headers: oReqHeaders, effort })
+          : compatibleProvider({ apiBase: sBase, model, getKey: () => accessToken, headers: oReqHeaders, effort });
+      };
+      let bYielded = false;
+      try {
+        const oProvider = await runWith(false);
+        for await (const oEvent of oProvider.stream(oRequest)) {
+          bYielded = true;
+          yield oEvent;
+        }
+      } catch (oError) {
+        if (!bYielded && !bCustomToken && /HTTP (?:401|403)\b/.test(oError.message)) {
+          clearCopilotTokenCache(sHome);
+          const oProvider = await runWith(true);
+          yield* oProvider.stream(oRequest);
+          return;
+        }
+        throw oError;
+      }
     } };
   }
   return { models, build };

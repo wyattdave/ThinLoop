@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runShell, shellTool } from '../tools/shell.js';
 import { revealChildren, skillLine } from './discovery.js';
 import { resolveShell } from '../tools/shell-backend.js';
+import { flushPendingChanges, scheduleRecordChanges, snapshot } from './changes.js';
 
 export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
@@ -75,6 +77,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
   let iContextBytes = 0;
   let textOnly = false;
   let sFinal = '';
+  const sCacheKey = session.directory ? `thinloop:${path.basename(session.directory)}` : undefined;
   backend ??= await resolveShell();
   const bFallback = backend.kind !== 'bash';
   const tool = bFallback ? { ...shellTool, function: { ...shellTool.function,
@@ -84,6 +87,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
     while (true) {
       signal?.throwIfAborted();
       let aMessages = await session.read();
+      const iBeforeShellLen = aMessages.length;
       // One-shot skill bodies ride along for this turn's inference only —
       // visible across the turn's tool iterations, never saved to the transcript.
       if (ephemeral) aMessages = [...aMessages.slice(0, -1),
@@ -122,7 +126,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         ] };
       });
       iContextBytes = Buffer.byteLength(JSON.stringify(aWire));
-      const completion = await readCompletion(provider, { messages: aWire, tools: [tool], showSummary: Boolean(onSummary) },
+      const completion = await readCompletion(provider, { messages: aWire, tools: [tool], showSummary: Boolean(onSummary), cacheKey: sCacheKey },
         { onSummary, onText, signal, onStoppedText: content => session.append([{ role: 'assistant', content }]),
           onRetry: onRetry && (async (...args) => { bUsageKnown = false; await onRetry(...args); }) }).catch(error => {
           // Only retry a rejected request, never a partial stream or a new image prompt.
@@ -140,20 +144,63 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         iOutput += oUsage.completion_tokens;
       } else bUsageKnown = false;
       const aBatch = [{ role: 'assistant', content: sText || null, ...(aCalls.length && { tool_calls: aCalls }) }];
-      for (const oCall of aCalls) {
-        let oResult;
-        try {
-          signal?.throwIfAborted();
-          if (oCall.function.name !== tool.function.name) throw new Error(`Unknown tool: ${oCall.function.name}`);
-          const oArgs = JSON.parse(oCall.function.arguments);
-          onTool(oArgs.command);
-          oResult = await runShell(oArgs, session, backend, signal, beforeShell && ((command, jobId) => beforeShell(command, jobId, aBatch)));
-        } catch (oError) {
-          oResult = { error: oError.message };
+      if (aCalls.length > 1) {
+        // Run independent calls emitted in a single assistant turn concurrently,
+        // taking one workspace snapshot around the whole batch.
+        const bHasWorkspace = Boolean(session.workspace && session.directory);
+        let oBefore = null;
+        if (bHasWorkspace) {
+          await flushPendingChanges(session.workspace);
+          oBefore = await snapshot(session.workspace, path.join(session.directory, 'jobs', 'batch')).catch(() => null);
         }
-        revealChildren(oResult, skills);
-        aBatch.push({ role: 'tool', tool_call_id: oCall.id, content: JSON.stringify(oResult) });
-        onResult?.(oResult);
+        let sLastJob = null;
+        let oBeforeChain = Promise.resolve();
+        const aJobs = [];
+        const aResults = await Promise.all(aCalls.map(async (oCall, iIndex) => {
+          let oResult;
+          try {
+            signal?.throwIfAborted();
+            if (oCall.function.name !== tool.function.name) throw new Error(`Unknown tool: ${oCall.function.name}`);
+            const oArgs = JSON.parse(oCall.function.arguments);
+            onTool(oArgs.command);
+            const onLaunch = beforeShell && ((command, jobId) => {
+              aJobs[iIndex] = { id: oCall.id, command, jobId };
+              const next = oBeforeChain.then(() => beforeShell(command, jobId, aBatch, iBeforeShellLen, aJobs.filter(Boolean)));
+              oBeforeChain = next.catch(() => {});
+              return next;
+            });
+            oResult = await runShell(oArgs, session, backend, signal, onLaunch, { trackChanges: false });
+            if (oResult.jobDirectory) sLastJob = oResult.jobDirectory;
+          } catch (oError) {
+            oResult = { error: oError.message };
+          }
+          revealChildren(oResult, skills);
+          return oResult;
+        }));
+        if (oBefore && sLastJob) scheduleRecordChanges(session.workspace, sLastJob, oBefore);
+        for (let i = 0; i < aCalls.length; i++) {
+          const oResult = aResults[i];
+          aBatch.push({ role: 'tool', tool_call_id: aCalls[i].id, content: JSON.stringify(oResult) });
+          onResult?.(oResult);
+        }
+      } else {
+        for (const oCall of aCalls) {
+          let oResult;
+          try {
+            signal?.throwIfAborted();
+            if (oCall.function.name !== tool.function.name) throw new Error(`Unknown tool: ${oCall.function.name}`);
+            const oArgs = JSON.parse(oCall.function.arguments);
+            onTool(oArgs.command);
+            oResult = await runShell(oArgs, session, backend, signal,
+              beforeShell && ((command, jobId) => beforeShell(command, jobId, aBatch, iBeforeShellLen)),
+              { deferChanges: true });
+          } catch (oError) {
+            oResult = { error: oError.message };
+          }
+          revealChildren(oResult, skills);
+          aBatch.push({ role: 'tool', tool_call_id: oCall.id, content: JSON.stringify(oResult) });
+          onResult?.(oResult);
+        }
       }
       await session.append(aBatch);
       signal?.throwIfAborted();
@@ -170,6 +217,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
     if (signal?.aborted) await session.append([{ role: 'assistant', content: 'Stopped by user.' }]);
     throw error;
   } finally {
+    if (session.workspace) await flushPendingChanges(session.workspace).catch(() => {});
     const oMeter = {
       status: bFinished ? 'completed' : signal?.aborted ? 'stopped' : 'failed', contextBytes: iContextBytes,
       inputTokens: bUsageKnown ? iInput : null, outputTokens: bUsageKnown ? iOutput : null,

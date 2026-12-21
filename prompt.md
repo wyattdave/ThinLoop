@@ -5,3 +5,4 @@ A shell request contains a script, a timeout in milliseconds, and an optional ba
 Each invocation has a job directory with output files, and a detached invocation returns its directory while a separate process tracks its completion and timeout.
 This conversation lives in {{session}}, where transcript.json is an editable JSON array of conversation messages; the runtime reads it again for each inference request, without automatic summarization or pruning.
 The session meter records the size of the current message context, reported input and output tokens, estimated inference cost when pricing is available, and elapsed wall time for each user turn.
+Minimize round trips: combine independent read-only inspections into one shell script (or issue parallel shell calls), and run targeted tests while iterating before running the full suite.
