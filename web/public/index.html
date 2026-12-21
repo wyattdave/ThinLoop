@@ -41,6 +41,7 @@
       <button id="sideToggle" title="Side panel" aria-label="Side panel">◨</button>
     </div>
   </header>
+  <section id="diffView" hidden aria-label="File changes"></section>
   <section id="canvas">
     <div id="welcome">
       <h1><span class="mark" aria-hidden="true">∞</span>thinloop</h1>
@@ -48,6 +49,7 @@
       <div id="projectRow">
         <span id="projectPath"></span>
         <button id="project" disabled>Choose project…</button>
+        <label title="Include Setup from instruction.md on the first turn only"><input type="checkbox" id="setup"> Setup</label>
       </div>
     </div>
     <div id="thread" hidden aria-label="Conversation"></div>
@@ -86,8 +88,8 @@
       <div id="activity" hidden><strong id="activityLabel" role="status"></strong><div id="activitySummary"></div></div>
       <div id="attachments" hidden aria-label="Pasted images"></div>
       <div id="queueBox" hidden aria-label="Queued prompts"></div>
-      <textarea id="task" rows="2" aria-label="Message" placeholder="Ask anything about your workspace…"></textarea>
-      <div id="popup" hidden></div>
+      <textarea id="task" aria-controls="popup" aria-autocomplete="list" rows="2" aria-label="Message" placeholder="Ask anything about your workspace…"></textarea>
+      <div id="popup" hidden role="listbox" aria-label="Suggestions"></div>
       <div class="composerFoot">
         <select id="provider" aria-label="Provider"></select>
         <select id="model" aria-label="Model"></select>

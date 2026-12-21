@@ -55,7 +55,14 @@ export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = fals
         body: JSON.stringify({ model: expand(model), messages, tools, stream: true, stream_options: { include_usage: true },
           ...(aEfforts.includes(effort) && { reasoning_effort: effort }) })
       });
-      if (!oResponse.ok) throw new Error(`Provider HTTP ${oResponse.status}: ${(await oResponse.text()).replace(/\s+/g, ' ').slice(0, 300)}`);
+      if (!oResponse.ok) {
+        const detail = (await oResponse.text()).replace(/\s+/g, ' ');
+        const error = new Error(`Provider HTTP ${oResponse.status}: ${detail.slice(0, 300)}`);
+        if (oResponse.status === 400 && /messages\.content\.type.*allowed values:\s*\[\s*['"]text['"]\s*\]/i.test(detail)) {
+          error.code = 'TEXT_ONLY';
+        }
+        throw error;
+      }
       const oCalls = new Map();
       let sFinish;
       for await (const sEvent of eventData(oResponse.body, onActivity, signal)) {

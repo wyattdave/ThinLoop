@@ -78,3 +78,31 @@ test('saved credentials have a protected user-only ACL', { skip: process.platfor
     `$a=[IO.File]::GetAccessControl('${sFile.replaceAll("'", "''")}'); $r=$a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]); $a.AreAccessRulesProtected -and $r.Count -eq 1 -and $r[0].IdentityReference.Value -eq [Security.Principal.WindowsIdentity]::GetCurrent().User.Value`], { encoding: 'utf8' });
   assert.equal(sAcl.trim(), 'True');
 });
+
+test('text-only model can continue image history without modifying it or dropping fresh images', async t => {
+  const { executeTurn } = await import('../core/loop.js');
+  const image = { url: 'data:image/png;base64,AAAA' };
+  const history = [{ role: 'user', content: 'Look at @image-1', images: [image] }];
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, request) => {
+    const { messages } = JSON.parse(request.body);
+    requests.push(messages);
+    if (messages.some(m => Array.isArray(m.content))) {
+      return Response.json({ error: { message: "Upstream request failed: [invalid_request_error] messages.content.type is invalid, allowed values: ['text'] (request_id: gw-test)" } }, { status: 400 });
+    }
+    return new Response('data: {"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}\n\n');
+  });
+  const options = {
+    provider: compatibleProvider({ apiBase: 'https://example.invalid', model: 'text' }),
+    backend: { kind: 'bash' }, onText() {}, onMeter() {}, task: 'Continue',
+    session: { read: async () => structuredClone(history), append: async batch => history.push(...batch), recordMeter() {} }
+  };
+  await executeTurn(options);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1][0].content, /Look at @image-1.*\n.*unavailable/);
+  assert.equal(requests[1][1].content, 'Continue');
+  assert.deepEqual(history[0].images, [image]);
+  assert.equal(history.at(-1).content, 'Done');
+  await assert.rejects(executeTurn({ ...options, userContent: { content: 'New image', images: [image] } }), /vision model/);
+  assert.equal(requests.length, 3);
+});

@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runShell, shellTool } from '../tools/shell.js';
+import { revealChildren, skillLine } from './discovery.js';
 import { resolveShell } from '../tools/shell-backend.js';
 
 export function runTurn(oOptions) {
@@ -64,7 +65,7 @@ async function readCompletion(provider, request, { onSummary, onText, onRetry, o
   }
 }
 
-export async function executeTurn({ session, provider, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, takeSteering, signal }) {
+export async function executeTurn({ session, provider, skills, instructions, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, takeSteering, signal }) {
   const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
@@ -72,6 +73,7 @@ export async function executeTurn({ session, provider, task, userContent = null,
   let bUsageKnown = true;
   let bFinished = false;
   let iContextBytes = 0;
+  let textOnly = false;
   let sFinal = '';
   backend ??= await resolveShell();
   const bFallback = backend.kind !== 'bash';
@@ -86,8 +88,19 @@ export async function executeTurn({ session, provider, task, userContent = null,
       // visible across the turn's tool iterations, never saved to the transcript.
       if (ephemeral) aMessages = [...aMessages.slice(0, -1),
         { ...aMessages.at(-1), content: `${aMessages.at(-1).content ?? ''}\n\n${ephemeral}` }];
+      // Refresh the discovery header for older chats after editing a parent link.
+      const header = aMessages[1];
+      if (skills && header?.role === 'user' && !header.selection && typeof header.content === 'string') {
+        const sections = header.content.split('\n\n');
+        const index = sections.findIndex(section => section.startsWith('Skills:\n') && section.endsWith('SKILL.md'));
+        if (index >= 0) {
+          sections[index] = `Skills:\n${[...skills.values()].filter(skill => !skill.parent).map(skillLine).join('\n')}`;
+          header.content = sections.join('\n\n');
+        }
+      }
       const system = aMessages[0];
       if (system?.role === 'system') {
+        if (instructions) system.content += `\n\n${instructions}`;
         if (system.content.startsWith('Thinloop is ') && system.content.includes('one tool named powershell.')) {
           // Update only the old runtime's shell wording for inference; keep the saved transcript editable.
           const template = await readFile(new URL('../prompt.md', import.meta.url), 'utf8');
@@ -100,16 +113,28 @@ export async function executeTurn({ session, provider, task, userContent = null,
       }
       // Pasted images travel as OpenAI-style content parts; the transcript keeps a
       // compact { content, images } pair instead of duplicating the base64 payload.
-      const aWire = aMessages.map(({ images, ...oMessage }) => images?.length
-        ? { ...oMessage, content: [
-            ...(oMessage.content ? [{ type: 'text', text: oMessage.content }] : []),
-            ...images.map(oImage => ({ type: 'image_url', image_url: { url: oImage.url } }))
-          ] }
-        : oMessage);
+      const aWire = aMessages.map(({ images, selection, turnError, ...message }) => {
+        if (!images?.length) return message;
+        if (textOnly) return { ...message, content: `${message.content || ''}\n[${images.length} earlier image(s) unavailable to this text-only model]` };
+        return { ...message, content: [
+          ...(message.content ? [{ type: 'text', text: message.content }] : []),
+          ...images.map(image => ({ type: 'image_url', image_url: { url: image.url } }))
+        ] };
+      });
       iContextBytes = Buffer.byteLength(JSON.stringify(aWire));
-      const { aCalls, sText, oUsage } = await readCompletion(provider, { messages: aWire, tools: [tool], showSummary: Boolean(onSummary) },
+      const completion = await readCompletion(provider, { messages: aWire, tools: [tool], showSummary: Boolean(onSummary) },
         { onSummary, onText, signal, onStoppedText: content => session.append([{ role: 'assistant', content }]),
-          onRetry: onRetry && (async (...args) => { bUsageKnown = false; await onRetry(...args); }) });
+          onRetry: onRetry && (async (...args) => { bUsageKnown = false; await onRetry(...args); }) }).catch(error => {
+          // Only retry a rejected request, never a partial stream or a new image prompt.
+          if (error.code !== 'TEXT_ONLY' || textOnly || !aMessages.some(m => m.images?.length)) throw error;
+          if (aMessages.findLast(m => m.role === 'user')?.images?.length) {
+            throw new Error('This model accepts text only. Choose a vision model to use the attached images.');
+          }
+          textOnly = true;
+          return null;
+        });
+      if (!completion) continue;
+      const { aCalls, sText, oUsage } = completion;
       if (Number.isFinite(oUsage?.prompt_tokens) && Number.isFinite(oUsage?.completion_tokens)) {
         iInput += oUsage.prompt_tokens;
         iOutput += oUsage.completion_tokens;
@@ -126,12 +151,14 @@ export async function executeTurn({ session, provider, task, userContent = null,
         } catch (oError) {
           oResult = { error: oError.message };
         }
+        revealChildren(oResult, skills);
         aBatch.push({ role: 'tool', tool_call_id: oCall.id, content: JSON.stringify(oResult) });
         onResult?.(oResult);
       }
       await session.append(aBatch);
       signal?.throwIfAborted();
       const aSteering = takeSteering?.() ?? [];
+      if (aSteering.some(task => task.images?.length)) textOnly = false;
       if (aSteering.length) await session.append(aSteering.map(task => ({
         role: 'user', ...(typeof task === 'string' ? { content: task } : task)
       })));

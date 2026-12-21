@@ -553,3 +553,28 @@ details[open]>.projectSummary::before{content:"▾"}
   #canvas.active.splitView #splitRight { min-height: 460px; }
   .splitResponseSection { flex: 0 0 auto; min-height: 240px; max-height: 55vh; }
 }
+
+article[data-type=error]{color:var(--danger);background:color-mix(in srgb,var(--danger) 6%,var(--surface));border-left:3px solid var(--danger);padding:10px 14px;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+article[data-type=error] strong{color:inherit}
+#projectRow label{white-space:nowrap;font-size:13px;cursor:pointer}
+#popup ul{grid-template-columns:minmax(0,1fr)}
+#popup .pickerHint{position:sticky;top:0;background:var(--surface)}
+#popup li[aria-selected=true]{box-shadow:inset 3px 0 var(--info)}
+#tabs{flex-wrap:wrap}
+.changedFile{display:block;width:100%;overflow-wrap:anywhere;font:13px/1.6 Consolas,monospace;border-bottom:1px solid var(--line)}
+#diffView{flex:1;min-height:0;overflow:auto;padding:16px 24px}
+#diffView h2{font:600 16px/1.5 Consolas,monospace;overflow-wrap:anywhere}
+#diffView pre{overflow:auto;white-space:pre;background:var(--rail);border:1px solid var(--line);border-radius:8px;margin-bottom:22px}
+#diffView pre span{display:block;padding:0 10px}
+#diffView .added{color:var(--accent);background:color-mix(in srgb,var(--accent) 9%,transparent)}
+#diffView .removed{color:var(--danger);background:color-mix(in srgb,var(--danger) 9%,transparent)}
+#diffView .hunk{color:var(--info);background:var(--surface)}
+.railGrip{display:none}
+@media(min-width:951px){
+  #sidebar,#panel{position:relative;max-width:calc((100vw - 370px)/2)}
+  #sidebar{width:var(--railWidth,clamp(255px,24vw,380px))}
+  #panel{flex-basis:var(--railWidth,min(36vw,530px))}
+  .railGrip{display:block;position:absolute;inset:0 -5px 0 auto;width:9px;cursor:ew-resize;touch-action:none;z-index:5}
+  #panel .railGrip{left:-5px;right:auto}
+  .railGrip:hover,.railGrip:active,.railGrip:focus-visible{background:linear-gradient(to right,transparent 3px,var(--info) 3px 6px,transparent 6px)}
+}

@@ -31,14 +31,14 @@ test('source control stages a literal filename and switches existing local branc
 
 test('allowance formats distinguish zero, unknown and reset times', () => {
   assert.deepEqual(usageWindows('openai-responses', { rate_limit: { primary_window: { used_percent: 100, reset_at: 1790000000 } } }),
-    [{ label: 'Session', remaining: 0, reset: 1790000000000 }]);
-  // The weekly window is the ChatGPT "premium interactions" headline.
+    [{ label: '5 hour', remaining: 0, reset: 1790000000000 }]);
   const aCodex = usageWindows('openai-responses', { rate_limit: { primary_window: { used_percent: 10 },
     secondary_window: { used_percent: 77, reset_after_seconds: 3600 } } });
-  assert.deepEqual(aCodex.map(w => w.label), ['Session', 'Premium interactions']);
+  assert.deepEqual(aCodex.map(w => w.label), ['5 hour', 'Weekly']);
   assert.deepEqual(aCodex.map(w => w.remaining), [90, 23]);
   assert.equal(usageWindows('opencode-go', { usage: { weekly: { percent: 20 } } })[0].remaining, 80);
-  const windows = usageWindows('copilot', { quota_snapshots: { premium: { entitlement: 50, remaining: 5 }, chat: {} } });
+  const windows = usageWindows('copilot', { quota_snapshots: { chat: {}, premium_interactions: { entitlement: 50, remaining: 5 } } });
+  assert.deepEqual(windows.map(w => w.label), ['Coding', 'chat']);
   assert.deepEqual(windows.map(w => w.remaining), [10, null]);
 });
 
@@ -83,6 +83,8 @@ test('scheduled draft survives restart and resumes the same transcript once afte
   const waiting = await until(s => s.drafts.some(d => d.waiting));
   assert.equal(waiting.drafts[0].effort, 'low');
   assert.equal(waiting.chats.length, 1);
+  const original = { provider: 'openai-responses', model: 'fixture', effort: 'low' };
+  assert.deepEqual(waiting.chats[0].selection, original);
   await delay(2100);
   assert.equal(calls, 1);
   exhausted = false;
@@ -92,4 +94,9 @@ test('scheduled draft survives restart and resumes the same transcript once afte
   const chat = await call('detail', { id: done.chats[0].id });
   assert.equal(chat.messages.filter(m => m.role === 'user' && !m.content.startsWith('Skills:\n')).length, 1);
   assert.equal(chat.messages.at(-1).content, 'Done.');
+  const next = { provider: 'opencode-go', model: 'glm-4.7', effort: 'high' };
+  await call('selection', { id: chat.id, ...next });
+  await close();
+  service = await startWeb(options);
+  assert.deepEqual((await call('detail', { id: chat.id })).selection, next);
 });

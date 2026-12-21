@@ -85,6 +85,21 @@ function theme() {
 theme();
 oScheme.addEventListener('change', theme);
 
+function showError(text) {
+  const error = element('article', text);
+  error.dataset.type = 'error';
+  error.setAttribute('role', 'alert');
+  if (byId('dialog').open) byId('dialogBody').prepend(error);
+  else if (bSettings) byId('settingsInner').prepend(error);
+  else if (sId && isSplitView()) { notice(text); return; }
+  else {
+    closeDiff();
+    const thread = byId('thread');
+    thread.hidden = false;
+    thread.append(error);
+  }
+  error.scrollIntoView({ block: 'nearest' });
+}
 function notice(sText) {
   const eNotice = byId('notice');
   eNotice.hidden = false;
@@ -93,7 +108,7 @@ function notice(sText) {
   iToast = setTimeout(() => { eNotice.hidden = true; }, 6000);
 }
 function listen(eElement, sEvent, fn) {
-  eElement.addEventListener(sEvent, oEvent => Promise.resolve().then(() => fn(oEvent)).catch(oError => notice(oError.message)));
+  eElement.addEventListener(sEvent, oEvent => Promise.resolve().then(() => fn(oEvent)).catch(oError => showError(oError.message)));
 }
 function element(sTag, sText = '') {
   const eNew = document.createElement(sTag);
@@ -121,7 +136,7 @@ byId('closeDialog').onclick = closeDialog;
 async function api(action, oFields = {}) {
   const oResponse = await fetch('/api', { method: 'POST', headers: {
     ...(sToken && { Authorization: `Bearer ${sToken}` }), 'Content-Type': 'application/json'
-  }, signal: ['state', 'detail', 'send', 'stop', 'queue-drop', 'draft', 'discard-draft'].includes(action) ? AbortSignal.timeout(20000) : undefined,
+  }, signal: ['state', 'detail', 'selection', 'send', 'stop', 'queue-drop', 'draft', 'discard-draft'].includes(action) ? AbortSignal.timeout(20000) : undefined,
     body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
   if (oResponse.status === 401) { location.replace('/pair'); throw new Error('Device pairing required.'); }
   if (oResponse.status === 403) throw new Error('This request is not allowed from this window.');
@@ -248,22 +263,45 @@ function renderPicker() {
   eProvider.replaceChildren(...oState.providers.map(o => new Option(o.label, o.id)));
   eProvider.value = oProfile.id;
   const aVisible = modelIds(oProfile).filter(s => !oPicker.hidden[oProfile.id]?.includes(s));
+  // A saved conversation may use a custom model or one not yet discovered after restart.
+  const saved = draftKey ? oState.drafts?.find(d => d.key === draftKey) : oState.chats.find(c => c.id === sId)?.selection;
+  if (saved?.provider === oProfile.id && saved.model === oPicker.selected[oProfile.id] && !aVisible.includes(saved.model)) aVisible.push(saved.model);
   eModel.replaceChildren(...aVisible.map(s => new Option(s, s)));
   if (aVisible.includes(oPicker.selected[oProfile.id])) eModel.value = oPicker.selected[oProfile.id];
   if (!aVisible.length) eModel.add(new Option('No models selected', ''));
   renderEffort();
 }
+function restoreSelection(selection) {
+  if (!selection || !oState.providers.some(p => p.id === selection.provider)) return;
+  oPicker.provider = selection.provider;
+  oPicker.selected[selection.provider] = selection.model;
+  oPicker.effort[selection.provider] = selection.effort || '';
+}
+let savingSelection = Promise.resolve();
+function rememberPicker() {
+  const chat = oState.chats.find(c => c.id === sId);
+  if (!chat || draftKey || !byId('model').value) return;
+  const selection = { provider: byId('provider').value, model: byId('model').value, effort: byId('effort').value };
+  chat.selection = selection;
+  mailbox(mailboxFolder);
+  savingSelection = savingSelection.then(() => api('selection', { id: chat.id, project: chat.project, ...selection }))
+    .then(result => {
+      const current = oState.chats.find(c => c.id === result.id);
+      if (current) current.selection = result.selection;
+    })
+    .catch(error => showError(error.message));
+}
 byId('provider').onchange = () => {
-  oPicker.provider = byId('provider').value; savePicker(); renderPicker(); checkSelectedProvider();
+  oPicker.provider = byId('provider').value; savePicker(); renderPicker(); rememberPicker(); checkSelectedProvider();
 };
 byId('model').onchange = () => {
   const oProfile = currentProfile();
   if (oProfile) { oPicker.selected[oProfile.id] = byId('model').value; savePicker(); }
-  renderEffort();
+  renderEffort(); rememberPicker();
 };
 byId('effort').onchange = () => {
   const oProfile = currentProfile();
-  if (oProfile) { oPicker.effort[oProfile.id] = byId('effort').value; savePicker(); }
+  if (oProfile) { oPicker.effort[oProfile.id] = byId('effort').value; savePicker(); rememberPicker(); }
 };
 
 // ---- Conversation index ----
@@ -365,13 +403,13 @@ function layout() {
   stop.hidden = !oDetail?.busy || oDetail.id !== sId;
   stop.disabled = oDetail?.status === 'Stopping';
   stop.textContent = stop.disabled ? 'Stopping…' : '■ Stop';
-  byId('canvas').hidden = bSettings;
+  byId('canvas').hidden = bSettings || !byId('diffView').hidden;
   byId('settingsView').hidden = !bSettings;
   byId('back').hidden = !bSettings;
   if (bSettings) byId('crumb').textContent = 'Settings';
   const bSplit = isSplitView() && Boolean(sId);
   byId('welcome').hidden = Boolean(sId);
-  byId('thread').hidden = !sId || bSplit;
+  byId('thread').hidden = bSplit || (!sId && !byId('thread').childElementCount);
   byId('splitLeft').hidden = !bSplit;
   byId('splitRight').hidden = !bSplit;
   if (!oDetail?.busy) byId('activity').hidden = true;
@@ -442,6 +480,7 @@ function renderQueue() {
 }
 async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
+  closeDiff(); byId('setup').checked = false;
   draftKey = ''; draftRunAt = null; byId('babysit').checked = false;
   if (sProject !== sNew) byId('terminal').hidden = true;
   sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; sProject = sNew; sFile = ''; sFolder = '';
@@ -604,12 +643,19 @@ function displayCommand(eThread, sCommand) {
   const count = group.childElementCount - 1;
   group.firstElementChild.textContent = count === 1 ? '1 shell command' : `${count} shell commands`;
 }
-function display(sType, sText, bContinue = false, oImages = null) {
+function display(sType, sText, bContinue = false, oImages = null, selection = null) {
   const eThread = byId('thread');
   const eCanvas = byId('canvas');
   // Model shell activity stays in the conversation thread; the terminal
   // panel is the user's own PowerShell session and stays clean.
-  if (sType === 'result' || sType === 'summary' || sType === 'recovery') return;
+  if (sType === 'result') {
+    let result;
+    try { result = JSON.parse(sText); } catch { return; }
+    if (!result?.error && !result?.timedOut && !result?.exitCode) return;
+    sText = result.error || result.stderr || (result.timedOut ? 'Shell command timed out.' : `Shell exited with code ${result.exitCode}.`);
+    sType = 'error';
+  }
+  if (sType === 'summary' || sType === 'recovery') return;
   if (sType === 'user' && !sText.trim() && !(oImages ?? []).length) return;
   const eLast = eThread.lastElementChild;
   const bScroll = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
@@ -621,6 +667,10 @@ function display(sType, sText, bContinue = false, oImages = null) {
   } else {
     const eArticle = element('article');
     eArticle.dataset.type = sType;
+    if (sType === 'user' && selection) {
+      eArticle.title = `Provider: ${selection.provider} · Model: ${selection.model} · Reasoning: ${selection.effort || 'Provider default'}`;
+      eArticle.tabIndex = 0;
+    }
     const eContent = element('div');
     if (sType === 'user' && oImages?.length) {
       const eStrip = element('div');
@@ -640,7 +690,7 @@ function display(sType, sText, bContinue = false, oImages = null) {
       eArticle.dataset.raw = sText;
       renderMarkdown(eContent, sText);
     } else eContent.textContent = sText;
-    eArticle.append(element('strong', { user: 'YOU', text: 'THINLOOP' }[sType]), eContent);
+    eArticle.append(element('strong', { user: 'YOU', text: 'THINLOOP', error: 'ERROR' }[sType]), eContent);
     eThread.append(eArticle);
   }
   if (bScroll) {
@@ -1091,31 +1141,33 @@ async function detail() {
   byId('thread').replaceChildren();
   oDetail.messages.forEach((o, i) => {
     if (o.role === 'system' || (i === 1 && o.role === 'user' && /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(o.content))) return;
-    if (o.content || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', o.content ?? '', false, o.images);
+    if (o.content || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', o.content ?? '', false, o.images, o.selection);
     for (const oCall of o.tool_calls ?? []) {
       let sArgs = oCall.function.arguments;
       try { sArgs = JSON.parse(sArgs).command ?? sArgs; } catch { /* Preserve the original tool input. */ }
       display('command', sArgs);
     }
+    if (o.turnError) display('error', o.turnError);
   });
   byId('activitySummary').replaceChildren();
   if (oDetail.busy) showActivity('user');
   oDetail.live.forEach(o => {
-    display(o.type, o.text, false, o.images);
+    display(o.type, o.text, false, o.images, o.selection);
     if (oDetail.busy) showActivity(o.type, o.text);
   });
-  if (oDetail.uncertain) byId('thread').append(element('pre', oDetail.error));
+  if (oDetail.error && oDetail.error !== oDetail.messages.at(-1)?.turnError) display('error', oDetail.error);
   byId('thread').querySelectorAll('.shellGroup').forEach((group, i) => { group.open = Boolean(openGroups[i]); });
   const m = oDetail.meter;
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
   byId('meter').textContent = oDetail.retryAt ? `Waiting for connection · retry at ${new Date(oDetail.retryAt).toLocaleTimeString()}` :
-    oDetail.error || (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
+    (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
   renderSplitView();
   if (isSplitView()) void refreshSplitFileStats();
 }
 async function selectChat(id, save = true) {
+  await savingSelection;
   const oChat = oState.chats.find(o => o.id === id);
   if (!oChat) return;
   if (save) await autosave();
@@ -1124,9 +1176,12 @@ async function selectChat(id, save = true) {
   closeDialog();
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
   if (sProject !== oChat.project) byId('terminal').hidden = true;
+  closeDiff(); byId('setup').checked = false;
   sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1;
+  restoreSelection(oChat.selection);
   closeSettings();
   renderIndex();
+  checkSelectedProvider();
   byId('canvas').scrollTop = 0;
   await detail();
   if (!byId('panel').hidden) await showPanel(sTab);
@@ -1172,19 +1227,19 @@ async function acceptPaste(oEvent) {
   if (!aImages.length && !bHtmlImage) return false;
   oEvent.preventDefault();
   for (const oFile of aImages) await attachImageFile(oFile);
-  if (!aImages.length && bHtmlImage) notice('The clipboard did not include image data. Copy the image itself or drag the image file here.');
+  if (!aImages.length && bHtmlImage) showError('The clipboard did not include image data. Copy the image itself or drag the image file here.');
   return true;
 }
 async function attachImageFile(oFile) {
-  if (!aImageTypes.includes(oFile.type)) { notice(`Thinloop cannot send ${oFile.type || 'this file'} yet — only PNG, JPEG, WebP and GIF images.`); return; }
-  if (aAttachments.length >= 8) { notice('Up to eight images per message.'); return; }
+  if (!aImageTypes.includes(oFile.type)) { showError(`Thinloop cannot send ${oFile.type || 'this file'} yet — only PNG, JPEG, WebP and GIF images.`); return; }
+  if (aAttachments.length >= 8) { showError('Up to eight images per message.'); return; }
   let sName = oFile.name || '';
   if (!sName) {
     const sExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[oFile.type] || 'png';
     sName = `pasted-image.${sExt}`;
   }
   const iBytes = oFile.size;
-  if (iBytes > 10 * 1024 * 1024) { notice(`${sName} is over 10 MB.`); return; }
+  if (iBytes > 10 * 1024 * 1024) { showError(`${sName} is over 10 MB.`); return; }
   const aCurrent = aAttachments;
   let sUrl;
   try { sUrl = await new Promise((resolve, reject) => {
@@ -1193,9 +1248,9 @@ async function attachImageFile(oFile) {
     oReader.onerror = () => reject(oReader.error || new Error('The image could not be read.'));
     oReader.readAsDataURL(oFile);
   }); }
-  catch (oError) { notice(oError.message); return; }
+  catch (oError) { showError(oError.message); return; }
   if (aAttachments !== aCurrent || aAttachments.length >= 8) return;
-  if (aAttachments.reduce((sum, o) => sum + o.bytes, iBytes) > 12 * 1024 * 1024) { notice('Attachments together must stay under 12 MB.'); return; }
+  if (aAttachments.reduce((sum, o) => sum + o.bytes, iBytes) > 12 * 1024 * 1024) { showError('Attachments together must stay under 12 MB.'); return; }
   const sToken = `@image-${aAttachments.length + 1}`;
   addAttachment(sToken, sUrl, sName, iBytes);
   insertTextAtCursor(` ${sToken} `);
@@ -1234,6 +1289,7 @@ function pickerTrigger() {
 async function applyPickerTrigger() {
   const request = ++iPickerRequest;
   const oTrigger = pickerTrigger();
+  if (oTrigger?.word === '' || oPick.trigger !== oTrigger?.trigger) oPickerCache.clear();
   if (!oTrigger) { closePicker(); return; }
   oPick.trigger = oTrigger.trigger;
   oPick.at = oTrigger.at;
@@ -1243,7 +1299,7 @@ async function applyPickerTrigger() {
     if (request !== iPickerRequest) return;
     oPick.items = scoreItems(files.map(o => ({ label: o.file })), oPick.word);
   } else {
-    const { skills } = await pickerData('skills-list');
+    const skills = await pickerData('skill-index');
     if (request !== iPickerRequest) return;
     const aBuiltin = [
       { name: 'help', description: 'List composer commands and prefixes' },
@@ -1256,7 +1312,7 @@ async function applyPickerTrigger() {
       { name: 'clear', description: 'Start a new conversation' },
       { name: 'quit', description: 'Start a new conversation' }
     ];
-    oPick.items = scoreItems([...skills, ...aBuiltin], oPick.word);
+    oPick.items = oPick.word ? scoreItems([...skills, ...aBuiltin], oPick.word) : [...scoreItems(skills, ''), ...aBuiltin];
   }
   if (!oPick.items.length) { closePicker(); return; }
   oPick.index = 0;
@@ -1267,19 +1323,19 @@ function scoreItems(aItems, sWord) {
   const aScored = aItems.map(o => ({ item: o, score: fuzzyScore(o.label ?? o.name, sWord) }))
     .filter(o => o.score > 0);
   aScored.sort((a, b) => b.score - a.score || String(a.item.label ?? a.item.name).localeCompare(String(b.item.label ?? b.item.name)));
-  return aScored.slice(0, 30).map(o => o.item);
+  return aScored.slice(0, 100).map(o => o.item);
 }
 function renderPickerPopup() {
   const ePopup = byId('popup');
   if (!oPick.items.length) { closePicker(); return; }
   const aRows = oPick.items.map((o, i) => {
     const eLi = element('li');
+    eLi.setAttribute('role', 'option');
     eLi.setAttribute('aria-selected', String(i === oPick.index));
     if (i === oPick.index) eLi.id = 'popupActive';
-    const eLabel = element('strong');
-    eLabel.innerHTML = escapeHtml(oPick.trigger === '/' ? `/${o.name}` : o.label);
+    const eLabel = element('strong', oPick.trigger === '/' ? `/${o.name}` : o.label);
     eLi.append(eLabel);
-    const sDetail = oPick.trigger === '/' ? o.description : basename(o.label);
+    const sDetail = oPick.trigger === '/' ? o.description : '';
     if (sDetail) eLi.append(element('small', sDetail));
     eLi.onclick = () => { commitPick(i); };
     return eLi;
@@ -1290,7 +1346,10 @@ function renderPickerPopup() {
   eHint.className = 'pickerHint';
   eHint.innerHTML = `<span>${escapeHtml(oPick.reason)}</span><span><kbd>↑↓</kbd> choose <kbd>Enter</kbd> insert <kbd>Esc</kbd> close</span>`;
   ePopup.replaceChildren(eHint, eList);
+  const rect = byId('composer').getBoundingClientRect();
+  ePopup.style.maxHeight = `${Math.max(100, Math.min(345, rect.top - 16))}px`;
   ePopup.hidden = false;
+  byId('task').setAttribute('aria-activedescendant', 'popupActive');
   const eActive = ePopup.querySelector('#popupActive');
   if (eActive) eActive.scrollIntoView({ block: 'nearest' });
 }
@@ -1315,6 +1374,7 @@ function closePicker() {
   iPickerRequest++;
   oPick = { open: false, items: [], index: 0, trigger: '', at: 0, word: '', reason: '' };
   byId('popup').hidden = true;
+  byId('task').removeAttribute('aria-activedescendant');
 }
 function moveSelection(iStep) {
   if (!oPick.items.length) return;
@@ -1353,6 +1413,7 @@ async function send(bQueue) {
   if (!sText.trim() && !aImages.length) return;
   if (aImages.length && !sText.trim()) throw new Error('Add a message describing the pasted images.');
   if (!sProject) throw new Error('Choose a project folder first.');
+  closePicker();
   bSending = true;
   try {
     if (oSavingDraft) throw new Error('Wait for the draft to finish saving before sending.');
@@ -1367,7 +1428,9 @@ async function send(bQueue) {
     const oProfile = currentProfile();
     if (oProfile && !model) throw new Error('Select a model in Settings first.');
     const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
-    const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key, ...(aImages.length && { images: aImages }) });
+    const target = { id: sId, setup: !sId && byId('setup').checked, project: sProject, babysit: byId('babysit').checked };
+    await savingSelection;
+    const oReply = await api('send', { ...target, task: sText, queue: bQueue, ...oSelection, key, ...(aImages.length && { images: aImages }) });
     rememberPrompt(sText);
     clearChatInput(sId);
     draftKey = ''; draftRunAt = null; renderScheduleButton();
@@ -1382,7 +1445,7 @@ async function send(bQueue) {
     if (!byId('canvas').classList.contains('centerFocus')) eTask.focus();
   } finally { bSending = false; }
 }
-byId('composer').onsubmit = oEvent => { oEvent.preventDefault(); send(false).catch(o => notice(o.message)); };
+byId('composer').onsubmit = oEvent => { oEvent.preventDefault(); send(false).catch(o => showError(o.message)); };
 listen(byId('stopTurn'), 'click', async () => {
   if (!oDetail?.busy || oDetail.id !== sId) return;
   await api('stop', { runId: oDetail.runId });
@@ -1430,18 +1493,21 @@ byId('task').onkeydown = oEvent => {
   if (interceptKeys(oEvent)) return;
   if (browsePromptHistory(oEvent)) return;
   if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
-    oEvent.preventDefault(); send(oEvent.ctrlKey).catch(o => notice(o.message));
+    oEvent.preventDefault(); send(oEvent.ctrlKey).catch(o => showError(o.message));
   }
 };
-byId('task').oninput = () => { iHistoryIndex = -1; rememberChatInput(); void applyPickerTrigger().catch(o => notice(o.message)); };
-byId('task').onpaste = oEvent => { void acceptPaste(oEvent).catch(o => notice(o.message)); };
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest('#popup, #task')) closePicker();
+});
+byId('task').oninput = () => { iHistoryIndex = -1; rememberChatInput(); void applyPickerTrigger().catch(o => showError(o.message)); };
+byId('task').onpaste = oEvent => { void acceptPaste(oEvent).catch(o => showError(o.message)); };
 // Dragging image files onto the composer attaches them like a paste.
 byId('composer').addEventListener('dragover', oEvent => oEvent.preventDefault());
 byId('composer').addEventListener('drop', oEvent => {
   const aFiles = [...(oEvent.dataTransfer?.files ?? [])];
   if (!aFiles.length) return;
   oEvent.preventDefault();
-  for (const oFile of aFiles) void attachImageFile(oFile).catch(o => notice(o.message));
+  for (const oFile of aFiles) void attachImageFile(oFile).catch(o => showError(o.message));
 });
 byId('composer').addEventListener('click', oEvent => {
   if (oEvent.target === oEvent.currentTarget) byId('task').focus();
@@ -1450,8 +1516,10 @@ listen(byId('new'), 'click', () => reset());
 async function switchProjectPreservingDraft(project) {
   if (!project) return;
   const sDraft = byId('task').value;
+  const setup = byId('setup').checked;
   const key = draftKey, runAt = draftRunAt, images = aAttachments, babysit = byId('babysit').checked;
   await reset(project, false);
+  byId('setup').checked = setup;
   byId('task').value = sDraft;
   draftKey = key; draftRunAt = runAt; aAttachments = images; byId('babysit').checked = babysit;
   renderScheduleButton(); renderAttachments();
@@ -1498,7 +1566,7 @@ async function saveDraft(runAt = null) {
 }
 async function persistDraft(runAt) {
   const result = await api('draft', { key: draftKey, task: byId('task').value, provider: byId('provider').value,
-    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, runAt, images: attachmentUrls() });
+    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, setup: !sId && byId('setup').checked, runAt, images: attachmentUrls() });
   draftKey = result.key;
   draftRunAt = result.runAt ?? null;
   renderScheduleButton();
@@ -1528,20 +1596,22 @@ listen(byId('schedule'), 'click', async () => {
       await saveDraft(when); clearChatInput(sId); await reset(sProject, false); notice('Prompt scheduled.');
     }));
 });
+function scheduledTime(runAt) {
+  const date = new Date(runAt);
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
+}
 function draftButton(draft) {
-  const prefix = draft.runAt ? `◷ ${new Date(draft.runAt).toLocaleString()}` : '✎ Draft';
+  const prefix = draft.runAt ? `◷ ${scheduledTime(draft.runAt)}` : '✎ Draft';
   const main = button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
     if (draftKey === draft.key) { closeDialog(); byId('task').focus(); return; }
     await autosave();
     if (draft.id) await selectChat(draft.id, false); else await reset(draft.project, false);
+    byId('setup').checked = Boolean(draft.setup);
     draftKey = draft.key;
     draftRunAt = draft.runAt ?? null;
-    oPicker.provider = draft.provider;
-    oPicker.selected[draft.provider] = draft.model;
-    oPicker.effort[draft.provider] = draft.effort || '';
-    renderPicker();
-    if (![...byId('model').options].some(o => o.value === draft.model)) byId('model').add(new Option(draft.model));
-    byId('model').value = draft.model; renderEffort();
+    restoreSelection(draft);
+    renderPicker(); checkSelectedProvider();
     byId('task').value = draft.task; byId('babysit').checked = draft.babysit;
     aAttachments = (draft.images ?? []).map((o, i) => ({ ...o, token: `@image-${i + 1}`, bytes: Math.ceil(o.url.split(',')[1].length * 3 / 4) }));
     renderAttachments();
@@ -1608,10 +1678,29 @@ async function runSearch() {
 }
 function queueSearch() {
   clearTimeout(iSearchTimer);
-  iSearchTimer = setTimeout(() => { runSearch().catch(oError => notice(oError.message)); }, 250);
+  iSearchTimer = setTimeout(() => { runSearch().catch(oError => showError(oError.message)); }, 250);
 }
 byId('searchInput').oninput = queueSearch;
 byId('searchProject').onchange = () => { sSearchProject = byId('searchProject').value; queueSearch(); };
+// Local, monochrome marks inherit both light and dark mailbox themes.
+const providerMarks = new Map([
+  ['openai-responses', Array.from({ length: 6 }, (_, n) =>
+    `<path transform="rotate(${n * 60} 12 12)" d="M8.5 13.98V6.7a5.3 5.3 0 0 1 10-2.45"/>`).join('')],
+  ['copilot', `<path d="M3 10V7c0-3 3-5 9-5s9 2 9 5v3l2 2v5l-3 2c-5 4-11 4-16 0l-3-2v-5z"/>
+    <path d="M4 5q-1 7 4 6 4 0 4-7 0 7 4 7 5 1 4-6M8 15v2m8-2v2"/>`],
+  ['opencode-go', '<path fill="currentColor" fill-rule="evenodd" stroke="none" d="M3 2h18v20H3zM7 6v12h10V6z"/><path fill="currentColor" opacity=".45" stroke="none" d="M7 10h10v8H7z"/>']
+]);
+function providerAvatar(selection) {
+  const avatar = element('span');
+  avatar.className = 'mailAvatar';
+  const profile = oState.providers.find(p => p.id === selection?.provider);
+  const mark = providerMarks.get(profile?.id) ?? '<path d="M3 4h18v13H9l-6 4z"/>';
+  avatar.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${mark}</svg>`;
+  avatar.title = profile ? [profile.label, selection.model, selection.effort].filter(Boolean).join(' · ') : 'No saved provider';
+  avatar.setAttribute('role', 'img');
+  avatar.setAttribute('aria-label', avatar.title);
+  return avatar;
+}
 function mailbox(folder) {
   mailboxFolder = folder;
   for (const tab of byId('mailFolders').children) tab.setAttribute('aria-pressed', String(tab.textContent === folder));
@@ -1627,7 +1716,7 @@ function mailbox(folder) {
   list.replaceChildren(...rows.map(row => {
     const sender = basename(row.project);
     const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
-    const status = isDraft ? row.error || (row.runAt ? `◷ Scheduled · ${new Date(row.runAt).toLocaleString()}` : '✎ Draft') :
+    const status = isDraft ? row.error || (row.runAt ? '◷ Scheduled' : '✎ Draft') :
       ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
     // Status colour flags: live turns and scheduled drafts highlight blue, plain drafts green, failures red.
     const flag = isDraft ? (row.error ? 'failed' : row.runAt ? 'scheduled' : 'draft') : statusFlag(row);
@@ -1637,14 +1726,13 @@ function mailbox(folder) {
     item.className = `mailRow${flag ? ` ${flag}` : ''}`;
     item.title = `${row.project}\n${subject}\n${status}`;
     item.setAttribute('aria-current', String(isDraft ? draftKey === row.key : sId === row.id));
-    const avatar = element('span', sender.slice(0, 1).toUpperCase());
-    avatar.className = 'mailAvatar'; avatar.setAttribute('aria-hidden', 'true');
-    const date = new Date(row.updated);
+    const avatar = providerAvatar(isDraft ? row : row.selection);
+    const date = new Date(row.runAt || row.updated);
     const time = element('time');
     if (Number.isFinite(+date)) {
       time.dateTime = date.toISOString();
       time.title = date.toLocaleString();
-      time.textContent = date.toDateString() === new Date().toDateString() ?
+      time.textContent = row.runAt ? scheduledTime(row.runAt) : date.toDateString() === new Date().toDateString() ?
         date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
     (isDraft ? main.querySelector('.mailMain') : main)
@@ -1687,6 +1775,7 @@ function field(sLabel, eInput) {
   return eLabel;
 }
 function openSettings() {
+  closeDiff();
   closeDialog();
   byId('terminal').hidden = true; // Settings replaces the conversation view; the panel should not linger.
   bSettings = true;
@@ -1733,7 +1822,7 @@ function goAccountCard(oProfile) {
   eStatus.dataset.connection = oProfile.id;
   const eRow = element('div');
   eRow.className = 'row';
-  eRow.append(button('Connect', () => goSignIn().catch(oError => notice(oError.message))));
+  eRow.append(button('Connect', () => goSignIn().catch(oError => showError(oError.message))));
   if (oState.opencodeGoConnected) eRow.append(button('Disconnect', async () => {
     await api('opencode-go-disconnect');
     oConnections.delete('opencode-go');
@@ -1889,7 +1978,7 @@ function accountControls(oProfile) {
   const eRow = element('div');
   eRow.className = 'row';
   if (oProfile.id === 'copilot' || oProfile.id === 'openai-responses') {
-    eRow.append(button(`Sign in with ${oProfile.id === 'copilot' ? 'GitHub' : 'ChatGPT'}`, () => pollLogin(oProfile.id).catch(o => notice(o.message))));
+    eRow.append(button(`Sign in with ${oProfile.id === 'copilot' ? 'GitHub' : 'ChatGPT'}`, () => pollLogin(oProfile.id).catch(o => showError(o.message))));
   } else {
     const eKey = input('password');
     eKey.autocomplete = 'off';
@@ -2022,7 +2111,7 @@ function skillsCard() {
   eBody.textContent = 'Loading skills…';
   const eEditor = element('div');
   eEditor.id = 'skillEditor';
-  return section('Skills', element('p', 'Skills are SKILL.md files. The model sees one line per skill and reads the full file only when a skill is used.'), eTools, eTrust, eBody, eEditor);
+  return section('Skills', element('p', 'The model sees top-level skills first. Set a parent to reveal a child skill when its parent is read.'), eTools, eTrust, eBody, eEditor);
 }
 function skillTrustRow() {
   const eTrust = byId('skillTrust');
@@ -2054,6 +2143,7 @@ function renderSkills() {
     const eText = element('div');
     const eTitle = element('strong', oSkill.name);
     eTitle.append(Object.assign(element('span', oSkill.scope === 'global' ? 'Global' : 'Project'), { className: 'badge' }));
+    if (oSkill.parent) eTitle.append(element('small', ` · Child of ${oSkill.parent}`));
     eText.append(eTitle, element('div', oSkill.description), element('small', oSkill.file));
     const preview = element('details');
     preview.append(element('summary', 'Instructions'), element('pre', splitSkillBody(oSkill.content)));
@@ -2063,7 +2153,7 @@ function renderSkills() {
     eActions.className = 'row';
     if (oSkill.editable) {
       eActions.append(button('Edit', () => {
-        oSkillDraft = { file: oSkill.file, scope: oSkill.scope, name: oSkill.name, description: oSkill.description, body: splitSkillBody(oSkill.content) };
+        oSkillDraft = { file: oSkill.file, parent: oSkill.parent, scope: oSkill.scope, name: oSkill.name, description: oSkill.description, body: splitSkillBody(oSkill.content) };
         renderSkills();
       }));
       const eDelete = button('Delete', async () => {
@@ -2090,6 +2180,15 @@ function renderSkillEditor() {
   eEditor.replaceChildren();
   if (!oSkillDraft) return;
   const bNew = !oSkillDraft.file;
+  const parent = element('select');
+  parent.add(new Option('None — always visible', ''));
+  for (const skill of oSkills.skills) {
+    if (skill.file !== oSkillDraft.file) parent.add(new Option(skill.name, skill.name));
+  }
+  if (oSkillDraft.parent && ![...parent.options].some(option => option.value === oSkillDraft.parent)) {
+    parent.add(new Option(`${oSkillDraft.parent} (missing)`, oSkillDraft.parent));
+  }
+  parent.value = oSkillDraft.parent || '';
   const eName = input('text', oSkillDraft.name);
   eName.placeholder = 'lowercase-with-hyphens';
   eName.disabled = !bNew;
@@ -2105,14 +2204,14 @@ function renderSkillEditor() {
   eButtons.className = 'row';
   eButtons.append(button(bNew ? 'Create skill' : 'Save skill', async () => {
     await api('skills-save', { file: oSkillDraft.file, scope: byId('skillScope').value, name: oSkillDraft.name,
-      description: oSkillDraft.description, body: oSkillDraft.body });
+      parent: parent.value, description: oSkillDraft.description, body: oSkillDraft.body });
     oPickerCache.clear();
     notice(bNew ? 'Skill created.' : 'Skill saved.');
     oSkillDraft = null;
     renderSettings();
   }), button('Cancel', () => { oSkillDraft = null; renderSkills(); }));
   eEditor.append(element('h3', bNew ? 'New skill' : `Edit "${oSkillDraft.name}"`),
-    field('Name', eName), field('Description', eDescription), field('Instructions (Markdown)', eBody), eButtons);
+    field('Name', eName), field('Parent skill', parent), field('Description', eDescription), field('Instructions (Markdown)', eBody), eButtons);
   if (bNew && !oSkillDraft.name) eName.focus();
 }
 function remoteCard() {
@@ -2176,7 +2275,7 @@ async function renderSettings() {
   eTheme.onchange = () => { localStorage.setItem('thinloop.theme', eTheme.value); theme(); };
   const eConversation = section('Conversation', element('p', 'Actions for the open conversation.'), ...sessionActions());
   const eAbout = section('About', element('p', `thinloop ${oState.version ?? ''} · Released ${oState.released ?? ''}`),
-    button('Show system prompt', async () => dialog('System prompt', element('pre', (await api('system-prompt')).prompt))));
+    button('Show system prompt', async () => dialog('System prompt', element('pre', (await api('system-prompt', { setup: !sId && byId('setup').checked })).prompt))));
   if (canManageServer()) eAbout.append(button('Restart Thinloop', () => confirmLifecycle(true)));
   const center = input('checkbox');
   center.checked = localStorage.getItem('thinloop.center') === 'true';
@@ -2247,7 +2346,7 @@ function sessionActions() {
 function terminalToggle() {
   closeDialog();
   if (byId('terminal').hidden) {
-    if (!sProject) return notice('Choose a project first.');
+    if (!sProject) return showError('Choose a project first.');
     showTerminal(sProject);
   } else {
     byId('terminal').hidden = true;
@@ -2291,8 +2390,36 @@ function preview(eBody) {
   });
   eBody.replaceChildren(eUrl, button('Reload', reload), eWidth, button('Open in browser', () => window.open(url(), '_blank', 'noopener,noreferrer')), eFrame);
 }
-async function showPanel(sName) {
-  closeDialog(); sTab = sName; byId('panel').hidden = false;
+let diffRequest = 0;
+function closeDiff() {
+  diffRequest++;
+  byId('diffView').hidden = true;
+  byId('canvas').hidden = bSettings;
+}
+async function openDiff(file) {
+  const request = ++diffRequest;
+  const changes = await api('conversation-changes', { file });
+  if (request !== diffRequest) return;
+  if (bSettings) closeSettings();
+  const view = byId('diffView');
+  view.replaceChildren(button('← Conversation', closeDiff), element('h2', file));
+  for (const { status, patch } of changes) {
+    const pre = element('pre');
+    for (const line of patch.split('\n')) {
+      const row = element('span', line || ' ');
+      row.className = ({ '+': 'added', '-': 'removed', '@': 'hunk' })[line[0]] || '';
+      pre.append(row);
+    }
+    view.append(element('small', status), pre);
+  }
+  view.hidden = false;
+  view.scrollTop = 0;
+  byId('canvas').hidden = true;
+  if (matchMedia('(max-width:950px)').matches) byId('panel').hidden = true;
+}
+async function showPanel(sName, refresh = false) {
+  if (!refresh) closeDialog();
+  sTab = sName; byId('panel').hidden = false;
   const iVersion = ++iPanelVersion;
   const eBody = byId('panelBody');
   for (const eTab of byId('tabs').children) eTab.setAttribute('aria-current', String(eTab.textContent === sTab));
@@ -2328,6 +2455,18 @@ async function showPanel(sName) {
   }
   eBody.textContent = 'Loading…';
   try {
+    if (sName === 'Changes') {
+      const files = await api('conversation-changes');
+      if (iVersion !== iPanelVersion) return;
+      eBody.replaceChildren(button('Refresh', () => showPanel(sName)));
+      if (!files.length) eBody.append(element('p', 'No file changes recorded in this conversation.'));
+      for (const file of files) {
+        const row = button(file, () => openDiff(file));
+        row.className = 'changedFile';
+        eBody.append(row);
+      }
+      return;
+    }
     const oData = await api(sName === 'Git' ? 'source-control' : sName.toLowerCase(), { file: sFolder });
     if (iVersion !== iPanelVersion) return;
     eBody.replaceChildren();
@@ -2447,13 +2586,17 @@ async function events() {
           const o = JSON.parse(sLine.slice(6));
           if (o.type === 'closing') { if (!bRequestedClose) showClosed(o.restart); return; }
           if (o.type === 'refresh' || o.type === 'index') {
-            await index(); if (o.id === sId) await detail();
+            await index();
+            if (o.id === sId) {
+              await detail();
+              if (!oDetail?.busy && sTab === 'Changes' && !byId('panel').hidden) await showPanel(sTab, true);
+            }
           } else if (o.id === sId && oDetail && o.sequence > oDetail.sequence) {
             if (oDetail.busy) showActivity(o.type, o.text);
             const oPrevLive = oDetail.live.at(-1);
             if ((o.type === 'text' || o.type === 'summary') && oPrevLive?.type === o.type) oPrevLive.text += o.text;
-            else oDetail.live.push({ type: o.type, text: o.text, ...(o.images?.length && { images: o.images }) });
-            display(o.type, o.text, o.type === 'text', o.images); oDetail.sequence = o.sequence;
+            else oDetail.live.push({ type: o.type, text: o.text, ...(o.selection && { selection: o.selection }), ...(o.images?.length && { images: o.images }) });
+            display(o.type, o.text, o.type === 'text', o.images, o.selection); oDetail.sequence = o.sequence;
             if (isSplitView()) { renderSplitView(); if (o.type === 'result') void refreshSplitFileStats(); }
           }
         }
@@ -2479,10 +2622,10 @@ function drawUsage(rows) {
   const header = byId('creditSummary');
   const row = rows.find(item => item.id === currentProfile()?.id);
   header.hidden = !row && oDetail?.cost == null;
-  // The headline matches the ChatGPT UI: premium interactions (the weekly
-  // window) first, then the short rolling window, then anything available.
+  // Keep the weekly Codex, coding Copilot and rolling Go headlines independent of window order.
   const aWindows = row?.windows.filter(w => Number.isFinite(w.remaining)) ?? [];
-  const oWindow = aWindows.find(w => /^premium/i.test(w.label)) ?? aWindows.find(w => /^(rolling|session)/i.test(w.label)) ?? aWindows[0];
+  const headline = { 'openai-responses': 'Weekly', copilot: 'Coding', 'opencode-go': 'rolling' }[row?.id];
+  const oWindow = aWindows.find(w => w.label === headline) ?? aWindows[0];
   const allowance = row ? `${row.label} · ${oWindow ? `${percent(oWindow.remaining)} left` : 'Usage unavailable'}` : '';
   header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
 }
@@ -2501,4 +2644,41 @@ function statusFlag(oRow) {
   return ['Working', 'Stopping', 'Running in another workbench'].includes(oRow.status) ? 'running' :
     oRow.status === 'Waiting for credits' ? 'waiting' :
     oRow.status === 'Needs input' ? 'attention' : oRow.status === 'Failed' ? 'failed' : '';
+}
+
+// Size both rails independently; narrow screens keep the stacked/overlay layout.
+for (const id of ['sidebar', 'panel']) {
+  const rail = byId(id);
+  const grip = element('div');
+  grip.className = 'railGrip';
+  grip.tabIndex = 0;
+  grip.setAttribute('role', 'separator');
+  grip.setAttribute('aria-orientation', 'vertical');
+  grip.setAttribute('aria-label', `Resize ${id}`);
+  const key = `thinloop.width.${id}`;
+  const direction = id === 'sidebar' ? 1 : -1;
+  function resize(width) {
+    width = Math.round(Math.max(230, Math.min(width, window.innerWidth * 0.45)));
+    rail.style.setProperty('--railWidth', width + 'px');
+    grip.setAttribute('aria-valuenow', String(width));
+  }
+  if (Number(localStorage.getItem(key))) resize(Number(localStorage.getItem(key)));
+  grip.onpointerdown = event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const start = event.clientX, width = rail.offsetWidth;
+    grip.setPointerCapture(event.pointerId);
+    grip.onpointermove = move => resize(width + direction * (move.clientX - start));
+  };
+  grip.onlostpointercapture = () => {
+    grip.onpointermove = null;
+    localStorage.setItem(key, rail.offsetWidth);
+  };
+  grip.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    resize(rail.offsetWidth + direction * (event.key === 'ArrowLeft' ? -16 : 16));
+    localStorage.setItem(key, rail.offsetWidth);
+  };
+  rail.append(grip);
 }

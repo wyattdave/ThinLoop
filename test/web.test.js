@@ -118,6 +118,9 @@ test('web workbench streams, steers the current turn and queues a separate meter
   await oStarted.promise;
   await call({ action: 'send', id, task: 'steer' });
   await call({ action: 'send', id, task: 'queued', queue: true });
+  const switched = await call({ action: 'send', id, task: 'new reasoning', effort: 'high' });
+  assert.equal(switched.queued, 2);
+  assert.equal(switched.steering, 1);
   oGate.resolve();
   let oDetail;
   for (let i = 0; i < 200; i++) {
@@ -125,10 +128,11 @@ test('web workbench streams, steers the current turn and queues a separate meter
     if (!oDetail.busy) break;
     await delay(20);
   }
-  assert.deepEqual(aRequests, ['start', 'steer', 'queued']);
+  assert.deepEqual(aRequests, ['start', 'steer', 'queued', 'new reasoning']);
+  assert.equal(oDetail.selection.effort, 'high');
   assert.equal(oDetail.messages.at(-1).content, 'Fixture reply.');
   const sMeters = await readFile(path.join(sHome, 'sessions', id, 'meters.jsonl'), 'utf8');
-  assert.equal(sMeters.trim().split('\n').length, 2);
+  assert.equal(sMeters.trim().split('\n').length, 3);
   assert.match(new TextDecoder().decode((await oReader.read()).value), /data:/);
   await oReader.cancel();
   const aFiles = await call({ action: 'files', project });
@@ -742,6 +746,8 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   service = await startWeb(options);
   const oRestored = await call('detail', { id });
   assert.equal(oRestored.started, oDetail.started);
+  assert.deepEqual(oRestored.selection, oDetail.selection);
+  assert.equal(oRestored.selection.effort, 'low');
   assert.deepEqual(oRestored.tokens, { input: 30, output: 15 });
   assert.equal(oRestored.turns.length, 2);
   assert.equal(oRestored.turns[1].summary, 'Thinking step 2');

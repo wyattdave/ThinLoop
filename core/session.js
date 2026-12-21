@@ -52,6 +52,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
   }
   return {
     directory: sDirectory, workspace: sWorkspace, started: iStarted, read, append, activeTurn,
+    saveSelection: selection => save({ workspace: sWorkspace, started: iStarted, selection }, path.join(sDirectory, 'workspace.json')),
     cancelRetry: id => exclusive(async () => {
       const marker = await activeTurn();
       if (marker?.id === id && marker.retryAt) {
@@ -115,7 +116,17 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
         if (error.code === 'RETRY_LATER') {
           marker.retryAt = Date.now() + 60000;
           await save(marker, sActive);
-        } else await rm(sActive, { force: true });
+        } else {
+          await rm(sActive, { force: true });
+          // Keep failures next to the last message, not as model-visible replies.
+          if (error.name !== 'AbortError') {
+            const transcript = await read();
+            if (transcript.length > marker.startLength) {
+              transcript.at(-1).turnError = error.message;
+              await save(transcript);
+            }
+          }
+        }
         throw error;
       }
       await rm(sActive, { force: true });
@@ -134,11 +145,12 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
 }
 
 export async function sessionInfo(sDirectory) {
-  let sWorkspace;
+  let sWorkspace, selection;
   let iStarted = null;
   try {
     const oMeta = JSON.parse(await readFile(path.join(sDirectory, 'workspace.json'), 'utf8'));
     sWorkspace = oMeta.workspace;
+    selection = oMeta.selection;
     if (Number.isFinite(oMeta.started)) iStarted = oMeta.started;
   } catch (oError) {
     if (oError.code !== 'ENOENT') throw oError;
@@ -148,7 +160,7 @@ export async function sessionInfo(sDirectory) {
   if (!sWorkspace || !path.isAbsolute(sWorkspace)) throw new Error('Session has no valid workspace.');
   const oStat = await stat(path.join(sDirectory, 'transcript.json'));
   const iBirth = oStat.birthtimeMs > 0 ? oStat.birthtimeMs : oStat.mtimeMs;
-  return { workspace: sWorkspace, updated: oStat.mtimeMs, started: iStarted ?? iBirth };
+  return { workspace: sWorkspace, selection, updated: oStat.mtimeMs, started: iStarted ?? iBirth };
 }
 
 export const isSessionId = s => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(s);

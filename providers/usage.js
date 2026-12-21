@@ -21,13 +21,14 @@ export function usageWindows(id, data) {
     const aWindows = Object.entries(data.quota_snapshots ?? {}).map(([key, quota]) => {
       const left = quota.remaining ?? quota.quota_remaining;
       const percent = quota.percent_remaining ?? (Number.isFinite(left) && quota.entitlement > 0 ? 100 * left / quota.entitlement : null);
-      return windowData(key.replaceAll('_', ' '), quota.unlimited ? 100 : percent, data.quota_reset_date_utc ?? data.quota_reset_date);
+      return windowData(key === 'premium_interactions' ? 'Coding' : key.replaceAll('_', ' '), quota.unlimited ? 100 : percent, data.quota_reset_date_utc ?? data.quota_reset_date);
     });
     // Premium interactions are the headline allowance; keep the rest in API order.
-    return aWindows.sort((a, b) => Number(b.label.startsWith('premium')) - Number(a.label.startsWith('premium')));
+    const headline = w => w.label === 'Coding' || w.label.startsWith('premium');
+    return aWindows.sort((a, b) => Number(headline(b)) - Number(headline(a)));
   }
   const entries = id === 'opencode-go' ? Object.entries(data.usage ?? {}) :
-    [['Session', data.rate_limit?.primary_window], ['Premium interactions', data.rate_limit?.secondary_window]];
+    [['5 hour', data.rate_limit?.primary_window], ['Weekly', data.rate_limit?.secondary_window]];
   return entries.filter(([, value]) => value).map(([label, value]) => {
     const used = value.percent ?? value.used_percent;
     return windowData(label, Number.isFinite(used) ? 100 - used : null, value.resetsAt ?? value.reset_at ??

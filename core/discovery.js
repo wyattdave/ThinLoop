@@ -6,6 +6,10 @@ import { parse } from 'yaml';
 import { containsPath, harnessHome, readConfig, trustedChain } from './trust.js';
 
 export async function installStarterSkill(sHome = harnessHome) {
+  await mkdir(sHome, { recursive: true });
+  try {
+    await copyFile(new URL('../instruction.md', import.meta.url), path.join(sHome, 'instruction.md'), constants.COPYFILE_EXCL);
+  } catch (error) { if (error.code !== 'EEXIST') throw error; }
   for (const sName of ['windows-shell', 'playwright']) {
     const sFolder = path.join(sHome, 'skills', sName);
     await mkdir(sFolder, { recursive: true });
@@ -13,6 +17,14 @@ export async function installStarterSkill(sHome = harnessHome) {
       await copyFile(new URL(`../skills/${sName}/SKILL.md`, import.meta.url), path.join(sFolder, 'SKILL.md'), constants.COPYFILE_EXCL);
     } catch (oError) { if (oError.code !== 'EEXIST') throw oError; }
   }
+}
+
+export async function instructions(home = harnessHome, setup = false) {
+  const file = await existingPath(home, path.join(home, 'instruction.md'));
+  if (!file) return '';
+  const text = await readFile(file, 'utf8');
+  const sections = text.split(/^(?=#{1,2} +(?:code standards|setup)\s*$)/im);
+  return sections.filter(section => setup || !/^#{1,2} +setup\s*$/im.test(section)).join('').trim();
 }
 
 async function existingPath(sRoot, sCandidate, bDirectory = false) {
@@ -35,9 +47,9 @@ async function scanSkills(sRoot, sFolder, oSkills, aWarnings) {
     if (!sFile) continue;
     const sText = await readFile(sFile, 'utf8');
     try {
-      const { name, description, mode } = parseSkillText(sText);
+      const { name, description, mode, parent } = parseSkillText(sText);
       if (aReservedSkills.includes(name)) throw new Error('Reserved command name');
-      oSkills.set(name, { name, description, file: sFile, root: sRoot, ...(mode && { mode }) });
+      oSkills.set(name, { name, description, file: sFile, root: sRoot, ...(parent && { parent }), ...(mode && { mode }) });
     } catch (oError) {
       aWarnings.push(`${sFile}: ${oError.message.split('\n')[0]}`);
     }
@@ -55,9 +67,11 @@ export function parseSkillText(sText) {
   const description = typeof oMeta?.description === 'string' ? oMeta.description.trim() : '';
   if (!sSkillName.test(name)) throw new Error('Skill name must use lowercase letters, digits and single hyphens');
   if (!description) throw new Error('Skill description is required');
+  const parent = oMeta?.parent;
+  if (parent != null && (typeof parent !== 'string' || !sSkillName.test(parent) || parent === name)) throw new Error('Invalid parent skill');
   const sMode = oMeta?.mode;
   if (sMode != null && sMode !== 'once') throw new Error("Skill mode must be 'once' when set");
-  return { name, description, body: sText.slice(aMatch[0].length), ...(sMode === 'once' && { mode: 'once' }) };
+  return { name, description, ...(parent && { parent }), body: sText.slice(aMatch[0].length), ...(sMode === 'once' && { mode: 'once' }) };
 }
 
 export async function managedSkillFolders(sHome, sWorkspace) {
@@ -98,12 +112,12 @@ async function newSkillFolder(sHome, sWorkspace, sScope, sName) {
   return sFolder;
 }
 
-async function writeSkill(sFolder, { name, description, body, mode }) {
+async function writeSkill(sFolder, { name, description, body, mode, parent }) {
   if (typeof description !== 'string' || !description.trim()) throw new Error('Enter a description.');
   if (typeof body !== 'string' || !body.trim()) throw new Error('Enter the skill instructions.');
   await mkdir(sFolder, { recursive: true });
   const sFile = path.join(sFolder, 'SKILL.md');
-  await writeFile(sFile, `---\nname: ${name}\ndescription: ${JSON.stringify(description.trim())}${mode ? `\nmode: ${mode}` : ''}\n---\n\n${body.trim()}\n`, 'utf8');
+  await writeFile(sFile, `---\nname: ${name}\ndescription: ${JSON.stringify(description.trim())}${parent ? `\nparent: ${parent}` : ''}${mode ? `\nmode: ${mode}` : ''}\n---\n\n${body.trim()}\n`, 'utf8');
   return sFile;
 }
 
@@ -111,22 +125,31 @@ export async function listSkills(sWorkspace, sHome = harnessHome) {
   const { skills: oSkills, warnings } = await discover(sWorkspace, sHome);
   const aReal = await realFolders((await managedSkillFolders(sHome, sWorkspace)).aFolders);
   const aSkills = [];
-  for (const { name, description, file } of oSkills.values()) {
-    aSkills.push({ name, description, file, content: await readFile(file, 'utf8'),
+  for (const { name, description, file, parent } of oSkills.values()) {
+    aSkills.push({ name, description, file, parent, content: await readFile(file, 'utf8'),
       scope: aReal[0] && containsPath(aReal[0], file) ? 'global' : 'project',
       editable: aReal.some(sRoot => sRoot && containsPath(sRoot, file)) });
   }
   return { skills: aSkills, warnings, projectTrusted: (await managedSkillFolders(sHome, sWorkspace)).bTrusted };
 }
 
-export async function saveSkill(sHome, sWorkspace, { file, scope, name, description, body }) {
-  if (file) {
-    const sReal = await managedFile(sHome, sWorkspace, file);
-    // Keep the existing name and one-shot mode; the editor edits content only.
-    const oExisting = parseSkillText(await readFile(sReal, 'utf8'));
-    return writeSkill(path.dirname(sReal), { name: oExisting.name, description, body, mode: oExisting.mode });
+export async function saveSkill(sHome, sWorkspace, { file, scope, name, description, body, parent }) {
+  const sReal = file && await managedFile(sHome, sWorkspace, file);
+  const existing = file && parseSkillText(await readFile(sReal, 'utf8'));
+  if (existing) { name = existing.name; parent ??= existing.parent; }
+  if (parent) {
+    const { skills } = await discover(sWorkspace, sHome);
+    const seen = new Set([name]);
+    for (let next = parent; next; next = skills.get(next).parent) {
+      if (!skills.has(next)) throw new Error('Choose an available parent skill.');
+      if (seen.has(next)) throw new Error('Parent skills cannot form a cycle.');
+      seen.add(next);
+    }
   }
-  return writeSkill(await newSkillFolder(sHome, sWorkspace, scope, name), { name, description, body });
+  if (file) {
+    return writeSkill(path.dirname(sReal), { name, description, body, parent, mode: existing.mode });
+  }
+  return writeSkill(await newSkillFolder(sHome, sWorkspace, scope, name), { name, description, body, parent });
 }
 
 export async function importSkill(sHome, sWorkspace, { scope, source }) {
@@ -184,7 +207,12 @@ export async function discover(sWorkspace, sHome = harnessHome) {
     });
   }
   const aSections = [...aInstructions];
-  if (oSkills.size) aSections.push(`Skills:\n${[...oSkills.values()].map(skillLine).join('\n')}`);
+  for (const skill of oSkills.values()) {
+    const parent = oSkills.get(skill.parent);
+    if (parent) parent.children = `${parent.children || '\n\nChild skills:'}\n${skillLine(skill)}`;
+  }
+  const roots = [...oSkills.values()].filter(skill => !skill.parent);
+  if (roots.length) aSections.push(`Skills:\n${roots.map(skillLine).join('\n')}`);
   if (aTools.length) aSections.push(`Installed CLI notes:\n${aTools.join('\n')}`);
   return { skills: oSkills, context: aSections.join('\n\n'), warnings: aWarnings };
 }
@@ -192,5 +220,17 @@ export async function discover(sWorkspace, sHome = harnessHome) {
 export async function loadSkill(oSkill) {
   const sFile = await existingPath(oSkill.root, oSkill.file);
   if (!sFile) throw new Error(`Skill no longer available: ${oSkill.name}`);
-  return readFile(sFile, 'utf8');
+  return (await readFile(sFile, 'utf8')) + (oSkill.children || '');
+}
+
+// Shell is the model's only tool. A successful SKILL.md read returns the
+// parent's frontmatter; advertise its immediate children alongside that result.
+export function revealChildren(result, skills) {
+  if (result.exitCode !== 0 || !result.stdout || !skills) return;
+  for (const match of result.stdout.matchAll(/^---[ \t]*\r?\n[\s\S]*?^---[ \t]*(?:\r?\n|$)/gm)) {
+    let meta;
+    try { meta = parseSkillText(match[0]); } catch { continue; }
+    const skill = skills.get(meta.name);
+    if (skill?.children && skill.description === meta.description) result.stdout += skill.children;
+  }
 }

@@ -1,3 +1,4 @@
+import { snapshot, recordChanges } from '../core/changes.js';
 import { spawn, execFile } from 'node:child_process';
 import { open, rename, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -5,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export async function executeJob(sJob, iTimeout, sWorkspace, oBackend, signal) {
+  const before = await snapshot(sWorkspace, sJob).catch(() => null);
   const oOut = await open(path.join(sJob, 'stdout.txt'), 'w');
   const oErr = await open(path.join(sJob, 'stderr.txt'), 'w');
   let oTimer;
@@ -35,6 +37,7 @@ export async function executeJob(sJob, iTimeout, sWorkspace, oBackend, signal) {
     if (terminate) signal?.removeEventListener('abort', terminate);
     await Promise.all([oOut.close(), oErr.close()]);
   }
+  if (before) await recordChanges(sWorkspace, sJob, before).catch(error => console.warn(`Change tracking: ${error.message}`));
   if (signal?.aborted) oStatus.stopped = true;
   await writeFile(path.join(sJob, 'status.tmp'), JSON.stringify(oStatus));
   await rename(path.join(sJob, 'status.tmp'), path.join(sJob, 'status.json'));

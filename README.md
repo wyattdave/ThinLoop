@@ -4,7 +4,7 @@ A lightweight CLI focused harness for Windows. One `shell` tool, your workspace,
 
 ## Requirements
 
-- Windows 10/11 and Node.js 22+
+- Windows 10/11 and Node.js 24+
 - Optional: GitHub CLI (`gh`) for GitHub Copilot sign-in (downloaded automatically on demand per-user into `%LOCALAPPDATA%\thinloop\gh` if not already installed).
 
 Nothing else. The shell needs no setup: it runs Git Bash, which thinloop installs for you on demand — or built-in PowerShell in the meantime.
@@ -103,16 +103,20 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 
 ## The web workbench
 
-- **Composer** — pick provider, model and reasoning effort, then send. `Enter` sends or steers a running turn; `Ctrl+Enter` queues a follow-up turn — queued prompts wait in a box above the input, where one click pulls a prompt back into the composer for editing or cancels it; `Shift+Enter` inserts a newline. Assistant replies render as Markdown (headings, lists, tables, fenced code, links).
-- **Inbox / Drafts / Archive / Projects** — the sidebar treats conversations like mail: the project is the sender, the opening prompt is the subject, the status line shows progress; in **Drafts**, scheduled drafts highlight blue and plain drafts green. The archive icon hides a conversation without deleting it; the **Archive** view restores it.
+- **Composer** — each conversation remembers its provider, model and reasoning effort. `Enter` sends or steers a running turn. Changing any of those settings queues the next message separately instead of steering the previous model; `Ctrl+Enter` queues a follow-up turn — queued prompts wait in a box above the input, where one click pulls a prompt back into the composer for editing or cancels it; `Shift+Enter` inserts a newline. Assistant replies render as Markdown (headings, lists, tables, fenced code, links).
+- **Inbox / Drafts / Archive / Projects** — the sidebar treats conversations like mail: the icon identifies the saved provider, the project is the sender, the opening prompt is the subject, the status line shows progress; in **Drafts**, scheduled drafts highlight blue and plain drafts green. The archive icon hides a conversation without deleting it; the **Archive** view restores it.
 - **Hide project** — expand a project under **Projects** and select **Hide project…** to archive all its conversations and hide the project. To bring it back, use **Choose folder…**, select the same folder, and send the first message in a new conversation. The previous conversations stay in **Archive**.
 - **Filter search** — `Ctrl+K` focuses the sidebar search; it matches conversation **prompt text** (not just titles), narrows by project, and shows a ten-row scrollable list with snippets.
 - **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** re-queues a turn automatically when the subscription allowance resets.
 - **Terminal** — `Ctrl+J` toggles an interactive PowerShell panel. Each project has its own session in the current window, separate from model commands. Hiding it keeps commands running; refreshing or closing the window ends the sessions. Use Tab for completion, ↑ for history, Ctrl+click to open links, and Ctrl+C to copy a selection or interrupt a command. Drag the top edge to resize. Interactive commands like `npm login` can wait for browser authentication without a 30-second cutoff.
-- **Side panel** — tabs for **Changes**, **Files**, **Git** (staging and commits), **Usage** (subscription allowances; the top-bar percentage is the premium-interactions window, matching the ChatGPT UI), **Preview** (sandboxed localhost iframe) and **Conversation** (view context, copy transcript, export JSON).
+- **Side panel** — tabs for **Changes**, **Files**, **Git** (staging and commits), **Usage** (subscription allowances; the top bar prioritizes Weekly for Codex, Coding for Copilot and rolling for OpenCode Go), **Preview** (sandboxed localhost iframe) and **Conversation** (view context, copy transcript, export JSON).
 - **Settings** — provider accounts with status pills and live model discovery, model visibility per browser, skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt.
 
-Type `/` at the start of a prompt to filter skills and commands, or `@` to filter project files. Use ↑/↓ and Enter or Tab to insert a match; Esc dismisses the list. Paste an image into the composer to see its thumbnail and an `@image-1` reference. Images are numbered in order and saved with drafts. Use a draft’s delete button to discard it or cancel its scheduled send.
+Hover a sent message to see its provider, model and reasoning setting. Conversation errors appear inline. Scheduled cards show the local run time, plus the date for other days. On desktop, drag either sidebar divider to resize it; the browser remembers the widths.
+
+**Changes** lists files changed during this conversation’s shell commands. Select a filename to see its recorded patches in the main pane. Tracking starts with commands run on this version; the separate terminal and older chats have no historical patches. Concurrent external edits during a command can be included. Patches live under the session’s `jobs` directory and may contain sensitive file content. Dependency and VCS folders are skipped, and large or binary files may only have a status. **Git** still shows the whole working tree.
+
+Type `/` at the start of a prompt to filter skills and commands, or `@` to filter project files. Use ↑/↓ and Enter or Tab to insert a match; Esc dismisses the list. Paste an image into the composer to see its thumbnail and an `@image-1` reference. Images are numbered in order and saved with drafts. If a model reports that only text is allowed, ThinLoop retries without earlier images but keeps them in the transcript. New image attachments require a vision model. Use a draft’s delete button to discard it or cancel its scheduled send.
 
 The Windows Start Menu shortcut reopens the workbench that owns a running turn. Closing the last window lets active and queued turns finish before automatic shutdown.
 
@@ -139,6 +143,10 @@ thinloop trust|untrust [folder]
 Slash commands inside a session: `/model`, `/effort`, `/theme`, `/context`, `/undo`, `/skills`, `/<skill-name>`, `/quit`.
 
 ## Skills, trust and instructions
+
+Edit `%USERPROFILE%\.myharness\instruction.md` to customize the instructions appended to the system prompt. Thinloop creates it from the bundled template without overwriting your edits. `## Code standards` applies to every model turn. `## Setup` applies only to the first turn of a new conversation when you check **Setup** beside the folder picker. This choice is saved with drafts, including scheduled ones.
+
+In **Settings → Skills**, edit a skill and select its **Parent skill** (or add `parent: parent-name` to the YAML). Only top-level skills are advertised initially. Invoking a parent or reading its `SKILL.md` with frontmatter reveals its immediate children. This controls discovery, not file permissions; you can still invoke a child directly with `/`.
 
 Global skills live in `%USERPROFILE%\.myharness\skills\<name>\SKILL.md`; trusted workspaces also scan `.agents\skills` and `.myharness\skills`. A skill is YAML frontmatter plus Markdown:
 

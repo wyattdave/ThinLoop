@@ -1,3 +1,4 @@
+import { conversationChanges } from '../core/changes.js';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -5,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createSession, openSession, sessionInfo, isSessionId } from '../core/session.js';
-import { discover, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
+import { discover, instructions, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
 import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
@@ -129,9 +130,19 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { added: null, edited: null, deleted: null, available: false };
     }
   }
+  function sameSelection(a, b) {
+    return a?.provider === b.provider && a.model === b.model && a.effort === b.effort;
+  }
+  function rememberSelection(chat, selection) {
+    return serializeMutation(async () => {
+      if (sameSelection(chat.selection, selection)) return;
+      await chat.session.saveSelection(selection);
+      chat.selection = selection;
+    });
+  }
   function summary(oChat) {
     return { id: oChat.id, project: oChat.session.workspace, title: oChat.title, updated: oChat.updated,
-      archived: archived.has(oChat.id),
+      selection: oChat.selection, archived: archived.has(oChat.id),
       busy: oChat.busy, runId: oChat.runId, babysit: oChat.babysit, status: oChat.otherOwner ? 'Running in another workbench' :
         oChat.busy ? (oChat.controller.signal.aborted ? 'Stopping' : 'Working') :
         oChat.reconnect ? 'Waiting for connection' : drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
@@ -148,14 +159,15 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oChats.has(id)) return;
     const sDir = path.join(sSessions, id);
     try {
-      const { workspace: sWorkspace, updated, started } = await sessionInfo(sDir);
+      const { workspace: sWorkspace, updated, started, selection } = await sessionInfo(sDir);
       const sProject = sWorkspace && aProjects.find(s => !path.relative(s, sWorkspace));
       if (!sProject) return;
-      const oSession = openSession(sDir, sProject);
+      const oSession = openSession(sDir, sProject, started);
       const aMessages = await oSession.read();
       const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !(i === 1 &&
         /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(m.content)));
       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated, started);
+      oChat.selection = selection;
       oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
       oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && /\?\s*$/.test(aMessages.at(-1).content ?? '');
       const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
@@ -180,10 +192,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
   function appendLive(oChat, type, text, images = null) {
     oChat.sequence = (oChat.sequence ?? 0) + 1;
+    const meta = type === 'user' ? { selection: oChat.activeSelection } : {};
     const oLast = oChat.live.at(-1);
     if ((type === 'text' || type === 'summary') && oLast?.type === type) oLast.text += text;
-    else oChat.live.push({ type, text, ...(images?.length && { images }) });
-    publish({ id: oChat.id, type, text, sequence: oChat.sequence, ...(images?.length && { images }) });
+    else oChat.live.push({ type, text, ...meta, ...(images?.length && { images }) });
+    publish({ id: oChat.id, type, text, ...meta, sequence: oChat.sequence, ...(images?.length && { images }) });
   }
   function startDrain(chat) {
     if (!chat.busy) void drain(chat).catch(error => { chat.error = error.message; publish({ type: 'refresh', id: chat.id }); });
@@ -198,6 +211,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       while (oChat.queue.length) {
         const { recoveryId, ...task } = oChat.queue.shift();
         const { task: sTask, prompt: sPromptText, userContent, selection, shell, ephemeral } = task;
+        oChat.activeSelection = selection;
         let paused = false;
         oChat.live = [];
         oChat.error = '';
@@ -237,7 +251,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               }
               return '';
             }
-            return executeTurn({ session: oChat.session, provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend, beforeShell, signal,
+            const { skills } = await discover(oChat.session.workspace, home);
+            return executeTurn({ session: oChat.session, skills, instructions: await instructions(home, task.setup), provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend, beforeShell, signal,
               onRetry: async (attempt, limit) => {
                 oChat.base = await oChat.session.read();
                 oChat.live = [];
@@ -317,6 +332,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (paused) break;
       }
     } finally {
+      oChat.activeSelection = null;
       oChat.busy = false;
       oChat.controller = null;
       oChat.runId = null;
@@ -363,6 +379,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const [removed] = oChat.queue.splice(iIndex, 1);
       publish({ type: 'refresh', id: oChat.id });
       return { prompt: removed.prompt ?? removed.task, images: removed.userContent?.images ?? [], ...summary(oChat) };
+    }
+    if (oBody.action === 'selection') {
+      if (!oChat) throw new Error('Unknown conversation.');
+      await rememberSelection(oChat, registry.selection(oBody.provider, oBody.model, oBody.effort));
+      publish({ type: 'index', id: oChat.id });
+      return summary(oChat);
     }
     if (oBody.action === 'usage') return usage();
     if (oBody.action === 'babysit' && oChat) {
@@ -491,6 +513,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'index' });
       return summary(oChat);
     });
+    if (oBody.action === 'conversation-changes') return oChat ? conversationChanges(oChat.session, oBody.file) : [];
     if (oBody.action === 'detail' && oChat) {
       const aMessages = oChat.base ?? await oChat.session.read();
       return { ...summary(oChat), started: oChat.started, messages: aMessages, live: oChat.live, sequence: oChat.sequence ?? 0,
@@ -504,7 +527,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return workspaceFileStats(sTarget);
     }
     if (oBody.action === 'system-prompt') {
-      return { prompt: await readFile(new URL('../prompt.md', import.meta.url), 'utf8') };
+      const prompt = await readFile(new URL('../prompt.md', import.meta.url), 'utf8');
+      return { prompt: `${prompt.trim()}\n\n${await instructions(home, oBody.setup === true)}` };
     }
     if (oBody.action === 'search') {
       const sQuery = String(oBody.query ?? '').toLowerCase().trim();
@@ -560,7 +584,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (oBody.runAt && (!Number.isFinite(oBody.runAt) || oBody.runAt <= Date.now())) throw new Error('Choose a future time.');
       if (oBody.runAt && /^\/(?:skills|help|model|theme|context|undo|clear|quit|mcp)(?:\s|$)/.test(oBody.task.trim())) throw new Error('This command is interactive; save it as an unscheduled draft.');
       const draft = { key: oBody.key || randomUUID(), project: sProject, id: oBody.id || '', task: oBody.task,
-        ...selection, ...(oBody.images?.length && { images: validateImages(oBody.images) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
+        ...selection, setup: !oChat && oBody.setup === true, ...(oBody.images?.length && { images: validateImages(oBody.images) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
       await editDrafts(rows => {
         if (oBody.key && !rows.some(row => row.key === oBody.key)) throw new Error('Draft already dispatched or removed.');
         return [...rows.filter(row => row.key !== draft.key), draft];
@@ -576,6 +600,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       await once(child, 'spawn'); child.unref();
       return { opened: true, folder };
     }
+    if (oBody.action === 'skill-index') return [...(await discover(sProject, home)).skills.values()].map(({ name, description }) => ({ name, description }));
     if (oBody.action === 'skills-list') return listSkills(sProject, home);
     if (oBody.action === 'workspace-files') return workspaceIndex(sProject);
     if (oBody.action === 'skills-save') return { file: await saveSkill(home, sProject, oBody) };
@@ -592,9 +617,13 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.id && !oChat) throw new Error('Unknown conversation.');
     let sTask = oBody.task?.trim();
     if (!sTask) throw new Error('Enter a message.');
+    const setup = !oChat && oBody.setup === true;
     const sPrompt = sTask; // The typed text before skill and @mention expansion, reused for queued-prompt previews.
     const aImages = validateImages(oBody.images);
-    const selection = registry?.selection(oBody.provider, oBody.model, oBody.effort);
+    const saved = oChat?.selection;
+    const selection = saved && oBody.provider === undefined && oBody.model === undefined && oBody.effort === undefined
+      ? registry.selection(saved.provider, saved.model, saved.effort)
+      : registry.selection(oBody.provider, oBody.model, oBody.effort);
     let oDiscovery;
     if (!oChat || sTask.startsWith('/')) oDiscovery = await discover(sProject, home);
     if (sTask === '/skills') {
@@ -625,8 +654,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         return rows.filter(d => d.key !== oBody.key);
       });
       return { notice: 'Project memory saved for future turns.' };
-    } else if (!sTask.startsWith('!')) {
-      const mentions = [...sTask.matchAll(/(?:^|\s)@(?:"([^"]+)"|([^\s@]+))/g)];
+    }
+    if (!sPrompt.startsWith('!')) {
+      const mentions = [...sPrompt.matchAll(/(?:^|\s)@(?:"([^"]+)"|([^\s@]+))/g)];
       const paths = mentions.filter(([, , plain]) => {
         const token = /^image-(\d+)[.,!?:;)]*$/.exec(plain ?? '');
         if (!token) return true;
@@ -695,19 +725,21 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         hiddenProjects.delete(sProject);
       });
     }
+    await rememberSelection(oChat, selection);
     if (!oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id)) {
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
     }
-    const oUser = { content: sTask, ...(aImages.length && { images: aImages }) };
+    const oUser = { content: sTask, selection, ...(aImages.length && { images: aImages }) };
     if (oChat.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
     if (oChat.reconnect) {
       // Preserve the outstanding turn when the user sends more work during a long outage.
       oChat.queue.unshift({ ...oChat.reconnect.task, recoveryId: oChat.reconnect.id });
       oChat.reconnect = null;
     }
-    if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(aImages.length ? oUser : sTask);
+    // Steering runs inside the current inference loop; a different model needs its own turn.
+    if (oChat.busy && !oBody.queue && !shell && !sEphemeral && sameSelection(oChat.activeSelection, selection)) oChat.steer.push(oUser);
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
-    else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
+    else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, setup, task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
     startDrain(oChat);
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);

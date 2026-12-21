@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createSession, resumeSession } from './core/session.js';
 import { runTurn } from './core/loop.js';
-import { discover, loadSkill, skillLine, installStarterSkill } from './core/discovery.js';
+import { discover, instructions, loadSkill, skillLine, installStarterSkill } from './core/discovery.js';
 import { changeTrust, harnessHome, readConfig } from './core/trust.js';
 import { resolveShell } from './tools/shell-backend.js';
 import { login } from './providers/codex-auth.js';
@@ -180,7 +180,7 @@ async function main() {
       }
     }
     const sReply = await runTurn({
-      session: oSession, provider: registry.build(selection), prices: oPrices, task: sTask, ephemeral: sEphemeral, backend,
+      session: oSession, skills: oDiscovery.skills, instructions: await instructions(), userContent: { content: sTask, selection }, provider: registry.build(selection), prices: oPrices, task: sTask, ephemeral: sEphemeral, backend,
       onText: s => { if (!bHeadless) process.stdout.write(s); },
       onTool: s => console.error(`\n[shell] ${s}`),
       onMeter: m => console.error(`\n[${m.status} | context ${m.contextBytes} B | tokens ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out | ${m.estimatedUsd === null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`} | ${m.elapsedMs} ms]`)

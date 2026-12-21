@@ -182,3 +182,28 @@ test('eventData exits promptly when aborted on a stalled stream and steerPreview
   const done = await finished(id);
   assert.deepEqual(done.steerPreview, []);
 });
+
+test('setup is opt-in and first-turn only; message selections and errors stay off the wire', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'thinloop-instructions-'));
+  const requests = [];
+  const { call, finished } = await workbench(t, home, { async *stream({ messages }) {
+    requests.push(messages);
+    if (requests.length === 1) throw new Error('Fixture provider failed');
+    yield { textDelta: 'Done.' };
+  } });
+  const { id } = await call('send', { task: 'start', setup: true, effort: 'high' });
+  const first = await finished(id);
+  assert.equal(first.messages.at(-1).turnError, 'Fixture provider failed');
+  await call('send', { id, task: 'again', setup: true, effort: 'low' });
+  const second = await finished(id);
+  assert.deepEqual(second.messages.filter(m => m.selection).map(m => m.selection.effort), ['high', 'low']);
+  assert.equal(second.messages.at(-3).turnError, 'Fixture provider failed');
+  await finished((await call('send', { task: 'ordinary' })).id);
+  for (const [index, messages] of requests.entries()) {
+    assert.equal(messages[0].role, 'system');
+    assert.match(messages[0].content, /## Code standards/);
+    assert.equal(messages[0].content.includes('## Setup'), index === 0);
+    assert.ok(!messages.some(m => m.selection || m.turnError));
+  }
+  assert.equal(requests.length, 3);
+});
