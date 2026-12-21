@@ -15,7 +15,36 @@ let usageRows = [];
 let mailboxFolder = 'Inbox';
 const closedProjects = new Set();
 const commitMessages = new Map();
+const sChatNotesKey = 'thinloop.chatInputs';
+const oChatNotes = (() => {
+  try {
+    const oSaved = JSON.parse(localStorage.getItem(sChatNotesKey) || '{}');
+    return oSaved && typeof oSaved === 'object' ? oSaved : {};
+  } catch { return {}; }
+})();
+function saveChatNotes() {
+  try { localStorage.setItem(sChatNotesKey, JSON.stringify(oChatNotes)); } catch {}
+}
+function rememberChatInput(id = sId) {
+  if (!id || draftKey) return;
+  const sText = byId('task').value;
+  if (sText) oChatNotes[id] = sText;
+  else delete oChatNotes[id];
+  saveChatNotes();
+}
+function clearChatInput(id = sId) {
+  if (!id || !(id in oChatNotes)) return;
+  delete oChatNotes[id];
+  saveChatNotes();
+}
 let oDetail;
+let iSplitSelected = -1; // -1 = follow latest prompt; >= 0 = pinned prompt index
+let iSplitFollowEnd = -1; // -1 = latest follow-ups; otherwise 1-based end index into follow-ups
+const iSplitPageSize = 3;
+const aResponsePopups = new Set();
+let oSplitFileStats = { project: '', available: false, added: null, edited: null, deleted: null };
+let iSplitStatsRequest = 0;
+function isSplitView() { return localStorage.getItem('thinloop.splitView') === 'true'; }
 let sTab = 'Changes';
 let sFolder = '';
 let sFile = '';
@@ -46,7 +75,12 @@ function savePicker() { localStorage.setItem('thinloop.picker', JSON.stringify(o
 
 function theme() {
   const sChoice = localStorage.getItem('thinloop.theme') || 'dark';
-  document.documentElement.dataset.theme = sChoice === 'system' ? (oScheme.matches ? 'light' : 'dark') : sChoice;
+  const sTheme = sChoice === 'system' ? (oScheme.matches ? 'light' : 'dark') : sChoice;
+  document.documentElement.dataset.theme = sTheme;
+  for (const oWin of [...aResponsePopups]) {
+    if (oWin.closed) { aResponsePopups.delete(oWin); continue; }
+    try { oWin.document.documentElement.dataset.theme = sTheme; } catch { /* ignore */ }
+  }
 }
 theme();
 oScheme.addEventListener('change', theme);
@@ -263,7 +297,7 @@ function confirmHideProject(sFolder) {
     } finally { eHide.disabled = false; }
   });
   dialog(`Hide ${basename(sFolder)}?`, element('p',
-    'This archives every conversation in this project. To bring it back, choose its folder and send a message in a new conversation.'), eHide);
+    'This archives every conversation in this project. To bring it back, add its folder via Choose project… and send a message in a new conversation.'), eHide);
 }
 function renderIndex() {
   const aChats = oState.chats.filter(o => !o.archived && !oState.hiddenProjects.includes(o.project)).sort((a, b) => b.updated - a.updated);
@@ -279,19 +313,28 @@ function renderIndex() {
   byId('projects').replaceChildren(...oState.projects.map(s => {
     const group = element('details');
     group.open = !closedProjects.has(s);
-    const title = element('summary', basename(s));
+    const title = element('summary');
+    title.className = 'projectSummary';
     title.title = s;
+    const name = element('span', basename(s));
+    name.className = 'projectName';
+    const add = button('+', () => reset(s));
+    add.className = 'projectNew';
+    add.title = `New conversation in ${basename(s)}`;
+    add.setAttribute('aria-label', `New conversation in ${basename(s)}`);
+    add.addEventListener('click', oEvent => { oEvent.preventDefault(); oEvent.stopPropagation(); });
+    title.append(name, add);
     group.ontoggle = () => { if (group.isConnected) group.open ? closedProjects.delete(s) : closedProjects.add(s); };
     const list = element('div');
     list.className = 'projectChats';
-    list.append(button('＋ New conversation', () => reset(s)), ...aChats.filter(c => c.project === s).map(chatRow),
-      ...(oState.drafts ?? []).filter(d => d.project === s).map(draftButton),
+    list.append(...aChats.filter(c => c.project === s).map(chatRow),
+      ...(oState.drafts ?? []).filter(d => d.project === s && !d.waiting).map(draftButton),
       button('Hide project…', () => confirmHideProject(s)));
     group.append(title, list);
     return group;
   }));
   if (!oState.projects.length) byId('projects').append(Object.assign(
-    element('p', 'No visible projects. Use Choose folder… to start a conversation.'), { className: 'empty' }));
+    element('p', 'No visible projects. Use Choose project… to start a conversation.'), { className: 'empty' }));
   mailbox(mailboxFolder);
   renderScheduleButton();
   renderSearchProject();
@@ -326,10 +369,14 @@ function layout() {
   byId('settingsView').hidden = !bSettings;
   byId('back').hidden = !bSettings;
   if (bSettings) byId('crumb').textContent = 'Settings';
+  const bSplit = isSplitView() && Boolean(sId);
   byId('welcome').hidden = Boolean(sId);
-  byId('thread').hidden = !sId;
+  byId('thread').hidden = !sId || bSplit;
+  byId('splitLeft').hidden = !bSplit;
+  byId('splitRight').hidden = !bSplit;
   if (!oDetail?.busy) byId('activity').hidden = true;
   byId('canvas').classList.toggle('active', Boolean(sId));
+  byId('canvas').classList.toggle('splitView', bSplit);
   byId('task').placeholder = !sProject ? 'Choose a project folder to start…' :
     oDetail?.busy ? 'Steer this turn, or Ctrl+Enter to queue…' : 'Ask anything about your workspace…';
   renderQueue();
@@ -350,6 +397,7 @@ function renderQueue() {
       if (byId('task').value.trim()) throw new Error('The composer already holds a message. Send or clear it first.');
       const removed = await api('queue-drop', { queueId: o.id });
       byId('task').value = removed.prompt;
+      rememberChatInput();
       aAttachments = (removed.images ?? []).map((oImage, n) =>
         ({ ...oImage, token: `@image-${n + 1}`, bytes: Math.ceil(oImage.url.split(',')[1].length * 3 / 4) }));
       renderAttachments();
@@ -378,7 +426,7 @@ async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
   draftKey = ''; draftRunAt = null; byId('babysit').checked = false;
   if (sProject !== sNew) byId('terminal').hidden = true;
-  sId = ''; oDetail = null; sProject = sNew; sFile = ''; sFolder = '';
+  sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; sProject = sNew; sFile = ''; sFolder = '';
   byId('meter').textContent = ''; byId('thread').replaceChildren();
   byId('canvas').scrollTop = 0;
   byId('task').value = '';
@@ -585,6 +633,431 @@ function display(sType, sText, bContinue = false, oImages = null) {
 function renderMarkdown(eTarget, sSource) {
   eTarget.replaceChildren(...markdownBlocks(sSource));
 }
+// ---- Optional 2-column split conversation view ----
+function isContextBootstrap(oMessage, iIndex) {
+  return iIndex === 1 && oMessage.role === 'user' &&
+    /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(oMessage.content ?? '');
+}
+function formatShortTime(iMs) {
+  if (!Number.isFinite(iMs)) return '';
+  const oDate = new Date(iMs);
+  if (!Number.isFinite(+oDate)) return '';
+  const bToday = oDate.toDateString() === new Date().toDateString();
+  return bToday
+    ? oDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : oDate.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+function formatCount(iValue) {
+  if (!Number.isFinite(iValue)) return '—';
+  return iValue.toLocaleString();
+}
+function providerSvg(sProviderId) {
+  const sNs = 'http://www.w3.org/2000/svg';
+  const eSvg = document.createElementNS(sNs, 'svg');
+  eSvg.setAttribute('viewBox', '0 0 16 16');
+  eSvg.setAttribute('fill', 'none');
+  eSvg.setAttribute('stroke', 'currentColor');
+  eSvg.setAttribute('stroke-width', '1.4');
+  eSvg.setAttribute('stroke-linecap', 'round');
+  eSvg.setAttribute('stroke-linejoin', 'round');
+  const add = (sTag, oAttrs) => {
+    const e = document.createElementNS(sNs, sTag);
+    for (const [k, v] of Object.entries(oAttrs)) e.setAttribute(k, v);
+    eSvg.append(e);
+  };
+  if (sProviderId === 'copilot') {
+    // Stylized GitHub/Copilot visor icon
+    add('rect', { x: '2', y: '4.5', width: '12', height: '7', rx: '3.2' });
+    add('circle', { cx: '5.8', cy: '8', r: '1.1', fill: 'currentColor', stroke: 'none' });
+    add('circle', { cx: '10.2', cy: '8', r: '1.1', fill: 'currentColor', stroke: 'none' });
+    add('path', { d: 'M5 4.5C5.6 3 6.7 2.5 8 2.5s2.4.5 3 2' });
+  } else if (sProviderId === 'openai-responses' || sProviderId === 'compatible') {
+    // Stylized OpenAI/Codex hexagonal knot
+    add('polygon', { points: '8,1.8 13.4,4.9 13.4,11.1 8,14.2 2.6,11.1 2.6,4.9' });
+    add('circle', { cx: '8', cy: '8', r: '2.2' });
+  } else if (sProviderId === 'opencode-go') {
+    // Stylized OpenCode Go terminal/chevron
+    add('rect', { x: '2', y: '2.5', width: '12', height: '11', rx: '2.2' });
+    add('path', { d: 'M5 6.2L7.3 8 5 9.8M8.5 9.8h2.6' });
+  } else {
+    // Generic model spark
+    add('path', { d: 'M8 2v12M2 8h12M3.8 3.8l8.4 8.4M12.2 3.8l-8.4 8.4' });
+  }
+  return eSvg;
+}
+function providerLabel(sProviderId) {
+  if (!sProviderId) return 'Model';
+  return oState.providers?.find(p => p.id === sProviderId)?.label ?? sProviderId;
+}
+function buildSplitExchanges(oData) {
+  const aExchanges = [];
+  const aTurns = oData.turns ?? [];
+  const oByIndex = new Map();
+  for (const oTurn of aTurns) {
+    if (Number.isFinite(oTurn.userIndex)) oByIndex.set(oTurn.userIndex, oTurn);
+  }
+  let iFallbackTurn = 0;
+  let oCurrent = null;
+  const aMessages = oData.messages ?? [];
+  for (let i = 0; i < aMessages.length; i++) {
+    const oMsg = aMessages[i];
+    if (oMsg.role === 'system' || isContextBootstrap(oMsg, i)) continue;
+    if (oMsg.role === 'user') {
+      const oMeta = oByIndex.get(i) ?? aTurns[iFallbackTurn] ?? null;
+      iFallbackTurn++;
+      oCurrent = {
+        index: aExchanges.length,
+        userIndex: i,
+        prompt: oMeta?.prompt ?? oMsg.content ?? '',
+        fullPrompt: oMsg.content ?? '',
+        images: oMsg.images ?? [],
+        startedAt: oMeta?.startedAt ?? null,
+        finishedAt: oMeta?.finishedAt ?? null,
+        provider: oMeta?.provider ?? null,
+        model: oMeta?.model ?? null,
+        effort: oMeta?.effort ?? '',
+        shell: Boolean(oMeta?.shell),
+        summary: oMeta?.summary ?? '',
+        work: [],
+        response: '',
+        live: false
+      };
+      if (oCurrent.summary) oCurrent.work.push({ kind: 'reasoning', label: 'Reasoning', text: oCurrent.summary });
+      aExchanges.push(oCurrent);
+    } else if (oMsg.role === 'assistant') {
+      if (!oCurrent) continue;
+      if (oMsg.tool_calls?.length) {
+        if (oCurrent.response) {
+          oCurrent.work.push({ kind: 'status', label: 'Progress', text: oCurrent.response });
+          oCurrent.response = '';
+        }
+        if (oMsg.content) oCurrent.work.push({ kind: 'status', label: 'Progress', text: oMsg.content });
+        for (const oCall of oMsg.tool_calls) {
+          let sCmd = oCall.function?.arguments ?? '';
+          try { sCmd = JSON.parse(sCmd).command ?? sCmd; } catch { /* keep raw */ }
+          oCurrent.work.push({ kind: 'command', label: 'Shell', text: sCmd });
+        }
+      } else if (oMsg.content) {
+        oCurrent.response = oCurrent.response ? `${oCurrent.response}\n\n${oMsg.content}` : oMsg.content;
+      }
+    }
+  }
+  // Fold in active live stream events when a turn is in progress.
+  if (oData.live?.length) {
+    const oCurMeta = oData.currentTurn ?? null;
+    for (const oEv of oData.live) {
+      if (oEv.type === 'user') {
+        oCurrent = {
+          index: aExchanges.length,
+          userIndex: oCurMeta?.userIndex ?? aMessages.length,
+          prompt: oCurMeta?.prompt ?? oEv.text ?? '',
+          fullPrompt: oEv.text ?? '',
+          images: oEv.images ?? [],
+          startedAt: oCurMeta?.startedAt ?? Date.now(),
+          finishedAt: null,
+          provider: oCurMeta?.provider ?? null,
+          model: oCurMeta?.model ?? null,
+          effort: oCurMeta?.effort ?? '',
+          shell: Boolean(oCurMeta?.shell),
+          summary: '',
+          work: [],
+          response: '',
+          live: true
+        };
+        aExchanges.push(oCurrent);
+      } else if (oEv.type === 'recovery') {
+        if (!oCurrent) {
+          oCurrent = {
+            index: aExchanges.length,
+            userIndex: oCurMeta?.userIndex ?? aMessages.length,
+            prompt: oCurMeta?.prompt ?? 'Resuming turn…',
+            fullPrompt: oCurMeta?.prompt ?? '',
+            images: [],
+            startedAt: oCurMeta?.startedAt ?? Date.now(),
+            finishedAt: null,
+            provider: oCurMeta?.provider ?? null,
+            model: oCurMeta?.model ?? null,
+            effort: oCurMeta?.effort ?? '',
+            shell: Boolean(oCurMeta?.shell),
+            summary: '',
+            work: [],
+            response: '',
+            live: true
+          };
+          aExchanges.push(oCurrent);
+        }
+        oCurrent.work.push({ kind: 'status', label: 'Recovery', text: oEv.text });
+      } else if (oEv.type === 'summary') {
+        if (!oCurrent) continue;
+        oCurrent.summary += oEv.text;
+        const oLast = oCurrent.work.at(-1);
+        if (oLast?.kind === 'reasoning') oLast.text += oEv.text;
+        else oCurrent.work.push({ kind: 'reasoning', label: 'Reasoning', text: oEv.text });
+      } else if (oEv.type === 'command') {
+        if (!oCurrent) continue;
+        if (oCurrent.response) {
+          oCurrent.work.push({ kind: 'status', label: 'Progress', text: oCurrent.response });
+          oCurrent.response = '';
+        }
+        oCurrent.work.push({ kind: 'command', label: 'Shell', text: oEv.text });
+      } else if (oEv.type === 'text') {
+        if (!oCurrent) continue;
+        oCurrent.response += oEv.text;
+      }
+    }
+  }
+  return aExchanges;
+}
+function countShellCalls(oData) {
+  let iCount = 0;
+  for (const oMsg of oData.messages ?? []) {
+    if (oMsg.role === 'assistant' && oMsg.tool_calls?.length) iCount += oMsg.tool_calls.length;
+  }
+  for (const oEv of oData.live ?? []) {
+    if (oEv.type === 'command') iCount++;
+  }
+  return iCount;
+}
+function renderPromptCard(eTarget, oExchange, bPrimary, bSelected) {
+  eTarget.className = `splitCard${bPrimary ? ' splitPrimary' : ''}${bSelected ? ' selected' : ''}`;
+  eTarget.setAttribute('role', 'button');
+  eTarget.tabIndex = 0;
+  eTarget.setAttribute('aria-pressed', String(bSelected));
+  const eHead = element('div');
+  eHead.className = 'splitPromptHead';
+  const eTag = element('span', bPrimary ? 'INITIAL PROMPT' : `PROMPT #${oExchange.index + 1}`);
+  eTag.className = 'splitPromptTag';
+  eHead.append(eTag);
+  const sTime = formatShortTime(oExchange.startedAt);
+  if (sTime) eHead.append(element('time', sTime));
+  if (oExchange.provider || oExchange.model) {
+    const eModel = element('span');
+    eModel.className = 'splitMetaPill';
+    eModel.title = `${providerLabel(oExchange.provider)}${oExchange.model ? ` · ${oExchange.model}` : ''}`;
+    const eIcon = element('span');
+    eIcon.className = 'splitProviderIcon';
+    eIcon.setAttribute('aria-hidden', 'true');
+    eIcon.append(providerSvg(oExchange.provider));
+    eModel.append(eIcon, document.createTextNode(oExchange.model || providerLabel(oExchange.provider)));
+    eHead.append(eModel);
+  }
+  if (oExchange.effort) {
+    const eEffort = element('span', `reasoning: ${oExchange.effort}`);
+    eEffort.className = 'splitMetaPill';
+    eHead.append(eEffort);
+  } else if (oExchange.provider || oExchange.model) {
+    const eEffort = element('span', 'reasoning: default');
+    eEffort.className = 'splitMetaPill';
+    eHead.append(eEffort);
+  }
+  const aChildren = [eHead];
+  if (oExchange.images?.length) {
+    const eStrip = element('div');
+    eStrip.className = 'sentImages';
+    for (const oImage of oExchange.images) {
+      const eImg = element('img');
+      eImg.src = oImage.url;
+      eImg.alt = 'Pasted image';
+      eStrip.append(eImg);
+    }
+    aChildren.push(eStrip);
+  }
+  const eBody = element('div', oExchange.prompt || '(empty prompt)');
+  eBody.className = 'splitPromptBody';
+  aChildren.push(eBody);
+  eTarget.replaceChildren(...aChildren);
+  const select = () => {
+    iSplitSelected = oExchange.index;
+    renderSplitView();
+  };
+  eTarget.onclick = select;
+  eTarget.onkeydown = oEvent => {
+    if (oEvent.key === 'Enter' || oEvent.key === ' ') { oEvent.preventDefault(); select(); }
+  };
+}
+function openResponsePopup(oExchange) {
+  if (!oExchange) return;
+  const sTheme = document.documentElement.dataset.theme || 'dark';
+  const sTitle = `Thinloop · Prompt #${oExchange.index + 1} response`;
+  const oPopup = window.open('', '_blank', 'width=860,height=720,resizable=yes,scrollbars=yes');
+  if (!oPopup) {
+    // Fallback to themed in-app modal if the browser blocked the popup window.
+    const eWrap = element('div');
+    eWrap.className = 'message markdown';
+    renderMarkdown(eWrap, oExchange.response || 'No response yet.');
+    dialog(sTitle, eWrap);
+    return;
+  }
+  aResponsePopups.add(oPopup);
+  oPopup.addEventListener('beforeunload', () => aResponsePopups.delete(oPopup), { once: true });
+  const oDoc = oPopup.document;
+  oDoc.open();
+  oDoc.write(`<!doctype html><html lang="en" data-theme="${escapeHtml(sTheme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(sTitle)}</title><link rel="stylesheet" href="${location.origin}/style.css"><style>body{display:block;height:auto;min-height:100dvh;padding:24px 28px;overflow:auto}.popupWrap{max-width:860px;margin:0 auto;display:grid;gap:14px}.popupHeader{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}.popupHeader h1{margin:0;font-size:18px}.popupMeta{font:12px/1.4 Consolas,monospace;color:var(--muted)}.popupPrompt{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--info);border-radius:8px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.popupBody{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px 20px}</style></head><body><div class="popupWrap"><div class="popupHeader"><h1></h1><span class="popupMeta"></span></div><div class="popupPrompt"></div><div class="popupBody message markdown"></div></div></body></html>`);
+  oDoc.close();
+  oDoc.documentElement.dataset.theme = sTheme;
+  oDoc.querySelector('.popupHeader h1').textContent = `Prompt #${oExchange.index + 1} response`;
+  const aMeta = [
+    oExchange.model ? `${providerLabel(oExchange.provider)} · ${oExchange.model}` : '',
+    oExchange.effort ? `reasoning: ${oExchange.effort}` : '',
+    formatShortTime(oExchange.finishedAt ?? oExchange.startedAt)
+  ].filter(Boolean);
+  oDoc.querySelector('.popupMeta').textContent = aMeta.join(' · ');
+  oDoc.querySelector('.popupPrompt').textContent = oExchange.prompt || '';
+  const eBody = oDoc.querySelector('.popupBody');
+  const aNodes = markdownBlocks(oExchange.response || 'No response yet.');
+  eBody.replaceChildren(...aNodes.map(oNode => oDoc.importNode(oNode, true)));
+  oPopup.focus();
+}
+async function refreshSplitFileStats() {
+  if (!isSplitView() || !sId || !sProject) return;
+  const iReq = ++iSplitStatsRequest;
+  const sTarget = sProject;
+  try {
+    const oData = await api('file-stats', { project: sTarget });
+    if (iReq !== iSplitStatsRequest || sTarget !== sProject) return;
+    oSplitFileStats = { project: sTarget, ...oData };
+    renderSplitView();
+  } catch { /* keep previous stats */ }
+}
+function renderSplitView() {
+  if (!isSplitView() || !sId || !oDetail) return;
+  const aExchanges = buildSplitExchanges(oDetail);
+  const iTotal = aExchanges.length;
+  const iActive = iSplitSelected >= 0 && iSplitSelected < iTotal ? iSplitSelected : iTotal - 1;
+  const oActive = iActive >= 0 ? aExchanges[iActive] : null;
+
+  // Left column top: initial prompt
+  const eMain = byId('splitMainPrompt');
+  if (aExchanges.length) {
+    eMain.hidden = false;
+    renderPromptCard(eMain, aExchanges[0], true, iActive === 0);
+  } else {
+    eMain.hidden = true;
+    eMain.replaceChildren();
+  }
+
+  // Left column middle: paginated follow-on prompts (latest shown by default)
+  const aFollows = aExchanges.slice(1);
+  const iFollowCount = aFollows.length;
+  let iEnd = iSplitFollowEnd < 0 || iSplitFollowEnd > iFollowCount ? iFollowCount : iSplitFollowEnd;
+  if (iFollowCount > 0 && iEnd < Math.min(iSplitPageSize, iFollowCount)) iEnd = Math.min(iSplitPageSize, iFollowCount);
+  const iStart = Math.max(0, iEnd - iSplitPageSize);
+  const aVisible = aFollows.slice(iStart, iEnd);
+
+  const ePrev = byId('splitPrev');
+  const eNext = byId('splitNext');
+  const ePage = byId('splitPage');
+  ePrev.disabled = iStart <= 0;
+  eNext.disabled = iEnd >= iFollowCount;
+  ePage.textContent = iFollowCount ? `${iStart + 1}–${iEnd} of ${iFollowCount}` : '0';
+  ePrev.onclick = () => {
+    iSplitFollowEnd = Math.max(Math.min(iSplitPageSize, iFollowCount), iEnd - iSplitPageSize);
+    renderSplitView();
+  };
+  eNext.onclick = () => {
+    const iNextEnd = Math.min(iFollowCount, iEnd + iSplitPageSize);
+    iSplitFollowEnd = iNextEnd >= iFollowCount ? -1 : iNextEnd;
+    renderSplitView();
+  };
+
+  const eFollowList = byId('splitFollowList');
+  if (!aVisible.length) {
+    const eEmpty = element('p', iTotal ? 'No follow-up prompts yet.' : 'Send a prompt below to begin.');
+    eEmpty.className = 'empty';
+    eFollowList.replaceChildren(eEmpty);
+  } else {
+    eFollowList.replaceChildren(...aVisible.map(oEx => {
+      const eCard = element('div');
+      renderPromptCard(eCard, oEx, false, oEx.index === iActive);
+      return eCard;
+    }));
+  }
+
+  // Right column top: totals card
+  const oStats = oSplitFileStats.project === sProject ? oSplitFileStats : {};
+  const iShellCalls = countShellCalls(oDetail);
+  const iTotalTokens = oDetail.tokens ? (oDetail.tokens.input + oDetail.tokens.output) : null;
+  const sStarted = formatShortTime(oDetail.started) || '—';
+  const aStatRows = [
+    ['Shell calls', formatCount(iShellCalls), ''],
+    ['Edited files', oStats.available ? formatCount(oStats.edited) : '—', 'edited'],
+    ['Deleted files', oStats.available ? formatCount(oStats.deleted) : '—', 'deleted'],
+    ['Added files', oStats.available ? formatCount(oStats.added) : '—', 'added'],
+    ['Tokens', iTotalTokens != null ? formatCount(iTotalTokens) : '—', ''],
+    ['Prompts', formatCount(iTotal), ''],
+    ['Started', sStarted, '']
+  ];
+  const eStats = byId('splitStats');
+  eStats.replaceChildren(...aStatRows.map(([sLabel, sVal, sCls]) => {
+    const eCell = element('div');
+    eCell.className = `splitStat${sCls ? ` ${sCls}` : ''}`;
+    const eVal = element('strong', sVal);
+    if (sLabel === 'Tokens' && oDetail.tokens) {
+      eVal.title = `${oDetail.tokens.input.toLocaleString()} in / ${oDetail.tokens.output.toLocaleString()} out`;
+    } else if (sLabel === 'Started' && Number.isFinite(oDetail.started)) {
+      eVal.title = new Date(oDetail.started).toLocaleString();
+    } else if (['Edited files', 'Deleted files', 'Added files'].includes(sLabel) && !oStats.available) {
+      eVal.title = 'Git status unavailable for this folder';
+    }
+    eCell.append(element('small', sLabel), eVal);
+    return eCell;
+  }));
+
+  // Right column middle: work-in-progress & reasoning feed (never final responses)
+  const eFeed = byId('splitFeed');
+  const eFeedState = byId('splitFeedState');
+  const bFeedNearBottom = eFeed.scrollHeight - eFeed.scrollTop - eFeed.clientHeight < 60;
+  eFeedState.textContent = oActive?.live && oDetail.busy ? (byId('activityLabel').textContent || 'Working') :
+    oActive ? `Prompt #${oActive.index + 1} · ${oActive.work.length} step${oActive.work.length === 1 ? '' : 's'}` : '';
+  const aFeedNodes = [];
+  if (oActive) {
+    for (const oStep of oActive.work) {
+      const eItem = element('div');
+      eItem.className = `splitFeedItem ${oStep.kind}`;
+      const eLbl = element('span', oStep.label);
+      eLbl.className = 'splitFeedLabel';
+      const eTxt = element('pre', oStep.text);
+      eTxt.className = 'splitFeedText';
+      eItem.append(eLbl, eTxt);
+      aFeedNodes.push(eItem);
+    }
+  }
+  if (oDetail.uncertain && oDetail.error) {
+    const eErr = element('div');
+    eErr.className = 'splitFeedItem error';
+    eErr.append(Object.assign(element('span', 'Warning'), { className: 'splitFeedLabel' }),
+      Object.assign(element('pre', oDetail.error), { className: 'splitFeedText' }));
+    aFeedNodes.push(eErr);
+  }
+  if (!aFeedNodes.length) {
+    const eEmpty = element('p', oDetail.busy && oActive?.live ? 'Waiting for model reasoning or tool activity…' : 'No tool calls or reasoning recorded for this prompt.');
+    eEmpty.className = 'empty';
+    aFeedNodes.push(eEmpty);
+  }
+  eFeed.replaceChildren(...aFeedNodes);
+  if (bFeedNearBottom) eFeed.scrollTop = eFeed.scrollHeight;
+
+  // Right column bottom (50% vertical height): selected/latest response with time; double-click pops out
+  const eRespSection = byId('splitResponseSection');
+  const eRespHead = byId('splitResponseHeading');
+  const eRespMeta = byId('splitResponseMeta');
+  const eResp = byId('splitResponse');
+  const bRespNearBottom = eResp.scrollHeight - eResp.scrollTop - eResp.clientHeight < 60;
+  const bLatest = iActive === iTotal - 1;
+  eRespHead.textContent = oActive ? (bLatest ? `LAST RESPONSE · #${oActive.index + 1}` : `RESPONSE · #${oActive.index + 1}`) : 'RESPONSE';
+  const sRespTime = oActive ? formatShortTime(oActive.finishedAt ?? (oActive.live ? null : oActive.startedAt)) : '';
+  eRespMeta.textContent = oActive?.live && oDetail.busy ? 'Streaming… · double-click to pop out' :
+    [sRespTime, 'Double-click to pop out'].filter(Boolean).join(' · ');
+  if (oActive?.response) {
+    renderMarkdown(eResp, oActive.response);
+  } else {
+    const eWait = element('p', oActive?.live && oDetail.busy ? 'Waiting for response…' : 'No response for this prompt yet.');
+    eWait.className = 'empty';
+    eResp.replaceChildren(eWait);
+  }
+  if (bRespNearBottom && oActive?.live) eResp.scrollTop = eResp.scrollHeight;
+  eRespSection.ondblclick = () => openResponsePopup(oActive);
+}
 async function detail() {
   const id = sId;
   if (!id) return;
@@ -617,17 +1090,19 @@ async function detail() {
     oDetail.error || (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
+  renderSplitView();
+  if (isSplitView()) void refreshSplitFileStats();
 }
 async function selectChat(id, save = true) {
   const oChat = oState.chats.find(o => o.id === id);
   if (!oChat) return;
   if (save) await autosave();
-  draftKey = ''; draftRunAt = null; byId('task').value = ''; aAttachments = []; renderAttachments(); closePicker();
+  draftKey = ''; draftRunAt = null; byId('task').value = oChatNotes[id] || ''; aAttachments = []; renderAttachments(); closePicker();
   byId('babysit').checked = Boolean(oChat.babysit);
   closeDialog();
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
   if (sProject !== oChat.project) byId('terminal').hidden = true;
-  sProject = oChat.project; sId = id; oDetail = null;
+  sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1;
   closeSettings();
   renderIndex();
   byId('canvas').scrollTop = 0;
@@ -863,6 +1338,7 @@ async function send(bQueue) {
     if (await localCommand(sText.trim())) {
       rememberPrompt(sText);
       if (key) await api('discard-draft', { key });
+      clearChatInput(sId);
       draftKey = ''; draftRunAt = null; eTask.value = ''; renderScheduleButton(); return;
     }
     const model = byId('model').value;
@@ -871,6 +1347,7 @@ async function send(bQueue) {
     const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
     const oReply = await api('send', { task: sText, queue: bQueue, ...oSelection, babysit: byId('babysit').checked, key, ...(aImages.length && { images: aImages }) });
     rememberPrompt(sText);
+    clearChatInput(sId);
     draftKey = ''; draftRunAt = null; renderScheduleButton();
     if (eTask.value === sText) eTask.value = '';
     aAttachments = [];
@@ -878,6 +1355,7 @@ async function send(bQueue) {
     if (oReply.notice) { dialog('Workbench', element('pre', oReply.notice)); return; }
     await index();
     if (key) mailbox('Inbox');
+    iSplitSelected = -1; iSplitFollowEnd = -1;
     await selectChat(oReply.id, false);
     if (!byId('canvas').classList.contains('centerFocus')) eTask.focus();
   } finally { bSending = false; }
@@ -933,7 +1411,7 @@ byId('task').onkeydown = oEvent => {
     oEvent.preventDefault(); send(oEvent.ctrlKey).catch(o => notice(o.message));
   }
 };
-byId('task').oninput = () => { iHistoryIndex = -1; void applyPickerTrigger().catch(o => notice(o.message)); };
+byId('task').oninput = () => { iHistoryIndex = -1; rememberChatInput(); void applyPickerTrigger().catch(o => notice(o.message)); };
 byId('task').onpaste = oEvent => { void acceptPaste(oEvent).catch(o => notice(o.message)); };
 // Dragging image files onto the composer attaches them like a paste.
 byId('composer').addEventListener('dragover', oEvent => oEvent.preventDefault());
@@ -947,24 +1425,47 @@ byId('composer').addEventListener('click', oEvent => {
   if (oEvent.target === oEvent.currentTarget) byId('task').focus();
 });
 listen(byId('new'), 'click', () => reset());
-async function chooseFolder(purpose) {
-  const eButton = byId('project');
-  const sLabel = eButton.textContent;
-  eButton.disabled = true;
-  eButton.textContent = 'Choosing folder…';
-  try { return await api('choose-folder', { purpose }); }
-  finally { eButton.disabled = false; eButton.textContent = sLabel; }
-}
-listen(byId('project'), 'click', async () => {
-  const { project } = await chooseFolder();
+async function switchProjectPreservingDraft(project) {
   if (!project) return;
-  await index();
   const sDraft = byId('task').value;
   const key = draftKey, runAt = draftRunAt, images = aAttachments, babysit = byId('babysit').checked;
   await reset(project, false);
   byId('task').value = sDraft;
   draftKey = key; draftRunAt = runAt; aAttachments = images; byId('babysit').checked = babysit;
   renderScheduleButton(); renderAttachments();
+}
+async function chooseFolder(purpose, eTrigger = byId('project')) {
+  const sLabel = eTrigger.textContent;
+  eTrigger.disabled = true;
+  eTrigger.textContent = 'Choosing folder…';
+  try { return await api('choose-folder', { purpose }); }
+  finally { eTrigger.disabled = false; eTrigger.textContent = sLabel; }
+}
+listen(byId('project'), 'click', () => {
+  const aItems = oState.projects.map(s => {
+    const eOption = button('', async () => {
+      closeDialog();
+      await switchProjectPreservingDraft(s);
+    });
+    eOption.className = 'projectOption';
+    eOption.setAttribute('aria-current', String(s === sProject));
+    eOption.title = s;
+    eOption.append(element('strong', basename(s)), element('small', s));
+    return eOption;
+  });
+  const eAdd = button('+ Add new project…', async () => {
+    const { project } = await chooseFolder(undefined, eAdd);
+    if (!project) return;
+    await index();
+    closeDialog();
+    await switchProjectPreservingDraft(project);
+  });
+  eAdd.className = 'projectOption projectAdd';
+  const aBody = aItems.length ? [...aItems, eAdd] : [
+    Object.assign(element('p', 'No projects in Thinloop yet.'), { className: 'empty' }),
+    eAdd
+  ];
+  dialog('Choose project', ...aBody);
 });
 let oSavingDraft;
 async function saveDraft(runAt = null) {
@@ -982,13 +1483,14 @@ async function persistDraft(runAt) {
   await index();
 }
 async function autosave() {
+  if (sId && !draftKey) { rememberChatInput(sId); return; }
   if (sProject && byId('task').value.trim()) await saveDraft(draftRunAt);
 }
 function renderScheduleButton() {
   byId('schedule').textContent = draftRunAt ? 'Unschedule' : 'Schedule';
 }
 listen(byId('draft'), 'click', async () => {
-  await saveDraft(draftRunAt); await reset(sProject, false); notice('Saved to Drafts.');
+  await saveDraft(draftRunAt); clearChatInput(sId); await reset(sProject, false); notice('Saved to Drafts.');
 });
 listen(byId('schedule'), 'click', async () => {
   if (draftRunAt) {
@@ -1001,7 +1503,7 @@ listen(byId('schedule'), 'click', async () => {
     button('Schedule prompt', async () => {
       const when = new Date(time.value).getTime();
       if (!(when > Date.now())) throw new Error('Choose a future time.');
-      await saveDraft(when); await reset(sProject, false); notice('Prompt scheduled.');
+      await saveDraft(when); clearChatInput(sId); await reset(sProject, false); notice('Prompt scheduled.');
     }));
 });
 function draftButton(draft) {
@@ -1095,7 +1597,7 @@ function mailbox(folder) {
   const list = byId('mailRows');
   if (list.hidden) return;
   const isDraft = folder === 'Drafts';
-  const rows = isDraft ? (oState.drafts ?? []).filter(o => !oState.hiddenProjects.includes(o.project)) :
+  const rows = isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project)) :
     oState.chats.filter(o => folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project));
   const ready = row => ['Completed', 'Needs input'].includes(row.status);
   rows.sort((a,b) => Number(ready(b)) - Number(ready(a)) || (b.updated || 0) - (a.updated || 0));
@@ -1400,7 +1902,7 @@ async function pollLogin(provider) {
             sCopied = oLogin.code;
             eLogin().append(element('p', await copyText(oLogin.code) ? 'The code is in your clipboard.' : 'Use the copy icon beside the code.'));
           }
-        } else eLogin().textContent = 'Requesting a device code…';
+        } else eLogin().textContent = oLogin.message || 'Requesting a device code…';
       }
       await new Promise(resolve => setTimeout(resolve, 1500));
       oLogin = await api('login-status', { provider });
@@ -1661,8 +2163,19 @@ async function renderSettings() {
   eCenter.className = 'inlineCheck';
   center.setAttribute('aria-label', 'Center message input while composing');
   eCenter.append(center, 'Center message input while composing');
+  const split = input('checkbox');
+  split.checked = isSplitView();
+  split.setAttribute('aria-label', 'Two-column conversation view');
+  split.onchange = () => {
+    localStorage.setItem('thinloop.splitView', String(split.checked));
+    layout();
+    if (split.checked) { renderSplitView(); void refreshSplitFileStats(); }
+  };
+  const eSplit = element('label');
+  eSplit.className = 'inlineCheck';
+  eSplit.append(split, 'Two-column conversation view (prompts on left, stats/activity & response on right)');
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter), remoteCard(), eConversation, eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), remoteCard(), eConversation, eAbout].filter(Boolean));
   let oData;
   try { oData = await api('skills-list'); }
   catch (oError) { oData = { skills: [], projectTrusted: false, error: oError.message }; }
@@ -1896,7 +2409,11 @@ async function events() {
             await index(); if (o.id === sId) await detail();
           } else if (o.id === sId && oDetail && o.sequence > oDetail.sequence) {
             if (oDetail.busy) showActivity(o.type, o.text);
+            const oPrevLive = oDetail.live.at(-1);
+            if ((o.type === 'text' || o.type === 'summary') && oPrevLive?.type === o.type) oPrevLive.text += o.text;
+            else oDetail.live.push({ type: o.type, text: o.text, ...(o.images?.length && { images: o.images }) });
             display(o.type, o.text, o.type === 'text', o.images); oDetail.sequence = o.sequence;
+            if (isSplitView()) { renderSplitView(); if (o.type === 'result') void refreshSplitFileStats(); }
           }
         }
       }
@@ -1933,8 +2450,9 @@ void events();
 void refreshUsage().catch(() => {});
 setInterval(() => refreshUsage().catch(() => {}), 60000);
 // Sidebar status flag shared by the mailbox rows and the project tree: live and
-// needs-input conversations are blue, failures are red.
+// needs-input conversations are blue, waiting for credit reset is orange, failures are red.
 function statusFlag(oRow) {
   return ['Working', 'Stopping', 'Running in another workbench'].includes(oRow.status) ? 'running' :
+    oRow.status === 'Waiting for credits' ? 'waiting' :
     oRow.status === 'Needs input' ? 'attention' : oRow.status === 'Failed' ? 'failed' : '';
 }

@@ -47,10 +47,41 @@
       <p>Lightweight CLI focused harness</p>
       <div id="projectRow">
         <span id="projectPath"></span>
-        <button id="project" disabled>Choose folder…</button>
+        <button id="project" disabled>Choose project…</button>
       </div>
     </div>
     <div id="thread" hidden aria-label="Conversation"></div>
+    <div id="splitLeft" hidden aria-label="Prompts">
+      <div id="splitMainPrompt" class="splitCard splitPrimary"></div>
+      <div id="splitFollowSection" class="splitFollow">
+        <div class="splitFollowBar">
+          <span class="eyebrow">FOLLOW-UP PROMPTS</span>
+          <div class="splitNav">
+            <button type="button" id="splitPrev" title="Previous prompts" aria-label="Previous prompts">‹ Prev</button>
+            <span id="splitPage" class="splitPage"></span>
+            <button type="button" id="splitNext" title="Next prompts" aria-label="Next prompts">Next ›</button>
+          </div>
+        </div>
+        <div id="splitFollowList"></div>
+      </div>
+    </div>
+    <div id="splitRight" hidden aria-label="Activity and response">
+      <div id="splitStats" class="splitStatsCard" aria-label="Conversation totals"></div>
+      <div id="splitFeedSection" class="splitFeedSection">
+        <div class="splitSectionBar">
+          <span class="eyebrow">WORK IN PROGRESS</span>
+          <span id="splitFeedState" class="splitSectionMeta"></span>
+        </div>
+        <div id="splitFeed" aria-label="Work in progress feed"></div>
+      </div>
+      <div id="splitResponseSection" class="splitResponseSection" title="Double-click to open response in a popup window">
+        <div class="splitSectionBar">
+          <span id="splitResponseHeading" class="eyebrow">RESPONSE</span>
+          <span id="splitResponseMeta" class="splitSectionMeta"></span>
+        </div>
+        <div id="splitResponse" class="message markdown" aria-label="Selected response"></div>
+      </div>
+    </div>
     <form id="composer">
       <div id="activity" hidden><strong id="activityLabel" role="status"></strong><div id="activitySummary"></div></div>
       <div id="attachments" hidden aria-label="Pasted images"></div>

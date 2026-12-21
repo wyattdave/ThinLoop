@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { harnessHome } from '../core/trust.js';
+import { ensureGh, findGh } from '../tools/setup-gh.js';
 import { aEfforts, compatibleProvider } from './compatible.js';
 import { responsesProvider } from './responses.js';
 
@@ -11,7 +12,8 @@ const exec = promisify(execFile);
 const sBase = 'https://api.githubcopilot.com';
 const oHeaders = { 'User-Agent': 'thinloop', 'Copilot-Integration-Id': 'copilot-developer-cli' };
 
-// Use the installed GitHub CLI's browser flow and OS-backed account store.
+// Use GitHub CLI's browser flow and OS-backed account store, installing gh on
+// demand into %LOCALAPPDATA%\thinloop\gh if it is not already available.
 // Pin the chosen account; a later switch of gh's active account must not switch Thinloop.
 function ghOptions(sHome) {
   const env = { ...process.env, GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' };
@@ -19,11 +21,14 @@ function ghOptions(sHome) {
   return { cwd: sHome, env, windowsHide: true };
 }
 
-export async function copilotLogin(sHome = harnessHome, onCode = ({ url, code }) => console.log(`Open ${url} and enter ${code}.`),
-  { start = spawn, run = exec } = {}) {
+export async function copilotLogin(sHome = harnessHome, onCode = ({ url, code, message }) => console.log(message ?? `Open ${url} and enter ${code}.`),
+  { start = spawn, run = exec, resolveGh } = {}) {
   await mkdir(sHome, { recursive: true });
+  const sGh = resolveGh
+    ? await resolveGh(sHome)
+    : (start === spawn ? await ensureGh(sHome, { log: s => onCode({ message: s }) }) : 'gh.exe');
   const oOptions = ghOptions(sHome);
-  const oChild = start('gh.exe', ['auth', 'login', '--hostname', 'github.com', '--web', '--skip-ssh-key'], {
+  const oChild = start(sGh, ['auth', 'login', '--hostname', 'github.com', '--web', '--skip-ssh-key'], {
     ...oOptions, timeout: 900000, stdio: ['ignore', 'pipe', 'pipe']
   });
   let sOutput = '';
@@ -39,11 +44,11 @@ export async function copilotLogin(sHome = harnessHome, onCode = ({ url, code })
   oChild.stdout.on('data', capture);
   oChild.stderr.on('data', capture);
   const [iExit] = await once(oChild, 'close').catch(oError => {
-    if (oError.code === 'ENOENT') throw new Error('Install GitHub CLI (gh) to sign in with GitHub.');
+    if (oError.code === 'ENOENT') throw new Error('GitHub CLI (gh) could not be started.');
     throw new Error('Unable to start GitHub sign-in.');
   });
   if (iExit !== 0) throw new Error('GitHub sign-in was cancelled, expired or failed. Please try again.');
-  const { stdout } = await run('gh.exe', ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], oOptions)
+  const { stdout } = await run(sGh, ['api', '--hostname', 'github.com', 'user', '--jq', '.login'], oOptions)
     .catch(() => { throw new Error('GitHub account lookup failed. Please retry sign-in.'); });
   const sLogin = stdout.trim();
   if (!/^[a-z0-9_-]+$/i.test(sLogin)) throw new Error('GitHub did not return an account name.');
@@ -60,10 +65,11 @@ export async function copilotAccount(sHome) {
   }
 }
 
-export async function accountToken(sHome) {
+export async function accountToken(sHome, { run = exec, resolveGh = h => findGh(h) } = {}) {
   const sLogin = await copilotAccount(sHome);
   if (!sLogin) throw new Error('Choose Sign in with GitHub in Settings first.');
-  const { stdout } = await exec('gh.exe', ['auth', 'token', '--hostname', 'github.com', '--user', sLogin], ghOptions(sHome))
+  const sGh = (await resolveGh(sHome)) ?? 'gh.exe';
+  const { stdout } = await run(sGh, ['auth', 'token', '--hostname', 'github.com', '--user', sLogin], ghOptions(sHome))
     .catch(() => { throw new Error('GitHub login unavailable. Sign in again in Settings.'); });
   if (!stdout.trim()) throw new Error('GitHub login expired. Sign in again.');
   return stdout.trim();

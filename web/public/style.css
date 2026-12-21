@@ -1,5 +1,5 @@
-:root {color-scheme:dark;--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;--info:#6cb2ff;--danger:#ff6b62;font:15px/1.5 "Segoe UI Variable", "Segoe UI",sans-serif}
-:root[data-theme=light]{color-scheme:light;--bg:#f7f8f5;--rail:#eeeeeb;--surface:#fff;--line:#cccfc9;--text:#202320;--muted:#60665f;--accent:#246c39;--info:#0969da;--danger:#cf222e}
+:root {color-scheme:dark;--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;--info:#6cb2ff;--warn:#f0a243;--danger:#ff6b62;font:15px/1.5 "Segoe UI Variable", "Segoe UI",sans-serif}
+:root[data-theme=light]{color-scheme:light;--bg:#f7f8f5;--rail:#eeeeeb;--surface:#fff;--line:#cccfc9;--text:#202320;--muted:#60665f;--accent:#246c39;--info:#0969da;--warn:#c26d00;--danger:#cf222e}
 *{box-sizing:border-box} [hidden]{display:none!important}
 /* Themed scrollbars: thin, theme-coloured thumb, no arrow buttons */
 *{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
@@ -67,10 +67,11 @@ header{height:57px;padding:0 20px;border-bottom:1px solid var(--line);justify-co
 .composerFoot button[type=submit]{margin-left:auto;flex:none;background:var(--accent);color:var(--rail);font-size:20px;border-radius:50%;width:32px;height:32px;text-align:center;padding:0}
 #canvas.active{justify-content:flex-start}#thread{flex:1;min-height:0;overflow:auto}
 /* Whole right section scrolls; composer + meter float above the feed, resting after it at the bottom */
+#canvas.active:not(.centerFocus){padding-bottom:0}
 #canvas.active:not(.centerFocus) #thread{flex:none;overflow:visible;margin-bottom:auto}
 #canvas.active:not(.centerFocus) #composer,#canvas.active:not(.centerFocus) #meter{position:sticky}
-#canvas.active:not(.centerFocus) #composer{bottom:56px}
-#canvas.active:not(.centerFocus) #meter{bottom:24px;background:var(--bg)}
+#canvas.active:not(.centerFocus) #composer{bottom:42px;z-index:2;box-shadow:0 48px 0 0 var(--bg)}
+#canvas.active:not(.centerFocus) #meter{bottom:0;z-index:3;padding:4px 0 24px;background:var(--bg)}
 article{margin:14px 0 24px}article strong{font:11px Consolas,monospace;letter-spacing:.08em;color:var(--muted)}
 /* User messages highlight differently from assistant text in the chat stream */
 article[data-type=user]{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--info);border-radius:10px;padding:10px 12px;margin:14px 0}
@@ -122,7 +123,7 @@ dialog{width:clamp(360px,50vw,94vw);max-height:84vh;background:var(--bg);color:v
 .badge{font:11px Consolas,monospace;border:1px solid var(--line);border-radius:10px;padding:1px 7px;color:var(--muted);margin-left:6px}
 .check{display:flex;align-items:center;gap:8px;padding:8px 10px}
 .inlineCheck{display:flex;align-items:center;gap:8px;cursor:pointer}
-.projectChats{margin-left:12px;padding-left:5px;border-left:1px solid var(--line)}
+.projectChats{margin-left:12px;padding-left:5px;border-left:1px solid var(--line);display:grid;gap:2px;min-width:0}
 .composerFoot{flex-wrap:wrap}.composerFoot label,.composerFoot button[type=button]{font-size:12px}
 #canvas.centerFocus.active:has(#composer:focus-within){display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);align-items:stretch;justify-items:center;justify-content:stretch}
 #canvas.centerFocus.active:has(#composer:focus-within) #composer{grid-row:2}
@@ -158,6 +159,9 @@ progress{width:100%;accent-color:var(--accent)}
 .mailRow.attention:not([aria-current=true]){background:color-mix(in srgb,var(--info) 7%,var(--bg))}
 .mailRow.running .mailMain small,.mailRow.attention .mailMain small{color:var(--info)}
 .mailRow.attention .mailMain small{font-weight:650}
+.mailRow.waiting{border-left-color:var(--warn)}
+.mailRow.waiting:not([aria-current=true]){background:color-mix(in srgb,var(--warn) 10%,var(--bg))}
+.mailRow.waiting .mailMain small{color:var(--warn)}
 .mailRow.failed{border-left-color:var(--danger)}
 .mailRow.failed:not([aria-current=true]){background:color-mix(in srgb,var(--danger) 9%,var(--bg))}
 .mailRow.failed .mailMain small{color:var(--danger)}
@@ -172,8 +176,9 @@ progress{width:100%;accent-color:var(--accent)}
 @media(prefers-reduced-motion:no-preference){.mailRow.running{animation:runningPulse 2.6s ease-in-out infinite alternate}}
 /* Same flags in the sidebar project tree and pins: a left rule and tinted text */
 .lists button.running,.lists button.attention{color:var(--info)}
+.lists button.waiting{color:var(--warn)}
 .lists button.failed{color:var(--danger)}
-.lists button.running::before,.lists button.attention::before,.lists button.failed::before{content:'● '}
+.lists button.running::before,.lists button.attention::before,.lists button.waiting::before,.lists button.failed::before{content:'● '}
 .mailAvatar{grid-row:1 / 4;align-self:center;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--surface);border:1px solid var(--line);font-size:12px;font-weight:650}
 .mailMain{grid-row:1 / 4;display:grid;gap:2px;min-width:0;overflow:hidden;text-align:left}
 .mailMain strong,.mailMain b,.mailMain small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -182,23 +187,38 @@ progress{width:100%;accent-color:var(--accent)}
 .mailMain small{font-size:12px;line-height:1.4;color:var(--muted)}
 .mailMain b{font-size:13px;color:var(--accent)}
 .mailAction{grid-row:1 / 4;align-self:center;justify-self:center;font-size:14px;padding:4px 7px;color:var(--muted)}
-.draftRow{grid-row:1 / 4;display:flex;align-items:center;gap:2px;min-width:0}
+.draftRow{display:flex;align-items:center;gap:2px;min-width:0}
+.mailRow .draftRow{grid-row:1 / 4}
 .draftRow .mailMain{flex:1;min-width:0;display:grid;gap:2px;overflow:hidden;text-align:left}
 .draftRow .mailAction{grid-row:auto;width:auto;flex:none;font-size:13px;padding:4px 7px}
 .mailAction:hover{color:var(--text)}
-.chatRow{display:flex;align-items:center;gap:2px}
-.projectChats .draftRow{display:flex;align-items:center;gap:2px}
+.chatRow{display:flex;align-items:center;gap:2px;min-width:0}
+.projectSummary{display:flex;align-items:center;gap:6px}
+.projectSummary::before{content:"▸";flex:none;font-size:10px;line-height:1}
+details[open]>.projectSummary::before{content:"▾"}
+.projectSummary::-webkit-details-marker{display:none}
+.projectSummary::marker{content:""}
+.projectName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lists .projectNew{flex:none;width:22px;height:22px;padding:0;display:inline-flex;align-items:center;justify-content:center;font-size:15px;line-height:1;color:var(--muted);border-radius:4px}
+.lists .projectNew:hover{color:var(--text);background:var(--bg)}
+.projectChats .draftRow{grid-row:auto;display:flex;align-items:center;gap:2px;min-width:0}
 .projectChats .draftRow.draft .mailMain{color:var(--accent)}
 .projectChats .draftRow.scheduled .mailMain{color:var(--info)}
 .projectChats .draftRow.failed .mailMain{color:var(--danger)}
-.projectChats .draftRow .mailMain{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:13px}
+.projectChats .draftRow .mailMain{grid-row:auto;display:block;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:13px}
 .chatRow>button:first-child{flex:1;min-width:0}
-.chatRow .mailAction{width:auto;flex:none;font-size:14px}
+.chatRow .mailAction{grid-row:auto;width:auto;flex:none;font-size:14px}
+.projectOption{width:100%;display:grid;gap:2px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.projectOption[aria-current=true]{border-color:var(--accent)}
+.projectOption strong,.projectOption small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.projectOption strong{font-size:14px}
+.projectOption small{font-size:12px;color:var(--muted)}
+.projectOption.projectAdd{margin-top:6px;border-style:dashed;color:var(--accent);font-size:13px;font-weight:600}
 .iconButton{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;font-size:14px;line-height:1;vertical-align:middle;color:var(--muted)}
 .iconButton:hover{color:var(--text)}
 #mailRows>.empty{padding:12px}
 @media(max-width:950px){#sidebar{width:235px}#panel{position:fixed;right:0;top:0;bottom:0;width:min(440px,90vw);z-index:2}}
-@media(max-width:640px){body{flex-direction:column}#sidebar{width:100%;padding:5px 8px;display:block;border-bottom:1px solid var(--line)}#sidebar .brand,#sidebar .lists{display:none}nav{display:flex;overflow:auto}nav button{font-size:12px;white-space:nowrap;padding:4px}nav kbd,nav small{display:none}#settings{position:absolute;right:4px;top:3px;font-size:0}#settings::after{content:'⚙';font-size:16px}header{height:40px}#canvas{padding:12px}#canvas.active:not(.centerFocus) #composer{bottom:44px}#canvas.active:not(.centerFocus) #meter{bottom:12px}main{min-height:0}#keyHint{display:none}#projectPath{max-width:100%}.composerFoot select{max-width:31%}}
+@media(max-width:640px){body{flex-direction:column}#sidebar{width:100%;padding:5px 8px;display:block;border-bottom:1px solid var(--line)}#sidebar .brand,#sidebar .lists{display:none}nav{display:flex;overflow:auto}nav button{font-size:12px;white-space:nowrap;padding:4px}nav kbd,nav small{display:none}#settings{position:absolute;right:4px;top:3px;font-size:0}#settings::after{content:'⚙';font-size:16px}header{height:40px}#canvas{padding:12px}#canvas.active:not(.centerFocus){padding-bottom:0}#canvas.active:not(.centerFocus) #composer{bottom:30px}#canvas.active:not(.centerFocus) #meter{bottom:0;padding:4px 0 12px}main{min-height:0}#keyHint{display:none}#projectPath{max-width:100%}.composerFoot select{max-width:31%}}
 @media(max-width:640px){#mailRows,#searchResults,#sidebar #projectTree{display:block;max-height:24dvh;overflow:auto;margin:0}.mailRow{padding:6px 8px}#mailFolders{max-width:300px}}
 
 /* Markdown rendering of assistant replies */
@@ -232,3 +252,304 @@ progress{width:100%;accent-color:var(--accent)}
 .statusPill.on{border-color:var(--accent);color:var(--accent)}
 .sentImages{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px}
 .sentImages img{width:110px;height:110px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:var(--rail)}
+
+/* Optional 2-column split conversation view */
+#canvas.active.splitView,
+#canvas.active.splitView.centerFocus:has(#composer:focus-within) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 7fr) minmax(0, 3fr) auto;
+  gap: 12px 16px;
+  padding: 16px 20px 10px;
+  overflow: hidden;
+  align-items: stretch;
+  justify-items: stretch;
+  justify-content: stretch;
+}
+#canvas.active.splitView #thread { display: none !important; }
+#canvas.active.splitView #splitLeft {
+  grid-column: 1;
+  grid-row: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+#canvas.active.splitView #composer,
+#canvas.active.splitView.centerFocus:has(#composer:focus-within) #composer {
+  grid-column: 1;
+  grid-row: 2;
+  position: static;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#canvas.active.splitView #composer #task {
+  flex: 1;
+  min-height: 44px;
+  max-height: none;
+  resize: none;
+}
+#canvas.active.splitView #composer #activity { display: none !important; }
+#canvas.active.splitView #meter,
+#canvas.active.splitView.centerFocus:has(#composer:focus-within) #meter {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  position: static;
+  width: 100%;
+  padding: 0;
+  background: transparent;
+}
+#canvas.active.splitView #splitRight {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+.splitCard {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--info);
+  border-radius: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  display: grid;
+  gap: 6px;
+  transition: border-color .12s ease, background-color .12s ease;
+}
+.splitCard:hover {
+  border-color: var(--muted);
+  border-left-color: var(--info);
+}
+.splitCard.selected {
+  border-color: var(--accent);
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+}
+.splitPrimary {
+  flex: 0 0 auto;
+  max-height: 42%;
+  overflow: auto;
+}
+.splitFollow {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.splitFollowBar, .splitSectionBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+}
+.splitNav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.splitNav button {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.splitPage, .splitSectionMeta {
+  font: 11px/1.4 Consolas, monospace;
+  color: var(--muted);
+}
+#splitFollowList {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+.splitPromptHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font: 11px/1.4 Consolas, monospace;
+  color: var(--muted);
+}
+.splitPromptTag {
+  font-weight: 650;
+  letter-spacing: .06em;
+  color: var(--info);
+}
+.splitCard.selected .splitPromptTag {
+  color: var(--accent);
+}
+.splitMetaPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--rail);
+  color: var(--text);
+  font: 11px/1.4 Consolas, monospace;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.splitProviderIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.splitProviderIcon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.splitPromptBody {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text);
+  max-height: 8.5em;
+  overflow: auto;
+}
+.splitPrimary .splitPromptBody {
+  max-height: none;
+}
+.splitStatsCard {
+  flex: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(98px, 1fr));
+  gap: 8px 10px;
+}
+.splitStat {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.splitStat small {
+  font: 10px/1.3 Consolas, monospace;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.splitStat strong {
+  font: 600 13px/1.3 Consolas, monospace;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.splitStat.added strong { color: var(--accent); }
+.splitStat.edited strong { color: var(--info); }
+.splitStat.deleted strong { color: var(--danger); }
+.splitFeedSection {
+  flex: 1 1 0;
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+#splitFeed {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font: 12px/1.45 Consolas, monospace;
+}
+.splitFeedItem {
+  border-left: 2px solid var(--line);
+  padding: 4px 8px;
+  background: var(--rail);
+  border-radius: 0 6px 6px 0;
+}
+.splitFeedItem.reasoning { border-left-color: var(--accent); }
+.splitFeedItem.command { border-left-color: var(--info); }
+.splitFeedItem.status { border-left-color: var(--warn); }
+.splitFeedItem.error { border-left-color: var(--danger); }
+.splitFeedLabel {
+  display: block;
+  font-size: 10px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.splitFeedText {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font: 12px/1.45 Consolas, monospace;
+}
+.splitResponseSection {
+  flex: 0 0 50%;
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.splitResponseSection:hover {
+  border-color: var(--muted);
+}
+#splitResponse {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  cursor: text;
+}
+@media (max-width: 900px) {
+  #canvas.active.splitView {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto auto auto;
+    overflow: auto;
+  }
+  #canvas.active.splitView #splitLeft,
+  #canvas.active.splitView #composer,
+  #canvas.active.splitView #splitRight,
+  #canvas.active.splitView #meter {
+    grid-column: 1;
+    grid-row: auto;
+    height: auto;
+  }
+  #canvas.active.splitView #splitRight { min-height: 460px; }
+  .splitResponseSection { flex: 0 0 auto; min-height: 240px; max-height: 55vh; }
+}

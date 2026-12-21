@@ -96,12 +96,33 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function publish(oEvent) {
     for (const oClient of oClients) oClient.write(`data: ${JSON.stringify(oEvent)}\n\n`);
   }
-  function register(oSession, sTitle, iUpdated) {
+  function register(oSession, sTitle, iUpdated, iStarted = iUpdated) {
     const id = path.basename(oSession.directory);
-    const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0,
-      babysit: Boolean(oConfig.babysit?.[id]) };
+    const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, started: iStarted, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0,
+      tokens: null, turns: [], currentTurn: null, babysit: Boolean(oConfig.babysit?.[id]) };
     oChats.set(id, oChat);
     return oChat;
+  }
+  function addTokens(oChat, oMeter) {
+    if (!Number.isFinite(oMeter?.inputTokens) || !Number.isFinite(oMeter?.outputTokens)) return;
+    oChat.tokens ??= { input: 0, output: 0 };
+    oChat.tokens.input += oMeter.inputTokens;
+    oChat.tokens.output += oMeter.outputTokens;
+  }
+  async function workspaceFileStats(sProject) {
+    try {
+      const oGit = await workspaceAction(sProject, { action: 'source-control' });
+      let added = 0, edited = 0, deleted = 0;
+      for (const row of oGit.files ?? []) {
+        const sCode = row.status ?? '';
+        if (sCode === '??' || sCode.includes('A')) added++;
+        else if (sCode.includes('D')) deleted++;
+        else if (sCode.trim()) edited++;
+      }
+      return { added, edited, deleted, available: true };
+    } catch {
+      return { added: null, edited: null, deleted: null, available: false };
+    }
   }
   function summary(oChat) {
     return { id: oChat.id, project: oChat.session.workspace, title: oChat.title, updated: oChat.updated,
@@ -121,21 +142,26 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oChats.has(id)) return;
     const sDir = path.join(sSessions, id);
     try {
-      const { workspace: sWorkspace, updated } = await sessionInfo(sDir);
+      const { workspace: sWorkspace, updated, started } = await sessionInfo(sDir);
       const sProject = sWorkspace && aProjects.find(s => !path.relative(s, sWorkspace));
       if (!sProject) return;
       const oSession = openSession(sDir, sProject);
       const aMessages = await oSession.read();
       const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !(i === 1 &&
         /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(m.content)));
-       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated);
-       oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
+      const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated, started);
+      oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
       oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && /\?\s*$/.test(aMessages.at(-1).content ?? '');
       const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
       if (sMeters.trim()) {
         const meters = sMeters.trim().split('\n').map(line => JSON.parse(line));
         oChat.meter = meters.at(-1);
         oChat.cost = meters.every(m => Number.isFinite(m.estimatedUsd)) ? meters.reduce((sum, m) => sum + m.estimatedUsd, 0) : null;
+        for (const oMeter of meters) addTokens(oChat, oMeter);
+      }
+      const sTurns = await readFile(path.join(sDir, 'turns.jsonl'), 'utf8').catch(() => '');
+      if (sTurns.trim()) {
+        oChat.turns = sTurns.trim().split('\n').map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
       }
       const marker = await oSession.activeTurn();
       if (marker?.retryAt > Date.now()) oChat.reconnect = marker;
@@ -165,13 +191,29 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     try {
       while (oChat.queue.length) {
         const { recoveryId, ...task } = oChat.queue.shift();
-        const { task: sTask, userContent, selection, shell, ephemeral } = task;
+        const { task: sTask, prompt: sPromptText, userContent, selection, shell, ephemeral } = task;
         let paused = false;
         oChat.live = [];
         oChat.error = '';
         oChat.uncertain = false;
+        const iTurnStart = task.startedAt ?? Date.now();
+        let sTurnSummary = '';
+        let oTurnMeter = null;
+        let iUserMessageIndex = null;
         try {
           oChat.base = await oChat.session.read();
+          iUserMessageIndex = oChat.base.length;
+          oChat.currentTurn = {
+            userIndex: iUserMessageIndex,
+            prompt: sPromptText ?? sTask,
+            startedAt: iTurnStart,
+            finishedAt: null,
+            provider: selection?.provider ?? null,
+            model: selection?.model ?? null,
+            effort: selection?.effort || '',
+            shell: Boolean(shell),
+            summary: ''
+          };
           if (recoveryId) appendLive(oChat, 'recovery', 'Resuming interrupted turn');
           else appendLive(oChat, 'user', sTask, userContent?.images);
           publish({ type: 'refresh', id: oChat.id });
@@ -197,11 +239,17 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
                 publish({ type: 'refresh', id: oChat.id });
               },
               onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
-              onSummary: s => appendLive(oChat, 'summary', s),
+              onSummary: s => {
+                sTurnSummary += s;
+                if (oChat.currentTurn) oChat.currentTurn.summary = sTurnSummary;
+                appendLive(oChat, 'summary', s);
+              },
               onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
               onMeter: o => {
+                oTurnMeter = o;
                 oChat.meter = o;
                 oChat.cost = Number.isFinite(oChat.cost) && Number.isFinite(o.estimatedUsd) ? oChat.cost + o.estimatedUsd : null;
+                addTokens(oChat, o);
               },
               takeSteering: () => {
                 const aTasks = oChat.steer.splice(0);
@@ -237,6 +285,19 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           }
         }
         oChat.updated = Date.now();
+        if (oChat.currentTurn && !paused) {
+          const oRecorded = {
+            ...oChat.currentTurn,
+            finishedAt: oChat.updated,
+            summary: sTurnSummary,
+            inputTokens: oTurnMeter?.inputTokens ?? null,
+            outputTokens: oTurnMeter?.outputTokens ?? null,
+            elapsedMs: oTurnMeter?.elapsedMs ?? (oChat.updated - iTurnStart)
+          };
+          oChat.turns.push(oRecorded);
+          await oChat.session.recordTurn(oRecorded).catch(() => {});
+        }
+        oChat.currentTurn = null;
         if (signal.aborted) {
           oChat.stopped = true;
           oChat.error = '';
@@ -255,6 +316,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.runId = null;
       oChat.live = [];
       oChat.base = null;
+      oChat.currentTurn = null;
       publish({ type: 'refresh', id: oChat.id });
     }
   }
@@ -336,7 +398,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (oBody.action === 'login' && !['starting', 'pending'].includes(oLogins.get(id)?.status)) {
         const signIn = id === 'copilot' ? githubLogin : id === 'opencode-go' ? (h, onCode) => goLogin(h, onCode) : login;
         oLogins.set(id, { status: 'starting' });
-        void signIn(home, oCode => oLogins.set(id, { status: 'pending', ...oCode }))
+        void signIn(home, oCode => oLogins.set(id, oCode.code ? { status: 'pending', ...oCode } : { status: 'starting', ...oCode }))
           .then(() => { oLogins.set(id, { status: 'connected' }); publish({ type: 'index' }); },
             o => oLogins.set(id, { status: 'failed', error: o.message }));
       }
@@ -403,6 +465,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'undo' && oChat) {
       if (oChat.busy) throw new Error('Wait for the current turn before undoing it.');
       await oChat.session.undo();
+      const iRestored = (await oChat.session.read()).length;
+      oChat.turns = oChat.turns.filter(o => o.userIndex < iRestored);
       oChat.error = ''; oChat.meter = null; oChat.reconnect = null; oChat.uncertain = false; oChat.needsInput = false;
       publish({ type: 'refresh', id: oChat.id });
       return { notice: 'Previous conversation context restored.' };
@@ -421,7 +485,18 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'index' });
       return summary(oChat);
     });
-    if (oBody.action === 'detail' && oChat) return { ...summary(oChat), messages: oChat.base ?? await oChat.session.read(), live: oChat.live, sequence: oChat.sequence ?? 0, meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, error: oChat.error, uncertain: oChat.uncertain };
+    if (oBody.action === 'detail' && oChat) {
+      const aMessages = oChat.base ?? await oChat.session.read();
+      return { ...summary(oChat), started: oChat.started, messages: aMessages, live: oChat.live, sequence: oChat.sequence ?? 0,
+        meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, tokens: oChat.tokens,
+        turns: oChat.turns, currentTurn: oChat.currentTurn,
+        error: oChat.error, uncertain: oChat.uncertain };
+    }
+    if (oBody.action === 'file-stats') {
+      const sTarget = oChat?.session.workspace ?? oBody.project;
+      if (!aProjects.includes(sTarget)) throw new Error('Choose an available project.');
+      return workspaceFileStats(sTarget);
+    }
     if (oBody.action === 'system-prompt') {
       return { prompt: await readFile(new URL('../prompt.md', import.meta.url), 'utf8') };
     }
@@ -595,7 +670,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           await rm(oSession.directory, { recursive: true, force: true }).catch(cleanup => console.error(cleanup.message));
           throw error;
         }
-        const chat = register(oSession, oBody.task.trim().split(/\r?\n/, 1)[0], Date.now());
+        const iNow = Date.now();
+        const chat = register(oSession, oBody.task.trim().split(/\r?\n/, 1)[0], iNow, oSession.started ?? iNow);
         chat.babysit = Boolean(oBody.babysit);
         return chat;
       });
@@ -625,7 +701,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     if (oChat.busy && !oBody.queue && !shell) oChat.steer.push(aImages.length ? oUser : sTask);
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
-    else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral });
+    else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
     startDrain(oChat);
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);
