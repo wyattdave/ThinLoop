@@ -447,7 +447,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (bUpdating) throw new Error('An update is already in progress.');
       bUpdating = true;
       try {
-        await runGlobalUpdate();
+        await runGlobalUpdate(undefined, undefined, undefined, { tarball: oStatus.tarball });
         const installed = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
         if (!isNewer(installed.version, oPackage.version) || isNewer(oStatus.latest, installed.version)) {
           throw new Error(`Expected ${oStatus.latest} or newer but found ${installed.version} in this installation.`);
