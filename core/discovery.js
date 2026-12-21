@@ -19,6 +19,46 @@ export async function installStarterSkill(sHome = harnessHome) {
   }
 }
 
+export function splitInstructions(sText = '') {
+  const aSections = sText.replace(/\r\n?/g, '\n').split(/^(?=#{1,2} +(?:code standards|setup)\s*$)/im);
+  let sStandards = '';
+  let sSetup = '';
+  const aOther = [];
+  for (const sSection of aSections) {
+    const oStd = /^#{1,2} +code standards\s*(?:\n|$)/i.exec(sSection);
+    if (oStd) { sStandards = sSection.slice(oStd[0].length).trim(); continue; }
+    const oSet = /^#{1,2} +setup\s*(?:\n|$)/i.exec(sSection);
+    if (oSet) { sSetup = sSection.slice(oSet[0].length).trim(); continue; }
+    if (sSection.trim()) aOther.push(sSection.trim());
+  }
+  if (aOther.length) sStandards = [aOther.join('\n\n'), sStandards].filter(Boolean).join('\n\n');
+  return { codeStandards: sStandards, setup: sSetup };
+}
+
+export function formatInstructions({ codeStandards = '', setup = '' }) {
+  const aParts = [];
+  if (codeStandards.trim()) aParts.push(`## Code standards\n\n${codeStandards.trim()}`);
+  if (setup.trim()) aParts.push(`## Setup\n\n${setup.trim()}`);
+  return aParts.length ? `${aParts.join('\n\n')}\n` : '';
+}
+
+export async function readInstructions(home = harnessHome) {
+  const sFile = path.join(home, 'instruction.md');
+  const sReal = await existingPath(home, sFile);
+  if (!sReal) return { file: sFile, codeStandards: '', setup: '', content: '' };
+  const sContent = await readFile(sReal, 'utf8');
+  return { file: sReal, ...splitInstructions(sContent), content: sContent };
+}
+
+export async function saveInstructions(home = harnessHome, { codeStandards = '', setup = '' } = {}) {
+  if (typeof codeStandards !== 'string' || typeof setup !== 'string') throw new Error('Instructions must be text.');
+  await mkdir(home, { recursive: true });
+  const sFile = path.join(home, 'instruction.md');
+  const sContent = formatInstructions({ codeStandards, setup });
+  await writeFile(sFile, sContent, 'utf8');
+  return { file: sFile, ...splitInstructions(sContent), content: sContent };
+}
+
 export async function instructions(home = harnessHome, setup = false) {
   const file = await existingPath(home, path.join(home, 'instruction.md'));
   if (!file) return '';

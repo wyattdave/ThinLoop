@@ -92,3 +92,46 @@ test('skills can be created, edited, imported, listed and deleted from Settings'
   assert.deepEqual(await names(), ['global:imported-skill', 'global:playwright', 'global:windows-shell']);
   await delay(10);
 });
+
+test('instructions can be read and saved as Code standards and Setup sections via Settings API', async t => {
+  const sTemp = await mkdtemp(path.join(os.tmpdir(), 'thinloop-inst-'));
+  t.after(() => rm(sTemp, { recursive: true, force: true, maxRetries: 5 }));
+  const sHome = path.join(sTemp, 'home');
+  const sProject = path.join(sTemp, 'project');
+  await mkdir(sProject, { recursive: true });
+  const { server, url } = await startWeb({ port: 0, home: sHome, cwd: sProject, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const oUrl = new URL(url);
+  const call = async (action, fields = {}) => {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProject, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+
+  const oInitial = await call('instructions-get');
+  assert.match(oInitial.codeStandards, /established conventions/);
+  assert.match(oInitial.setup, /new project/);
+
+  const oSaved = await call('instructions-save', {
+    codeStandards: 'Use strict mode and write tests.',
+    setup: 'Create src/ and package.json first.'
+  });
+  assert.equal(oSaved.codeStandards, 'Use strict mode and write tests.');
+  assert.equal(oSaved.setup, 'Create src/ and package.json first.');
+
+  const sFile = await readFile(path.join(sHome, 'instruction.md'), 'utf8');
+  assert.match(sFile, /^## Code standards\n\nUse strict mode and write tests\.\n\n## Setup\n\nCreate src\/ and package\.json first\.\n$/);
+
+  const oWithoutSetup = await call('system-prompt', { setup: false });
+  assert.match(oWithoutSetup.prompt, /Use strict mode and write tests./);
+  assert.doesNotMatch(oWithoutSetup.prompt, /Create src\/ and package\.json first\./);
+
+  const oWithSetup = await call('system-prompt', { setup: true });
+  assert.match(oWithSetup.prompt, /Use strict mode and write tests./);
+  assert.match(oWithSetup.prompt, /Create src\/ and package\.json first\./);
+});

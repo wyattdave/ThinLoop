@@ -86,13 +86,26 @@ theme();
 oScheme.addEventListener('change', theme);
 
 function showError(text) {
-  const error = element('article', text);
+  const error = element('article');
   error.dataset.type = 'error';
   error.setAttribute('role', 'alert');
+  error.append(element('strong', 'ERROR'), Object.assign(element('div', text), { className: 'message' }));
   if (byId('dialog').open) byId('dialogBody').prepend(error);
   else if (bSettings) byId('settingsInner').prepend(error);
-  else if (sId && isSplitView()) { notice(text); return; }
-  else {
+  else if (sId && isSplitView()) {
+    closeDiff();
+    const eFeed = byId('splitFeed');
+    const eItem = element('div');
+    eItem.className = 'splitFeedItem error';
+    eItem.setAttribute('role', 'alert');
+    eItem.append(
+      Object.assign(element('span', 'Error'), { className: 'splitFeedLabel' }),
+      Object.assign(element('pre', text), { className: 'splitFeedText' })
+    );
+    eFeed.append(eItem);
+    eFeed.scrollTop = eFeed.scrollHeight;
+    return;
+  } else {
     closeDiff();
     const thread = byId('thread');
     thread.hidden = false;
@@ -668,7 +681,8 @@ function display(sType, sText, bContinue = false, oImages = null, selection = nu
     const eArticle = element('article');
     eArticle.dataset.type = sType;
     if (sType === 'user' && selection) {
-      eArticle.title = `Provider: ${selection.provider} · Model: ${selection.model} · Reasoning: ${selection.effort || 'Provider default'}`;
+      const sProvider = providerLabel(selection.provider);
+      eArticle.title = `Provider: ${sProvider} · Model: ${selection.model || 'Default'} · Reasoning: ${selection.effort || 'default'}`;
       eArticle.tabIndex = 0;
     }
     const eContent = element('div');
@@ -781,9 +795,9 @@ function buildSplitExchanges(oData) {
         images: oMsg.images ?? [],
         startedAt: oMeta?.startedAt ?? null,
         finishedAt: oMeta?.finishedAt ?? null,
-        provider: oMeta?.provider ?? null,
-        model: oMeta?.model ?? null,
-        effort: oMeta?.effort ?? '',
+        provider: oMeta?.provider ?? oMsg.selection?.provider ?? null,
+        model: oMeta?.model ?? oMsg.selection?.model ?? null,
+        effort: oMeta?.effort || oMsg.selection?.effort || '',
         shell: Boolean(oMeta?.shell),
         summary: oMeta?.summary ?? '',
         work: [],
@@ -808,6 +822,17 @@ function buildSplitExchanges(oData) {
       } else if (oMsg.content) {
         oCurrent.response = oCurrent.response ? `${oCurrent.response}\n\n${oMsg.content}` : oMsg.content;
       }
+    } else if (oMsg.role === 'tool' && oCurrent && oMsg.content) {
+      try {
+        const oRes = JSON.parse(oMsg.content);
+        if (oRes?.error || oRes?.timedOut || oRes?.exitCode) {
+          const sErr = oRes.error || oRes.stderr || (oRes.timedOut ? 'Shell command timed out.' : `Shell exited with code ${oRes.exitCode}.`);
+          oCurrent.work.push({ kind: 'error', label: 'Error', text: sErr });
+        }
+      } catch { /* ignore */ }
+    }
+    if (oMsg.turnError && oCurrent) {
+      oCurrent.work.push({ kind: 'error', label: 'Error', text: oMsg.turnError });
     }
   }
   // Fold in active live stream events when a turn is in progress.
@@ -868,6 +893,15 @@ function buildSplitExchanges(oData) {
           oCurrent.response = '';
         }
         oCurrent.work.push({ kind: 'command', label: 'Shell', text: oEv.text });
+      } else if (oEv.type === 'result') {
+        if (!oCurrent) continue;
+        try {
+          const oRes = JSON.parse(oEv.text);
+          if (oRes?.error || oRes?.timedOut || oRes?.exitCode) {
+            const sErr = oRes.error || oRes.stderr || (oRes.timedOut ? 'Shell command timed out.' : `Shell exited with code ${oRes.exitCode}.`);
+            oCurrent.work.push({ kind: 'error', label: 'Error', text: sErr });
+          }
+        } catch { /* ignore */ }
       } else if (oEv.type === 'text') {
         if (!oCurrent) continue;
         oCurrent.response += oEv.text;
@@ -891,6 +925,9 @@ function renderPromptCard(eTarget, oExchange, bPrimary, bSelected) {
   eTarget.setAttribute('role', 'button');
   eTarget.tabIndex = 0;
   eTarget.setAttribute('aria-pressed', String(bSelected));
+  if (oExchange.provider || oExchange.model) {
+    eTarget.title = `Provider: ${providerLabel(oExchange.provider)} · Model: ${oExchange.model || 'Default'} · Reasoning: ${oExchange.effort || 'default'}`;
+  }
   const eHead = element('div');
   eHead.className = 'splitPromptHead';
   const eTag = element('span', bPrimary ? 'INITIAL PROMPT' : `PROMPT #${oExchange.index + 1}`);
@@ -1090,10 +1127,11 @@ function renderSplitView() {
       aFeedNodes.push(eItem);
     }
   }
-  if (oDetail.uncertain && oDetail.error) {
+  if (oDetail.error && oDetail.error !== oDetail.messages.at(-1)?.turnError && (!oActive || iActive === iTotal - 1)) {
     const eErr = element('div');
     eErr.className = 'splitFeedItem error';
-    eErr.append(Object.assign(element('span', 'Warning'), { className: 'splitFeedLabel' }),
+    eErr.setAttribute('role', 'alert');
+    eErr.append(Object.assign(element('span', oDetail.uncertain ? 'Warning' : 'Error'), { className: 'splitFeedLabel' }),
       Object.assign(element('pre', oDetail.error), { className: 'splitFeedText' }));
     aFeedNodes.push(eErr);
   }
@@ -2080,6 +2118,35 @@ function splitSkillBody(sContent) {
   const aMatch = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(sContent);
   return sContent.slice(aMatch ? aMatch[0].length : 0).replace(/^\s*\n/, '');
 }
+function instructionsCard() {
+  const eStandards = element('textarea');
+  eStandards.id = 'instStandards';
+  eStandards.placeholder = 'Added after the system prompt on every turn…';
+  const eSetup = element('textarea');
+  eSetup.id = 'instSetup';
+  eSetup.placeholder = 'Added on the first turn of a new project when Setup is ticked…';
+  const eFile = element('small', 'Loading instruction.md…');
+  eFile.id = 'instFile';
+  const eSave = button('Save instructions', async () => {
+    eSave.disabled = true;
+    try {
+      const oSaved = await api('instructions-save', { codeStandards: eStandards.value, setup: eSetup.value });
+      eStandards.value = oSaved.codeStandards;
+      eSetup.value = oSaved.setup;
+      eFile.textContent = oSaved.file;
+      notice('Instructions saved.');
+    } finally { eSave.disabled = false; }
+  });
+  const eRow = element('div');
+  eRow.className = 'row';
+  eRow.append(eSave);
+  return section('Instructions',
+    element('p', 'Appended after the system prompt from instruction.md. Code standards apply to every prompt; Setup is included only on the first turn when the Setup checkbox next to the project picker is ticked.'),
+    eFile,
+    field('Code standards (all prompts)', eStandards),
+    field('Setup (new projects only)', eSetup),
+    eRow);
+}
 function skillsCard() {
   const eScope = element('select');
   eScope.id = 'skillScope';
@@ -2295,12 +2362,21 @@ async function renderSettings() {
   const eSplit = element('label');
   eSplit.className = 'inlineCheck';
   eSplit.append(split, 'Two-column conversation view (prompts on left, stats/activity & response on right)');
-  eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), skillsCard(),
+  eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
     section('Appearance', field('Theme', eTheme), eCenter, eSplit), remoteCard(), eConversation, eAbout].filter(Boolean));
-  let oData;
-  try { oData = await api('skills-list'); }
-  catch (oError) { oData = { skills: [], projectTrusted: false, error: oError.message }; }
+  const [oInst, oData] = await Promise.all([
+    api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
+    api('skills-list').catch(oError => ({ skills: [], projectTrusted: false, error: oError.message }))
+  ]);
   if (iVersion !== iSettingsVersion) return;
+  const eStandards = byId('instStandards');
+  const eSetup = byId('instSetup');
+  const eFile = byId('instFile');
+  if (eStandards && eSetup && eFile) {
+    eStandards.value = oInst.codeStandards ?? '';
+    eSetup.value = oInst.setup ?? '';
+    eFile.textContent = oInst.error || oInst.file || 'instruction.md';
+  }
   oSkills = oData;
   renderSkills();
 }

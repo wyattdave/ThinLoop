@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createSession, openSession, sessionInfo, isSessionId } from '../core/session.js';
-import { discover, instructions, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
+import { discover, instructions, readInstructions, saveInstructions, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
 import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
@@ -526,9 +526,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (!aProjects.includes(sTarget)) throw new Error('Choose an available project.');
       return workspaceFileStats(sTarget);
     }
+    if (oBody.action === 'instructions-get') return readInstructions(home);
+    if (oBody.action === 'instructions-save') return saveInstructions(home, { codeStandards: oBody.codeStandards ?? '', setup: oBody.setup ?? '' });
     if (oBody.action === 'system-prompt') {
       const prompt = await readFile(new URL('../prompt.md', import.meta.url), 'utf8');
-      return { prompt: `${prompt.trim()}\n\n${await instructions(home, oBody.setup === true)}` };
+      const sExtra = await instructions(home, oBody.setup === true);
+      return { prompt: sExtra ? `${prompt.trim()}\n\n${sExtra}` : prompt.trim() };
     }
     if (oBody.action === 'search') {
       const sQuery = String(oBody.query ?? '').toLowerCase().trim();
