@@ -47,9 +47,8 @@
       <h1><span class="mark" aria-hidden="true">∞</span>thinloop</h1>
       <p>Lightweight CLI focused harness</p>
       <div id="projectRow">
-        <span id="projectPath"></span>
-        <button id="project" disabled>Choose project…</button>
-        <label title="Include Setup from instruction.md on the first turn only"><input type="checkbox" id="setup"> Setup</label>
+        <button id="project" disabled aria-label="Choose project"><span id="projectPath" class="projectPathText">Choose project…</span></button>
+        <label id="setupLabel" title="Include Setup from instruction.md on the first turn only"><input type="checkbox" id="setup"> Setup</label>
       </div>
     </div>
     <div id="thread" hidden aria-label="Conversation"></div>
@@ -121,5 +120,6 @@
 </aside>
 <dialog id="dialog"><div class="panelTitle"><h2 id="dialogTitle"></h2><button id="closeDialog" aria-label="Close dialog">×</button></div><div id="dialogBody"></div></dialog>
 <div id="notice" role="status" hidden></div>
+<div id="toastStack" aria-live="polite" aria-label="Conversation notifications"></div>
 <script type="module" src="/app.js"></script>
 </body></html>

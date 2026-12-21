@@ -680,13 +680,13 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   await git('init', '--quiet', '-b', 'main');
   await git('config', 'user.name', 'Fixture');
   await git('config', 'user.email', 'fixture@example.invalid');
-  await writeFile(path.join(sRepo, 'keep.txt'), 'v1');
-  await writeFile(path.join(sRepo, 'drop.txt'), 'gone');
+  await writeFile(path.join(sRepo, 'keep.txt'), 'v1\n');
+  await writeFile(path.join(sRepo, 'drop.txt'), 'gone1\ngone2\n');
   await git('add', '-A');
   await git('commit', '-m', 'init');
-  await writeFile(path.join(sRepo, 'keep.txt'), 'v2');
+  await writeFile(path.join(sRepo, 'keep.txt'), 'v2\nline2\n');
   await rm(path.join(sRepo, 'drop.txt'));
-  await writeFile(path.join(sRepo, 'fresh.txt'), 'new');
+  await writeFile(path.join(sRepo, 'fresh.txt'), 'new1\nnew2\nnew3\n');
 
   let iTurn = 0;
   const provider = { async *stream() {
@@ -739,7 +739,8 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   assert.equal(oDetail.turns[1].summary, 'Thinking step 2');
 
   const oStats = await call('file-stats', { id });
-  assert.deepEqual(oStats, { added: 1, edited: 1, deleted: 1, available: true });
+  assert.deepEqual(oStats, { added: 1, edited: 1, deleted: 1, rowsAdded: 5, rowsDeleted: 3, available: true });
+  assert.ok(Number.isFinite(oDetail.turns[0].elapsedMs) && oDetail.turns[0].elapsedMs >= 0);
 
   // Restart server and verify persisted turns, started time and cumulative tokens survive.
   await close();

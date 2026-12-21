@@ -42,8 +42,35 @@ let iSplitSelected = -1; // -1 = follow latest prompt; >= 0 = pinned prompt inde
 let iSplitFollowEnd = -1; // -1 = latest follow-ups; otherwise 1-based end index into follow-ups
 const iSplitPageSize = 3;
 const aResponsePopups = new Set();
-let oSplitFileStats = { project: '', available: false, added: null, edited: null, deleted: null };
+let oSplitFileStats = { project: '', available: false, added: null, edited: null, deleted: null, rowsAdded: null, rowsDeleted: null };
 let iSplitStatsRequest = 0;
+let iSplitRunTicker = 0;
+const aExpandedShellSteps = new Set();
+let oSeenCompleted = {};
+let bSeenInitialized = false;
+try {
+  const oStoredSeen = JSON.parse(localStorage.getItem('thinloop.seenCompleted') || 'null');
+  if (oStoredSeen && typeof oStoredSeen === 'object') {
+    oSeenCompleted = oStoredSeen;
+    bSeenInitialized = true;
+  }
+} catch { /* ignore corrupted storage */ }
+function saveSeenCompleted() {
+  try { localStorage.setItem('thinloop.seenCompleted', JSON.stringify(oSeenCompleted)); } catch { /* ignore */ }
+}
+function isUnseenCompleted(oRow) {
+  if (!oRow || oRow.status !== 'Completed' || oRow.id === sId) return false;
+  const iSeenAt = Number(oSeenCompleted[oRow.id] || 0);
+  const iUpdated = Number(oRow.updated || 0);
+  return iUpdated > 0 ? iUpdated > iSeenAt : !iSeenAt;
+}
+function markChatSeen(oRow) {
+  if (!oRow || !oRow.id || oRow.status !== 'Completed') return;
+  const iMark = Number(oRow.updated || Date.now());
+  if ((oSeenCompleted[oRow.id] || 0) >= iMark) return;
+  oSeenCompleted[oRow.id] = iMark;
+  saveSeenCompleted();
+}
 function isSplitView() { return localStorage.getItem('thinloop.splitView') === 'true'; }
 let sTab = 'Changes';
 let sFolder = '';
@@ -119,6 +146,66 @@ function notice(sText) {
   eNotice.textContent = sText;
   clearTimeout(iToast);
   iToast = setTimeout(() => { eNotice.hidden = true; }, 6000);
+}
+const oToastLabels = {
+  complete: 'Complete',
+  question: 'Question',
+  error: 'Error',
+  'schedule-start': 'Scheduled start'
+};
+function showStatusToast(oEvent) {
+  const eStack = byId('toastStack');
+  if (!eStack) return;
+  const sKind = Object.hasOwn(oToastLabels, oEvent.kind) ? oEvent.kind : 'complete';
+  const eToast = element('div');
+  eToast.className = `toast kind-${sKind}${oEvent.id ? ' clickable' : ''}`;
+  eToast.dataset.kind = sKind;
+  eToast.setAttribute('role', sKind === 'error' ? 'alert' : 'status');
+  const eHead = element('div');
+  eHead.className = 'toastHead';
+  const eBadge = element('span', oToastLabels[sKind]);
+  eBadge.className = 'toastBadge';
+  eHead.append(eBadge);
+  if (oEvent.project) {
+    const eProj = element('span', `· ${basename(oEvent.project)}`);
+    eProj.className = 'toastProject';
+    eHead.append(eProj);
+  }
+  const eTitle = element('div', oEvent.title || 'Conversation');
+  eTitle.className = 'toastTitle';
+  const eClose = element('button', '×');
+  eClose.type = 'button';
+  eClose.className = 'toastClose';
+  eClose.title = 'Dismiss notification';
+  eClose.setAttribute('aria-label', 'Dismiss notification');
+  let iTimer;
+  const dismiss = () => {
+    clearTimeout(iTimer);
+    eToast.remove();
+  };
+  eClose.onclick = oClick => { oClick.stopPropagation(); dismiss(); };
+  eToast.append(eHead, eClose, eTitle);
+  if (oEvent.detail) {
+    const eDetail = element('div', oEvent.detail);
+    eDetail.className = 'toastDetail';
+    eToast.append(eDetail);
+  }
+  if (oEvent.id) {
+    eToast.onclick = () => {
+      dismiss();
+      void selectChat(oEvent.id).catch(oError => showError(oError.message));
+    };
+  }
+  const iDuration = sKind === 'error' ? 10000 : 7000;
+  const startTimer = () => {
+    clearTimeout(iTimer);
+    iTimer = setTimeout(dismiss, iDuration);
+  };
+  eToast.onmouseenter = () => clearTimeout(iTimer);
+  eToast.onmouseleave = startTimer;
+  eStack.append(eToast);
+  while (eStack.children.length > 5) eStack.firstElementChild.remove();
+  startTimer();
 }
 function listen(eElement, sEvent, fn) {
   eElement.addEventListener(sEvent, oEvent => Promise.resolve().then(() => fn(oEvent)).catch(oError => showError(oError.message)));
@@ -390,7 +477,9 @@ function renderIndex() {
   renderScheduleButton();
   renderSearchProject();
   byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
-  byId('projectPath').textContent = sProject || 'No project selected';
+  const eProjectPath = byId('projectPath');
+  eProjectPath.textContent = sProject ? `\u2066${sProject}\u2069` : 'Choose project…';
+  byId('project').title = sProject ? `Project: ${sProject} (click to change)` : 'Choose project…';
   byId('settings').setAttribute('aria-current', String(bSettings));
   renderPicker();
   if (!bSettings) byId('crumb').textContent = [basename(sProject), oState.chats.find(o => o.id === sId)?.title || 'New conversation'].filter(Boolean).join('  /  ');
@@ -403,6 +492,16 @@ async function index() {
   if (iRequest < iRenderedState) return;
   iRenderedState = iRequest;
   oState = state;
+  if (!bSeenInitialized) {
+    for (const oRow of oState.chats) {
+      if (oRow.status === 'Completed') oSeenCompleted[oRow.id] = Number(oRow.updated || Date.now());
+    }
+    bSeenInitialized = true;
+    saveSeenCompleted();
+  } else if (sId) {
+    const oCurrent = oState.chats.find(o => o.id === sId);
+    if (oCurrent?.status === 'Completed') markChatSeen(oCurrent);
+  }
   byId('settings').disabled = false;
   byId('shutdown').hidden = !canManageServer();
   sProject ||= oState.projects[0] ?? '';
@@ -496,7 +595,7 @@ async function reset(sNew = sProject, save = true) {
   closeDiff(); byId('setup').checked = false;
   draftKey = ''; draftRunAt = null; byId('babysit').checked = false;
   if (sProject !== sNew) byId('terminal').hidden = true;
-  sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; sProject = sNew; sFile = ''; sFolder = '';
+  sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear(); sProject = sNew; sFile = ''; sFolder = '';
   byId('meter').textContent = ''; byId('thread').replaceChildren();
   byId('canvas').scrollTop = 0;
   byId('task').value = '';
@@ -733,6 +832,40 @@ function formatCount(iValue) {
   if (!Number.isFinite(iValue)) return '—';
   return iValue.toLocaleString();
 }
+function formatDuration(iMs) {
+  if (!Number.isFinite(iMs) || iMs < 0) return '—';
+  const iTotalSec = Math.round(iMs / 1000);
+  if (iTotalSec < 1) return `${Math.max(0, Math.round(iMs))}ms`;
+  const iHours = Math.floor(iTotalSec / 3600);
+  const iMins = Math.floor((iTotalSec % 3600) / 60);
+  const iSecs = iTotalSec % 60;
+  if (iHours > 0) return `${iHours}h ${iMins}m`;
+  if (iMins > 0) return `${iMins}m ${iSecs}s`;
+  return `${iSecs}s`;
+}
+function computeTimeRanMs(oDet) {
+  if (!oDet) return null;
+  let iTotal = 0;
+  let bAny = false;
+  for (const oTurn of oDet.turns ?? []) {
+    if (Number.isFinite(oTurn?.elapsedMs) && oTurn.elapsedMs >= 0) {
+      iTotal += oTurn.elapsedMs;
+      bAny = true;
+    } else if (Number.isFinite(oTurn?.startedAt) && Number.isFinite(oTurn?.finishedAt) && oTurn.finishedAt >= oTurn.startedAt) {
+      iTotal += oTurn.finishedAt - oTurn.startedAt;
+      bAny = true;
+    }
+  }
+  if (oDet.busy && Number.isFinite(oDet.currentTurn?.startedAt)) {
+    iTotal += Math.max(0, Date.now() - oDet.currentTurn.startedAt);
+    bAny = true;
+  }
+  if (!bAny && Number.isFinite(oDet.meter?.elapsedMs) && oDet.meter.elapsedMs >= 0) {
+    iTotal = oDet.meter.elapsedMs;
+    bAny = true;
+  }
+  return bAny ? iTotal : null;
+}
 function providerSvg(sProviderId) {
   const sNs = 'http://www.w3.org/2000/svg';
   const eSvg = document.createElementNS(sNs, 'svg');
@@ -800,26 +933,42 @@ function buildSplitExchanges(oData) {
         effort: oMeta?.effort || oMsg.selection?.effort || '',
         shell: Boolean(oMeta?.shell),
         summary: oMeta?.summary ?? '',
+        summaries: Array.isArray(oMeta?.summaries) ? oMeta.summaries : [],
+        shellCount: 0,
+        summaryCursor: 0,
         work: [],
         response: '',
         live: false
       };
-      if (oCurrent.summary) oCurrent.work.push({ kind: 'reasoning', label: 'Reasoning', text: oCurrent.summary });
+      if (!oCurrent.summaries.length && oCurrent.summary) {
+        oCurrent.work.push({ kind: 'reasoning', label: 'Reasoning', text: oCurrent.summary });
+      }
       aExchanges.push(oCurrent);
     } else if (oMsg.role === 'assistant') {
       if (!oCurrent) continue;
+      const flushSummariesUpTo = iCount => {
+        while (oCurrent.summaryCursor < oCurrent.summaries.length &&
+            (oCurrent.summaries[oCurrent.summaryCursor]?.beforeShell ?? 0) <= iCount) {
+          const sTxt = oCurrent.summaries[oCurrent.summaryCursor++]?.text ?? '';
+          if (sTxt.trim()) oCurrent.work.push({ kind: 'reasoning', label: 'Reasoning', text: sTxt.trim() });
+        }
+      };
       if (oMsg.tool_calls?.length) {
+        flushSummariesUpTo(oCurrent.shellCount);
         if (oCurrent.response) {
           oCurrent.work.push({ kind: 'status', label: 'Progress', text: oCurrent.response });
           oCurrent.response = '';
         }
         if (oMsg.content) oCurrent.work.push({ kind: 'status', label: 'Progress', text: oMsg.content });
         for (const oCall of oMsg.tool_calls) {
+          flushSummariesUpTo(oCurrent.shellCount);
           let sCmd = oCall.function?.arguments ?? '';
           try { sCmd = JSON.parse(sCmd).command ?? sCmd; } catch { /* keep raw */ }
           oCurrent.work.push({ kind: 'command', label: 'Shell', text: sCmd });
+          oCurrent.shellCount++;
         }
       } else if (oMsg.content) {
+        flushSummariesUpTo(Infinity);
         oCurrent.response = oCurrent.response ? `${oCurrent.response}\n\n${oMsg.content}` : oMsg.content;
       }
     } else if (oMsg.role === 'tool' && oCurrent && oMsg.content) {
@@ -906,6 +1055,12 @@ function buildSplitExchanges(oData) {
         if (!oCurrent) continue;
         oCurrent.response += oEv.text;
       }
+    }
+  }
+  for (const oEx of aExchanges) {
+    while (oEx.summaries && oEx.summaryCursor < oEx.summaries.length) {
+      const sTxt = oEx.summaries[oEx.summaryCursor++]?.text ?? '';
+      if (sTxt.trim()) oEx.work.push({ kind: 'reasoning', label: 'Reasoning', text: sTxt.trim() });
     }
   }
   return aExchanges;
@@ -1083,6 +1238,7 @@ function renderSplitView() {
   const iShellCalls = countShellCalls(oDetail);
   const iTotalTokens = oDetail.tokens ? (oDetail.tokens.input + oDetail.tokens.output) : null;
   const sStarted = formatShortTime(oDetail.started) || '—';
+  const iTimeRanMs = computeTimeRanMs(oDetail);
   const aStatRows = [
     ['Shell calls', formatCount(iShellCalls), ''],
     ['Edited files', oStats.available ? formatCount(oStats.edited) : '—', 'edited'],
@@ -1090,7 +1246,10 @@ function renderSplitView() {
     ['Added files', oStats.available ? formatCount(oStats.added) : '—', 'added'],
     ['Tokens', iTotalTokens != null ? formatCount(iTotalTokens) : '—', ''],
     ['Prompts', formatCount(iTotal), ''],
-    ['Started', sStarted, '']
+    ['Started', sStarted, ''],
+    ['Time ran', iTimeRanMs != null ? formatDuration(iTimeRanMs) : '—', ''],
+    ['Rows deleted', oStats.available ? formatCount(oStats.rowsDeleted) : '—', 'deleted'],
+    ['Rows added', oStats.available ? formatCount(oStats.rowsAdded) : '—', 'added']
   ];
   const eStats = byId('splitStats');
   eStats.replaceChildren(...aStatRows.map(([sLabel, sVal, sCls]) => {
@@ -1101,12 +1260,35 @@ function renderSplitView() {
       eVal.title = `${oDetail.tokens.input.toLocaleString()} in / ${oDetail.tokens.output.toLocaleString()} out`;
     } else if (sLabel === 'Started' && Number.isFinite(oDetail.started)) {
       eVal.title = new Date(oDetail.started).toLocaleString();
-    } else if (['Edited files', 'Deleted files', 'Added files'].includes(sLabel) && !oStats.available) {
+    } else if (sLabel === 'Time ran' && iTimeRanMs != null) {
+      eVal.title = `Active model & tool run time: ${(iTimeRanMs / 1000).toFixed(1)}s (excludes idle wait for user input)`;
+      eVal.dataset.stat = 'timeRan';
+    } else if (['Edited files', 'Deleted files', 'Added files', 'Rows deleted', 'Rows added'].includes(sLabel) && !oStats.available) {
       eVal.title = 'Git status unavailable for this folder';
     }
     eCell.append(element('small', sLabel), eVal);
     return eCell;
   }));
+  if (oDetail.busy && Number.isFinite(oDetail.currentTurn?.startedAt)) {
+    if (!iSplitRunTicker) {
+      iSplitRunTicker = setInterval(() => {
+        if (!isSplitView() || !sId || !oDetail?.busy) {
+          clearInterval(iSplitRunTicker);
+          iSplitRunTicker = 0;
+          return;
+        }
+        const eRun = byId('splitStats')?.querySelector('[data-stat="timeRan"]');
+        const iMs = computeTimeRanMs(oDetail);
+        if (eRun && iMs != null) {
+          eRun.textContent = formatDuration(iMs);
+          eRun.title = `Active model & tool run time: ${(iMs / 1000).toFixed(1)}s (excludes idle wait for user input)`;
+        }
+      }, 1000);
+    }
+  } else if (iSplitRunTicker) {
+    clearInterval(iSplitRunTicker);
+    iSplitRunTicker = 0;
+  }
 
   // Right column middle: work-in-progress & reasoning feed (never final responses)
   const eFeed = byId('splitFeed');
@@ -1114,18 +1296,53 @@ function renderSplitView() {
   const bFeedNearBottom = eFeed.scrollHeight - eFeed.scrollTop - eFeed.clientHeight < 60;
   eFeedState.textContent = oActive?.live && oDetail.busy ? (byId('activityLabel').textContent || 'Working') :
     oActive ? `Prompt #${oActive.index + 1} · ${oActive.work.length} step${oActive.work.length === 1 ? '' : 's'}` : '';
+  const shellPreview = sCmd => {
+    const aLines = String(sCmd ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const sFirst = aLines[0] || '(empty command)';
+    const sShort = sFirst.length > 90 ? `${sFirst.slice(0, 89)}…` : sFirst;
+    return aLines.length > 1 ? `${sShort}  (+${aLines.length - 1} line${aLines.length - 1 === 1 ? '' : 's'})` : sShort;
+  };
   const aFeedNodes = [];
   if (oActive) {
-    for (const oStep of oActive.work) {
+    oActive.work.forEach((oStep, iStep) => {
+      if (oStep.kind === 'command') {
+        const sKey = `${oActive.index}:${iStep}`;
+        const eDet = element('details');
+        eDet.className = 'splitFeedItem command splitFeedDetails';
+        eDet.open = aExpandedShellSteps.has(sKey);
+        eDet.ontoggle = () => {
+          if (eDet.open) aExpandedShellSteps.add(sKey);
+          else aExpandedShellSteps.delete(sKey);
+        };
+        const eSum = element('summary');
+        eSum.className = 'splitFeedSummary';
+        const eLbl = element('span', oStep.label);
+        eLbl.className = 'splitFeedLabel';
+        const ePrev = element('span', shellPreview(oStep.text));
+        ePrev.className = 'splitFeedPreview';
+        eSum.append(eLbl, ePrev);
+        const eTxt = element('pre', oStep.text);
+        eTxt.className = 'splitFeedText';
+        eDet.append(eSum, eTxt);
+        aFeedNodes.push(eDet);
+        return;
+      }
       const eItem = element('div');
       eItem.className = `splitFeedItem ${oStep.kind}`;
       const eLbl = element('span', oStep.label);
       eLbl.className = 'splitFeedLabel';
-      const eTxt = element('pre', oStep.text);
-      eTxt.className = 'splitFeedText';
-      eItem.append(eLbl, eTxt);
+      if (oStep.kind === 'reasoning' || oStep.kind === 'status') {
+        const eBody = element('div');
+        eBody.className = 'splitFeedMarkdown markdown';
+        renderMarkdown(eBody, oStep.text);
+        eItem.append(eLbl, eBody);
+      } else {
+        const eTxt = element('pre', oStep.text);
+        eTxt.className = 'splitFeedText';
+        eItem.append(eLbl, eTxt);
+      }
       aFeedNodes.push(eItem);
-    }
+    });
   }
   if (oDetail.error && oDetail.error !== oDetail.messages.at(-1)?.turnError && (!oActive || iActive === iTotal - 1)) {
     const eErr = element('div');
@@ -1215,7 +1432,8 @@ async function selectChat(id, save = true) {
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
   if (sProject !== oChat.project) byId('terminal').hidden = true;
   closeDiff(); byId('setup').checked = false;
-  sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1;
+  sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear();
+  markChatSeen(oChat);
   restoreSelection(oChat.selection);
   closeSettings();
   renderIndex();
@@ -1563,11 +1781,12 @@ async function switchProjectPreservingDraft(project) {
   renderScheduleButton(); renderAttachments();
 }
 async function chooseFolder(purpose, eTrigger = byId('project')) {
-  const sLabel = eTrigger.textContent;
+  const eText = eTrigger === byId('project') ? byId('projectPath') : eTrigger;
+  const sLabel = eText.textContent;
   eTrigger.disabled = true;
-  eTrigger.textContent = 'Choosing folder…';
+  eText.textContent = 'Choosing folder…';
   try { return await api('choose-folder', { purpose }); }
-  finally { eTrigger.disabled = false; eTrigger.textContent = sLabel; }
+  finally { eTrigger.disabled = false; eText.textContent = sLabel; }
 }
 listen(byId('project'), 'click', () => {
   const aItems = oState.projects.map(s => {
@@ -2362,8 +2581,33 @@ async function renderSettings() {
   const eSplit = element('label');
   eSplit.className = 'inlineCheck';
   eSplit.append(split, 'Two-column conversation view (prompts on left, stats/activity & response on right)');
+  const winNotify = input('checkbox');
+  winNotify.checked = Boolean(oState.windowsNotifications);
+  winNotify.disabled = oState.windowsNotificationsSupported === false;
+  winNotify.setAttribute('aria-label', 'Enable Windows notifications');
+  winNotify.onchange = async () => {
+    const bNext = winNotify.checked;
+    winNotify.disabled = true;
+    try {
+      const oRes = await api('windows-notifications', { enabled: bNext });
+      oState.windowsNotifications = Boolean(oRes.windowsNotifications);
+      winNotify.checked = oState.windowsNotifications;
+      notice(oState.windowsNotifications ? 'Windows notifications enabled.' : 'Windows notifications disabled.');
+    } catch (oError) {
+      winNotify.checked = !bNext;
+      showError(oError.message);
+    } finally {
+      winNotify.disabled = oState.windowsNotificationsSupported === false;
+    }
+  };
+  const eWinNotify = element('label');
+  eWinNotify.className = 'inlineCheck';
+  eWinNotify.append(winNotify, 'Show Windows desktop notifications');
+  const eNotifications = section('Notifications',
+    element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),
+    eWinNotify);
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), remoteCard(), eConversation, eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, remoteCard(), eConversation, eAbout].filter(Boolean));
   const [oInst, oData] = await Promise.all([
     api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
     api('skills-list').catch(oError => ({ skills: [], projectTrusted: false, error: oError.message }))
@@ -2661,6 +2905,7 @@ async function events() {
           if (!sLine.startsWith('data: ')) continue;
           const o = JSON.parse(sLine.slice(6));
           if (o.type === 'closing') { if (!bRequestedClose) showClosed(o.restart); return; }
+          if (o.type === 'toast') { showStatusToast(o); continue; }
           if (o.type === 'refresh' || o.type === 'index') {
             await index();
             if (o.id === sId) {
@@ -2719,7 +2964,9 @@ setInterval(() => refreshUsage().catch(() => {}), 60000);
 function statusFlag(oRow) {
   return ['Working', 'Stopping', 'Running in another workbench'].includes(oRow.status) ? 'running' :
     oRow.status === 'Waiting for credits' ? 'waiting' :
-    oRow.status === 'Needs input' ? 'attention' : oRow.status === 'Failed' ? 'failed' : '';
+    oRow.status === 'Needs input' ? 'attention' :
+    oRow.status === 'Failed' ? 'failed' :
+    oRow.status === 'Completed' ? (isUnseenCompleted(oRow) ? 'unseenComplete' : 'seenComplete') : '';
 }
 
 // Size both rails independently; narrow screens keep the stacked/overlay layout.

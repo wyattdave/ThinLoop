@@ -90,6 +90,62 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
       }
       return { current: current.trim(), branches: refs.trim().split('\n').filter(Boolean), files };
     }
+    case 'file-stats': {
+      const [status, unstaged, staged] = await Promise.all([
+        git('status', '--porcelain=v1', '-z', '--', '.'),
+        git('diff', '--numstat', '--no-ext-diff', '--', '.'),
+        git('diff', '--cached', '--numstat', '--no-ext-diff', '--', '.')
+      ]);
+      const entries = status.split('\0').filter(Boolean);
+      const files = [];
+      while (entries.length) {
+        const entry = entries.shift();
+        files.push({ status: entry.slice(0, 2), file: entry.slice(3) });
+        if (/[RC]/.test(entry.slice(0, 2))) entries.shift();
+      }
+      let added = 0, edited = 0, deleted = 0, rowsAdded = 0, rowsDeleted = 0;
+      const aUntracked = [];
+      for (const row of files) {
+        const sCode = row.status ?? '';
+        if (sCode === '??' || sCode.includes('A')) {
+          added++;
+          if (sCode === '??') aUntracked.push(row.file);
+        } else if (sCode.includes('D')) deleted++;
+        else if (sCode.trim()) edited++;
+      }
+      const addNumstat = sOut => {
+        for (const sLine of sOut.split(/\r?\n/)) {
+          if (!sLine) continue;
+          const [sAdd, sDel] = sLine.split('\t');
+          const iAdd = Number(sAdd), iDel = Number(sDel);
+          if (Number.isFinite(iAdd)) rowsAdded += iAdd;
+          if (Number.isFinite(iDel)) rowsDeleted += iDel;
+        }
+      };
+      addNumstat(unstaged);
+      addNumstat(staged);
+      const sTop = aUntracked.length ? (await git('rev-parse', '--show-toplevel')).trim() : '';
+      for (const sRel of aUntracked) {
+        try {
+          const sFull = path.resolve(sTop || sRoot, sRel);
+          if (!containsPath(sRoot, sFull)) continue;
+          const oStat = await stat(sFull);
+          if (!oStat.isFile() || oStat.size === 0 || oStat.size > 2 * 1024 * 1024) continue;
+          const oHandle = await open(sFull);
+          try {
+            const oBuf = Buffer.alloc(oStat.size);
+            const { bytesRead } = await oHandle.read(oBuf, 0, oStat.size, 0);
+            const oSlice = oBuf.subarray(0, bytesRead);
+            if (oSlice.includes(0)) continue;
+            let iLines = 0;
+            for (let i = 0; i < oSlice.length; i++) if (oSlice[i] === 10) iLines++;
+            if (oSlice.length && oSlice[oSlice.length - 1] !== 10) iLines++;
+            rowsAdded += iLines;
+          } finally { await oHandle.close(); }
+        } catch { /* ignore unreadable or vanished untracked files */ }
+      }
+      return { added, edited, deleted, rowsAdded, rowsDeleted, available: true };
+    }
     case 'branch':
       if (!branch || !(await git('for-each-ref', '--format=%(refname:short)', 'refs/heads')).trimEnd().split('\n').includes(branch)) throw new Error('Choose a local branch.');
       return git('switch', '--', branch);

@@ -24,6 +24,7 @@ import { providerRegistry } from '../providers/registry.js';
 import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../providers/opencode-go.js';
 import { selectFolder } from './select-folder.js';
 import { createLan } from './lan.js';
+import { sendWindowsNotification } from './notify.js';
 
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
@@ -34,7 +35,7 @@ for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
 }
 oAssets.set('/xterm.css', [new URL(import.meta.resolve('@xterm/xterm/css/xterm.css')), 'text/css']);
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, stopWhenClosed = false, lan = false, restart }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -79,6 +80,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   let drafts = oConfig.drafts ?? [];
   const archived = new Set(oConfig.archived ?? []);
   const hiddenProjects = new Set(oConfig.hiddenProjects ?? []);
+  let bWindowsNotifications = Boolean(oConfig.windowsNotifications);
   let mutation = Promise.resolve();
   function serializeMutation(edit) {
     const result = mutation.then(edit);
@@ -102,6 +104,13 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       catch { oClients.delete(oClient); }
     }
   }
+  function emitStatusToast({ id = '', project = '', title = '', kind, detail = '' }) {
+    const oEvent = { type: 'toast', id, project, title, kind, detail, at: Date.now() };
+    publish(oEvent);
+    if (bWindowsNotifications && notify) {
+      void Promise.resolve(notify(oEvent, { home })).catch(() => {});
+    }
+  }
   function register(oSession, sTitle, iUpdated, iStarted = iUpdated) {
     const id = path.basename(oSession.directory);
     const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, started: iStarted, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0,
@@ -117,17 +126,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   async function workspaceFileStats(sProject) {
     try {
-      const oGit = await workspaceAction(sProject, { action: 'source-control' });
-      let added = 0, edited = 0, deleted = 0;
-      for (const row of oGit.files ?? []) {
-        const sCode = row.status ?? '';
-        if (sCode === '??' || sCode.includes('A')) added++;
-        else if (sCode.includes('D')) deleted++;
-        else if (sCode.trim()) edited++;
-      }
-      return { added, edited, deleted, available: true };
+      return await workspaceAction(sProject, { action: 'file-stats' });
     } catch {
-      return { added: null, edited: null, deleted: null, available: false };
+      return { added: null, edited: null, deleted: null, rowsAdded: null, rowsDeleted: null, available: false };
     }
   }
   function sameSelection(a, b) {
@@ -199,7 +200,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     publish({ id: oChat.id, type, text, ...meta, sequence: oChat.sequence, ...(images?.length && { images }) });
   }
   function startDrain(chat) {
-    if (!chat.busy) void drain(chat).catch(error => { chat.error = error.message; publish({ type: 'refresh', id: chat.id }); });
+    if (!chat.busy) void drain(chat).catch(error => {
+      chat.error = error.message;
+      publish({ type: 'refresh', id: chat.id });
+      emitStatusToast({ id: chat.id, project: chat.session.workspace, title: chat.title, kind: 'error', detail: error.message });
+    });
   }
   async function drain(oChat) {
     oChat.controller = new AbortController();
@@ -218,6 +223,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         oChat.uncertain = false;
         const iTurnStart = task.startedAt ?? Date.now();
         let sTurnSummary = '';
+        const aTurnSummaries = [];
+        let iTurnShellCount = 0;
         let oTurnMeter = null;
         let iUserMessageIndex = null;
         try {
@@ -232,7 +239,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             model: selection?.model ?? null,
             effort: selection?.effort || '',
             shell: Boolean(shell),
-            summary: ''
+            summary: '',
+            summaries: []
           };
           if (recoveryId) appendLive(oChat, 'recovery', 'Resuming interrupted turn');
           else appendLive(oChat, 'user', sTask, userContent?.images);
@@ -259,10 +267,17 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
                 appendLive(oChat, 'recovery', `Reconnecting to model · attempt ${attempt} of ${limit}`);
                 publish({ type: 'refresh', id: oChat.id });
               },
-              onText: s => appendLive(oChat, 'text', s), onTool: s => appendLive(oChat, 'command', s),
+              onText: s => appendLive(oChat, 'text', s),
+              onTool: s => { iTurnShellCount++; appendLive(oChat, 'command', s); },
               onSummary: s => {
                 sTurnSummary += s;
-                if (oChat.currentTurn) oChat.currentTurn.summary = sTurnSummary;
+                const oLastSum = aTurnSummaries.at(-1);
+                if (oLastSum && oLastSum.beforeShell === iTurnShellCount) oLastSum.text += s;
+                else aTurnSummaries.push({ beforeShell: iTurnShellCount, text: s });
+                if (oChat.currentTurn) {
+                  oChat.currentTurn.summary = sTurnSummary;
+                  oChat.currentTurn.summaries = aTurnSummaries.map(o => ({ ...o }));
+                }
                 appendLive(oChat, 'summary', s);
               },
               onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
@@ -311,6 +326,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             ...oChat.currentTurn,
             finishedAt: oChat.updated,
             summary: sTurnSummary,
+            summaries: aTurnSummaries,
             inputTokens: oTurnMeter?.inputTokens ?? null,
             outputTokens: oTurnMeter?.outputTokens ?? null,
             elapsedMs: oTurnMeter?.elapsedMs ?? (oChat.updated - iTurnStart)
@@ -330,6 +346,13 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         }
         oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task: task.content ?? task, userContent: typeof task === 'string' ? undefined : task, selection })));
         if (paused) break;
+      }
+      if (!oChat.stopped && !oChat.otherOwner && !oChat.reconnect && !drafts.some(d => d.waiting && d.id === oChat.id)) {
+        const sKind = oChat.uncertain ? 'question' :
+          (oChat.error || oChat.meter?.status === 'failed') ? 'error' :
+          oChat.needsInput ? 'question' : 'complete';
+        const sDetail = sKind === 'error' ? (oChat.error || 'Turn failed.') : '';
+        emitStatusToast({ id: oChat.id, project: oChat.session.workspace, title: oChat.title, kind: sKind, detail: sDetail });
       }
     } finally {
       oChat.activeSelection = null;
@@ -391,10 +414,18 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       await setBabysit(oChat, Boolean(oBody.babysit));
       return summary(oChat);
     }
+    if (oBody.action === 'windows-notifications') {
+      if (typeof oBody.enabled !== 'boolean') throw new Error('Choose enabled true or false.');
+      await serializeMutation(() => updateConfig(home, config => { config.windowsNotifications = oBody.enabled; }));
+      bWindowsNotifications = oBody.enabled;
+      publish({ type: 'index' });
+      return { windowsNotifications: bWindowsNotifications };
+    }
     if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)),
       hiddenProjects: [...hiddenProjects], drafts, chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
+      windowsNotifications: bWindowsNotifications, windowsNotificationsSupported: process.platform === 'win32',
       opencodeGoConnected: Boolean(await readGoAuth(home)), opencodeGoKeysUrl: oOpenCodeGo.keysUrl,
       codexLoginSaved: await readFile(path.join(home, 'auth.json'), 'utf8')
         .then(sText => { const oAuth = JSON.parse(sText); return typeof oAuth.accessToken === 'string' || typeof oAuth.refreshToken === 'string'; })
@@ -896,8 +927,25 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         try {
           const result = await action({ ...draft, action: 'send', queue: true });
           if (!result.id && !result.notice) throw new Error('This command requires interactive input.');
+          if (result.id) {
+            const started = oChats.get(result.id);
+            emitStatusToast({
+              id: result.id,
+              project: started?.session.workspace ?? draft.project,
+              title: started?.title ?? draft.task.trim().split(/\r?\n/, 1)[0],
+              kind: 'schedule-start',
+              detail: draft.waiting ? 'Resumed after credits reset' : ''
+            });
+          }
         } catch (error) {
           await editDrafts(rows => rows.map(row => row.key === draft.key && row.updated === draft.updated ? { ...row, runAt: null, error: error.message } : row));
+          emitStatusToast({
+            id: draft.id || '',
+            project: draft.project,
+            title: draft.task.trim().split(/\r?\n/, 1)[0],
+            kind: 'error',
+            detail: error.message
+          });
         }
       }
     } catch (error) { console.error(`Draft dispatch: ${error.message}`); }

@@ -46,7 +46,7 @@ export function endpoint(sBase, sResource, bLocalOnly) {
 
 export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = false, headers = {}, effort, getKey = () => expand(process.env[apiKeyEnv] ?? '') }) {
   return {
-    async *stream({ messages, tools, signal, onActivity }) {
+    async *stream({ messages, tools, showSummary = false, signal, onActivity }) {
       const sKey = getKey();
       const oUrl = endpoint(apiBase, 'chat/completions', localOnly);
       const oResponse = await fetch(oUrl, {
@@ -74,6 +74,10 @@ export function compatibleProvider({ apiBase, apiKeyEnv, model, localOnly = fals
         if (!oChoice) continue;
         if (oChoice.finish_reason) sFinish = oChoice.finish_reason;
         const oDelta = oChoice.delta ?? {};
+        const sReasoning = typeof oDelta.reasoning_content === 'string' ? oDelta.reasoning_content
+          : typeof oDelta.reasoning_text === 'string' ? oDelta.reasoning_text
+          : typeof oDelta.reasoning === 'string' ? oDelta.reasoning : '';
+        if (showSummary && sReasoning) yield { summaryDelta: sReasoning };
         if (oDelta.content) yield { textDelta: oDelta.content };
         for (const oPart of oDelta.tool_calls ?? []) {
           const oCall = oCalls.get(oPart.index) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };

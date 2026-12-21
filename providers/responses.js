@@ -59,7 +59,7 @@ export function responsesProvider(sModel, getCredentials = credentials, { url = 
       }
       for await (const sEvent of eventData(oResponse.body, onActivity, signal)) {
         const oEvent = JSON.parse(sEvent);
-        if (showSummary && oEvent.type === 'response.reasoning_summary_text.delta') yield { summaryDelta: oEvent.delta };
+        if (showSummary && (oEvent.type === 'response.reasoning_summary_text.delta' || oEvent.type === 'response.reasoning_text.delta') && oEvent.delta) yield { summaryDelta: oEvent.delta };
         if (oEvent.type === 'response.output_text.delta') yield { textDelta: oEvent.delta };
         if (oEvent.type === 'response.output_item.done' && oEvent.item.type === 'function_call') {
           const { name, arguments: sArgs, call_id } = oEvent.item;
