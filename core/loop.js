@@ -117,7 +117,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       }
       // Pasted images travel as OpenAI-style content parts; the transcript keeps a
       // compact { content, images } pair instead of duplicating the base64 payload.
-      const aWire = aMessages.map(({ images, selection, turnError, ...message }) => {
+      const aWire = aMessages.map(({ images, selection, turnError, steer, ...message }) => {
         if (!images?.length) return message;
         if (textOnly) return { ...message, content: `${message.content || ''}\n[${images.length} earlier image(s) unavailable to this text-only model]` };
         return { ...message, content: [
@@ -207,7 +207,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       const aSteering = takeSteering?.() ?? [];
       if (aSteering.some(task => task.images?.length)) textOnly = false;
       if (aSteering.length) await session.append(aSteering.map(task => ({
-        role: 'user', ...(typeof task === 'string' ? { content: task } : task)
+        role: 'user', ...(typeof task === 'string' ? { content: task } : task), steer: true
       })));
       if (!aCalls.length && !aSteering.length) { sFinal = sText; break; }
     }

@@ -511,7 +511,7 @@ function renderIndex() {
   renderSearchProject();
   byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
   const eProjectPath = byId('projectPath');
-  eProjectPath.textContent = sProject ? `\u2066${sProject}\u2069` : 'Choose project…';
+  eProjectPath.textContent = sProject || 'Choose project…';
   byId('project').title = sProject ? `Project: ${sProject} (click to change)` : 'Choose project…';
   byId('settings').setAttribute('aria-current', String(bSettings));
   renderPicker();
@@ -972,7 +972,20 @@ function buildSplitExchanges(oData) {
     const oMsg = aMessages[i];
     if (oMsg.role === 'system' || isContextBootstrap(oMsg, i)) continue;
     if (oMsg.role === 'user') {
-      const oMeta = oByIndex.get(i) ?? aTurns[iFallbackTurn] ?? null;
+      const bIsSteer = Boolean(oCurrent && (oMsg.steer || (oByIndex.size > 0 && !oByIndex.has(i))));
+      if (bIsSteer) {
+        const iSteerIdx = oCurrent.steers.length;
+        const oSteerMeta = oCurrent.turnSteers?.[iSteerIdx] ?? null;
+        const sSteerPrompt = oSteerMeta?.prompt ?? oMsg.content ?? '';
+        oCurrent.steers.push({
+          prompt: sSteerPrompt,
+          startedAt: oSteerMeta?.startedAt ?? null,
+          images: oMsg.images ?? oSteerMeta?.images ?? []
+        });
+        oCurrent.work.push({ kind: 'steer', label: 'Steer', text: sSteerPrompt });
+        continue;
+      }
+      const oMeta = oByIndex.get(i) ?? (!oByIndex.size ? aTurns[iFallbackTurn] : null) ?? null;
       iFallbackTurn++;
       oCurrent = {
         index: aExchanges.length,
@@ -988,6 +1001,8 @@ function buildSplitExchanges(oData) {
         shell: Boolean(oMeta?.shell),
         summary: oMeta?.summary ?? '',
         summaries: Array.isArray(oMeta?.summaries) ? oMeta.summaries : [],
+        turnSteers: Array.isArray(oMeta?.steers) ? oMeta.steers : [],
+        steers: [],
         shellCount: 0,
         summaryCursor: 0,
         work: [],
@@ -1041,8 +1056,21 @@ function buildSplitExchanges(oData) {
   // Fold in active live stream events when a turn is in progress.
   if (oData.live?.length) {
     const oCurMeta = oData.currentTurn ?? null;
+    let bSeenLiveUser = false;
     for (const oEv of oData.live) {
       if (oEv.type === 'user') {
+        const bIsSteer = Boolean(oEv.steer || (bSeenLiveUser && oCurrent));
+        if (bIsSteer && oCurrent) {
+          const sSteerPrompt = oEv.prompt ?? oEv.text ?? '';
+          oCurrent.steers.push({
+            prompt: sSteerPrompt,
+            startedAt: oEv.startedAt ?? null,
+            images: oEv.images ?? []
+          });
+          oCurrent.work.push({ kind: 'steer', label: 'Steer', text: sSteerPrompt });
+          continue;
+        }
+        bSeenLiveUser = true;
         oCurrent = {
           index: aExchanges.length,
           userIndex: oCurMeta?.userIndex ?? aMessages.length,
@@ -1056,6 +1084,7 @@ function buildSplitExchanges(oData) {
           effort: oCurMeta?.effort ?? '',
           shell: Boolean(oCurMeta?.shell),
           summary: '',
+          steers: [],
           work: [],
           response: '',
           live: true
@@ -1076,6 +1105,7 @@ function buildSplitExchanges(oData) {
             effort: oCurMeta?.effort ?? '',
             shell: Boolean(oCurMeta?.shell),
             summary: '',
+            steers: [],
             work: [],
             response: '',
             live: true
@@ -1179,6 +1209,32 @@ function renderPromptCard(eTarget, oExchange, bPrimary, bSelected) {
   const eBody = element('div', oExchange.prompt || '(empty prompt)');
   eBody.className = 'splitPromptBody';
   aChildren.push(eBody);
+  if (oExchange.steers?.length) {
+    for (const oSteer of oExchange.steers) {
+      const eSteerHead = element('div');
+      eSteerHead.className = 'splitSteerHead';
+      const eSteerTag = element('span', 'Steer');
+      eSteerTag.className = 'splitSteerTag';
+      eSteerHead.append(eSteerTag);
+      const sSteerTime = formatShortTime(oSteer.startedAt);
+      if (sSteerTime) eSteerHead.append(element('time', sSteerTime));
+      aChildren.push(eSteerHead);
+      if (oSteer.images?.length) {
+        const eSteerStrip = element('div');
+        eSteerStrip.className = 'sentImages';
+        for (const oImage of oSteer.images) {
+          const eImg = element('img');
+          eImg.src = oImage.url;
+          eImg.alt = 'Pasted image';
+          eSteerStrip.append(eImg);
+        }
+        aChildren.push(eSteerStrip);
+      }
+      const eSteerBody = element('div', oSteer.prompt || '(empty steer)');
+      eSteerBody.className = 'splitPromptBody splitSteerBody';
+      aChildren.push(eSteerBody);
+    }
+  }
   eTarget.replaceChildren(...aChildren);
   const select = () => {
     iSplitSelected = oExchange.index;
@@ -1216,7 +1272,7 @@ function openResponsePopup(oExchange) {
     formatShortTime(oExchange.finishedAt ?? oExchange.startedAt)
   ].filter(Boolean);
   oDoc.querySelector('.popupMeta').textContent = aMeta.join(' · ');
-  oDoc.querySelector('.popupPrompt').textContent = oExchange.prompt || '';
+  oDoc.querySelector('.popupPrompt').textContent = [oExchange.prompt || '', ...(oExchange.steers ?? []).map(oSteer => `Steer:\n${oSteer.prompt || ''}`)].filter(Boolean).join('\n\n');
   const eBody = oDoc.querySelector('.popupBody');
   const aNodes = markdownBlocks(oExchange.response || 'No response yet.');
   eBody.replaceChildren(...aNodes.map(oNode => oDoc.importNode(oNode, true)));
@@ -1226,10 +1282,11 @@ async function refreshSplitFileStats() {
   if (!isSplitView() || !sId || !sProject) return;
   const iReq = ++iSplitStatsRequest;
   const sTarget = sProject;
+  const sChatId = sId;
   try {
-    const oData = await api('file-stats', { project: sTarget });
-    if (iReq !== iSplitStatsRequest || sTarget !== sProject) return;
-    oSplitFileStats = { project: sTarget, ...oData };
+    const oData = await api('file-stats', { id: sChatId, project: sTarget });
+    if (iReq !== iSplitStatsRequest || sTarget !== sProject || sChatId !== sId) return;
+    oSplitFileStats = { project: sTarget, id: sChatId, ...oData };
     renderSplitView();
   } catch { /* keep previous stats */ }
 }
@@ -1288,7 +1345,7 @@ function renderSplitView() {
   }
 
   // Right column top: totals card
-  const oStats = oSplitFileStats.project === sProject ? oSplitFileStats : {};
+  const oStats = oSplitFileStats.project === sProject && (!oSplitFileStats.id || oSplitFileStats.id === sId) ? oSplitFileStats : {};
   const iShellCalls = countShellCalls(oDetail);
   const iTotalTokens = oDetail.tokens ? (oDetail.tokens.input + oDetail.tokens.output) : null;
   const sStarted = formatShortTime(oDetail.started) || '—';
@@ -2065,8 +2122,7 @@ function mailbox(folder) {
   const isDraft = folder === 'Drafts';
   const rows = isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project)) :
     oState.chats.filter(o => folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project));
-  const ready = row => ['Completed', 'Needs input'].includes(row.status);
-  rows.sort((a,b) => Number(ready(b)) - Number(ready(a)) || (b.updated || 0) - (a.updated || 0));
+  rows.sort((a, b) => (b.updated || b.created || 0) - (a.updated || a.created || 0));
   list.setAttribute('aria-label', folder);
   list.replaceChildren(...rows.map(row => {
     const sender = basename(row.project);
@@ -3120,7 +3176,12 @@ async function events() {
             if (oDetail.busy) showActivity(o.type, o.text);
             const oPrevLive = oDetail.live.at(-1);
             if ((o.type === 'text' || o.type === 'summary') && oPrevLive?.type === o.type) oPrevLive.text += o.text;
-            else oDetail.live.push({ type: o.type, text: o.text, ...(o.selection && { selection: o.selection }), ...(o.images?.length && { images: o.images }) });
+            else oDetail.live.push({ type: o.type, text: o.text, ...(o.selection && { selection: o.selection }), ...(o.images?.length && { images: o.images }), ...(o.steer && { steer: true, prompt: o.prompt, startedAt: o.startedAt }) });
+            if (o.steer) {
+              oDetail.steerPreview = (oDetail.steerPreview ?? []).slice(1);
+              oDetail.steering = oDetail.steerPreview.length;
+              renderQueue();
+            }
             display(o.type, o.text, o.type === 'text', o.images, o.selection); oDetail.sequence = o.sequence;
             if (isSplitView()) { renderSplitView(); if (o.type === 'result') void refreshSplitFileStats(); }
           }

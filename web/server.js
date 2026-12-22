@@ -1,4 +1,4 @@
-import { conversationChanges } from '../core/changes.js';
+import { conversationChanges, conversationChangeStats } from '../core/changes.js';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -137,10 +137,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     oChat.tokens.input += oMeter.inputTokens;
     oChat.tokens.output += oMeter.outputTokens;
   }
-  async function workspaceFileStats(sProject) {
+  async function workspaceFileStats(sProject, oSession = null) {
     try {
       return await workspaceAction(sProject, { action: 'file-stats' });
     } catch {
+      if (oSession) {
+        try { return await conversationChangeStats(oSession); }
+        catch { /* fall through */ }
+      }
       return { added: null, edited: null, deleted: null, rowsAdded: null, rowsDeleted: null, available: false };
     }
   }
@@ -167,7 +171,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         oChat.reconnect ? 'Waiting for connection' : drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
         oChat.uncertain ? 'Needs input' : oChat.stopped ? 'Stopped' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
       retryAt: oChat.reconnect?.retryAt, queued: oChat.queue.length, steering: oChat.steer.length,
-      steerPreview: oChat.steer.map(task => (typeof task === 'string' ? task : task.content ?? '').split(/\r?\n/, 1)[0].slice(0, 200)),
+      steerPreview: oChat.steer.map(task => (typeof task === 'string' ? task : (task.prompt ?? task.content ?? '')).split(/\r?\n/, 1)[0].slice(0, 200)),
       queuePreview: oChat.queue.filter(task => task.id).map(task => ({ id: task.id, text: (task.prompt ?? '').split(/\r?\n/, 1)[0].slice(0, 200) })) };
   }
   const aSessionIds = await readdir(sSessions).catch(oError => {
@@ -209,9 +213,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     } catch (oError) { console.error(`Skipping session ${id}: ${oError.message}`); }
   }
   for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
-  function appendLive(oChat, type, text, images = null) {
+  function appendLive(oChat, type, text, images = null, extra = null) {
     oChat.sequence = (oChat.sequence ?? 0) + 1;
-    const meta = type === 'user' ? { selection: oChat.activeSelection } : {};
+    const meta = { ...(type === 'user' ? { selection: oChat.activeSelection } : {}), ...(extra ?? {}) };
     const oLast = oChat.live.at(-1);
     if ((type === 'text' || type === 'summary') && oLast?.type === type) oLast.text += text;
     else oChat.live.push({ type, text, ...meta, ...(images?.length && { images }) });
@@ -260,7 +264,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             effort: selection?.effort || '',
             shell: Boolean(shell),
             summary: '',
-            summaries: []
+            summaries: [],
+            steers: []
           };
           if (recoveryId) appendLive(oChat, 'recovery', 'Resuming interrupted turn');
           else appendLive(oChat, 'user', sTask, userContent?.images);
@@ -309,8 +314,23 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               },
               takeSteering: () => {
                 const aTasks = oChat.steer.splice(0);
-                aTasks.forEach(o => appendLive(oChat, 'user', o.content ?? o, o.images));
-                return aTasks;
+                if (!aTasks.length) return aTasks;
+                const iSteerTime = Date.now();
+                aTasks.forEach(o => {
+                  const sSteerPrompt = typeof o === 'string' ? o : (o.prompt ?? o.content ?? '');
+                  const sSteerText = typeof o === 'string' ? o : (o.content ?? '');
+                  const aSteerImages = typeof o === 'string' ? null : o.images;
+                  if (oChat.currentTurn) {
+                    oChat.currentTurn.steers.push({ prompt: sSteerPrompt, startedAt: iSteerTime, ...(aSteerImages?.length && { images: aSteerImages }) });
+                  }
+                  appendLive(oChat, 'user', sSteerText, aSteerImages, { steer: true, prompt: sSteerPrompt, startedAt: iSteerTime });
+                });
+                publish({ type: 'index', id: oChat.id });
+                return aTasks.map(o => {
+                  if (typeof o === 'string') return o;
+                  const { prompt: _p, ...oMsg } = o;
+                  return oMsg;
+                });
               }
             });
           });
@@ -372,7 +392,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           } else if (paused && !oChat.uncertain) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === oChat.id)));
           break;
         }
-        oChat.queue.unshift(...oChat.steer.splice(0).map(task => ({ task: task.content ?? task, userContent: typeof task === 'string' ? undefined : task, selection })));
+        oChat.queue.unshift(...oChat.steer.splice(0).map(task => {
+          if (typeof task === 'string') return { task, prompt: task, selection, startedAt: Date.now() };
+          const { prompt: sSteerPrompt, ...oMsg } = task;
+          return { task: oMsg.content ?? '', prompt: sSteerPrompt ?? oMsg.content ?? '', userContent: oMsg, selection, startedAt: Date.now() };
+        }));
         if (paused) break;
       }
       if (!oChat.stopped && !oChat.otherOwner && !oChat.reconnect && !drafts.some(d => d.waiting && d.id === oChat.id)) {
@@ -644,7 +668,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'file-stats') {
       const sTarget = oChat?.session.workspace ?? oBody.project;
       if (!aProjects.includes(sTarget)) throw new Error('Choose an available project.');
-      return workspaceFileStats(sTarget);
+      return workspaceFileStats(sTarget, oChat?.session ?? null);
     }
     if (oBody.action === 'instructions-get') return readInstructions(home);
     if (oBody.action === 'instructions-save') return saveInstructions(home, { codeStandards: oBody.codeStandards ?? '', setup: oBody.setup ?? '' });
@@ -883,9 +907,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.reconnect = null;
     }
     // Steering runs inside the current inference loop; a different model needs its own turn.
-    if (oChat.busy && !oBody.queue && !shell && !sEphemeral && sameSelection(oChat.activeSelection, selection)) oChat.steer.push(oUser);
+    if (oChat.busy && !oBody.queue && !shell && !sEphemeral && sameSelection(oChat.activeSelection, selection)) oChat.steer.push({ ...oUser, prompt: sPrompt });
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
     else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, setup, task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
+    oChat.updated = Date.now();
     startDrain(oChat);
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);

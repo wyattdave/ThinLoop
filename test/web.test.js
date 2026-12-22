@@ -923,3 +923,144 @@ test('skill-index lists global skills and inline /skill-name expands when sent',
   assert.match(aSeen[0], /playwright/i);
   assert.match(aSeen[0], /---/);
 });
+
+test('steering marks transcript messages, records turn steers, clears steerPreview on consume and stays off the wire', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-steer-split-'));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  const oStep1Gate = Promise.withResolvers();
+  const oStep1Started = Promise.withResolvers();
+  const oStep2Gate = Promise.withResolvers();
+  const oStep2Started = Promise.withResolvers();
+  const aWireBatches = [];
+  let iCall = 0;
+  const provider = { async *stream({ messages }) {
+    aWireBatches.push(structuredClone(messages));
+    iCall++;
+    if (iCall === 1) {
+      oStep1Started.resolve();
+      await oStep1Gate.promise;
+      yield { textDelta: 'Initial partial.' };
+      return;
+    }
+    if (iCall === 2) {
+      oStep2Started.resolve();
+      await oStep2Gate.promise;
+      yield { textDelta: 'Steered final reply.' };
+    }
+  } };
+  const { server, url } = await startWeb({ home: sHome, cwd: sProject, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const oUrl = new URL(url);
+  async function call(action, fields = {}) {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProject, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  }
+
+  const { id } = await call('send', { task: 'Build the diagram UI' });
+  await oStep1Started.promise;
+  await call('send', { id, task: 'Put the side panel on the left' });
+
+  const oWhileQueued = await call('detail', { id });
+  assert.deepEqual(oWhileQueued.steerPreview, ['Put the side panel on the left']);
+  assert.equal(oWhileQueued.steering, 1);
+
+  oStep1Gate.resolve();
+  await oStep2Started.promise;
+
+  // Once consumed by takeSteering, steerPreview clears and live carries a steer-tagged user event
+  const oWhileSteered = await call('detail', { id });
+  assert.deepEqual(oWhileSteered.steerPreview, []);
+  assert.equal(oWhileSteered.steering, 0);
+  const aLiveUsers = oWhileSteered.live.filter(o => o.type === 'user');
+  assert.equal(aLiveUsers.length, 2);
+  assert.equal(Boolean(aLiveUsers[0].steer), false);
+  assert.equal(aLiveUsers[1].steer, true);
+  assert.equal(aLiveUsers[1].prompt, 'Put the side panel on the left');
+  assert.equal(oWhileSteered.currentTurn.steers.length, 1);
+  assert.equal(oWhileSteered.currentTurn.steers[0].prompt, 'Put the side panel on the left');
+
+  oStep2Gate.resolve();
+  let oDone;
+  for (let i = 0; i < 100; i++) {
+    oDone = await call('detail', { id });
+    if (!oDone.busy) break;
+    await delay(25);
+  }
+  assert.equal(oDone.busy, false);
+  assert.equal(oDone.turns.length, 1);
+  assert.equal(oDone.turns[0].prompt, 'Build the diagram UI');
+  assert.equal(oDone.turns[0].steers.length, 1);
+  assert.equal(oDone.turns[0].steers[0].prompt, 'Put the side panel on the left');
+  const oSteerMsg = oDone.messages.find(o => o.role === 'user' && o.content === 'Put the side panel on the left');
+  assert.equal(oSteerMsg?.steer, true);
+  // steer metadata must not leak onto wire messages sent to the provider
+  assert.equal(aWireBatches.length, 2);
+  assert.ok(!aWireBatches[1].some(o => Object.hasOwn(o, 'steer') || Object.hasOwn(o, 'prompt')));
+});
+
+test('file-stats counts nested untracked files in git repos and falls back to conversation changes in non-git folders', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-filestats-'));
+  const sNonGit = path.join(sHome, 'fresh-project');
+  const sFreshGit = path.join(sHome, 'fresh-git');
+  await mkdir(sNonGit, { recursive: true });
+  await mkdir(path.join(sFreshGit, 'src'), { recursive: true });
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+
+  await exec('git', ['init', '--quiet', '-b', 'main'], { cwd: sFreshGit, windowsHide: true });
+  await writeFile(path.join(sFreshGit, 'src', 'a.js'), 'line1\nline2\nline3\n');
+  await writeFile(path.join(sFreshGit, 'src', 'b.js'), 'one\ntwo\n');
+
+  let iCall = 0;
+  const provider = { async *stream() {
+    iCall++;
+    if (iCall === 1) {
+      yield { toolCall: { id: 'c1', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'mkdir -p src && printf "a\nb\nc\n" > src/new.js && printf "x\ny\n" > root.txt', timeoutMs: 15000 }) } } };
+      return;
+    }
+    yield { textDelta: 'Created files.' };
+  } };
+
+  const { server, url } = await startWeb({ home: sHome, cwd: sNonGit, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const oUrl = new URL(url);
+  async function call(action, fields = {}) {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sNonGit, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  }
+
+  // Register sFreshGit as well via workspace-level check using workspaceAction directly
+  const { workspaceAction } = await import('../web/workspace.js');
+  const oGitStats = await workspaceAction(sFreshGit, { action: 'file-stats' });
+  assert.equal(oGitStats.available, true);
+  assert.equal(oGitStats.added, 2);
+  assert.equal(oGitStats.rowsAdded, 5);
+
+  // Non-git folder: run a shell turn that creates files, then query file-stats with conversation id
+  const { id } = await call('send', { task: 'Create starter files' });
+  for (let i = 0; i < 150; i++) {
+    const oDet = await call('detail', { id });
+    if (!oDet.busy) break;
+    await delay(25);
+  }
+  const oNonGitStats = await call('file-stats', { id, project: sNonGit });
+  assert.equal(oNonGitStats.available, true);
+  assert.equal(oNonGitStats.added, 2);
+  assert.equal(oNonGitStats.edited, 0);
+  assert.equal(oNonGitStats.deleted, 0);
+  assert.equal(oNonGitStats.rowsAdded, 5);
+  assert.equal(oNonGitStats.rowsDeleted, 0);
+});

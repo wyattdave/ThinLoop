@@ -109,3 +109,42 @@ export async function conversationChanges(session, file) {
   }
   return file ? records.sort((a, b) => a.time - b.time).flatMap(record => record.changes) : [...names].sort();
 }
+
+export async function conversationChangeStats(session) {
+  if (session.workspace) await flushPendingChanges(session.workspace);
+  const sJobs = path.join(session.directory, 'jobs');
+  const aRecords = [];
+  for (const oEntry of await readdir(sJobs, { withFileTypes: true }).catch(() => [])) {
+    if (!oEntry.isDirectory()) continue;
+    try {
+      const oRecord = JSON.parse(await readFile(path.join(sJobs, oEntry.name, 'changes.json'), 'utf8'));
+      if (Array.isArray(oRecord?.changes)) aRecords.push({ time: oRecord.time ?? 0, changes: oRecord.changes });
+    } catch (oError) { if (oError.code !== 'ENOENT') throw oError; }
+  }
+  aRecords.sort((a, b) => a.time - b.time);
+  const oByFile = new Map();
+  let iRowsAdded = 0;
+  let iRowsDeleted = 0;
+  for (const oRecord of aRecords) {
+    for (const oChange of oRecord.changes) {
+      const sPrev = oByFile.get(oChange.file);
+      if (!sPrev) oByFile.set(oChange.file, oChange.status);
+      else if (sPrev === 'Added' && oChange.status === 'Deleted') oByFile.delete(oChange.file);
+      else if (sPrev === 'Deleted' && oChange.status === 'Added') oByFile.set(oChange.file, 'Modified');
+      else if (oChange.status === 'Deleted') oByFile.set(oChange.file, 'Deleted');
+      if (typeof oChange.patch === 'string' && oChange.patch.includes('@@')) {
+        for (const sLine of oChange.patch.split(/\r?\n/)) {
+          if (sLine.startsWith('+') && !sLine.startsWith('+++')) iRowsAdded++;
+          else if (sLine.startsWith('-') && !sLine.startsWith('---')) iRowsDeleted++;
+        }
+      }
+    }
+  }
+  let iAdded = 0, iEdited = 0, iDeleted = 0;
+  for (const sStatus of oByFile.values()) {
+    if (sStatus === 'Added') iAdded++;
+    else if (sStatus === 'Deleted') iDeleted++;
+    else iEdited++;
+  }
+  return { added: iAdded, edited: iEdited, deleted: iDeleted, rowsAdded: iRowsAdded, rowsDeleted: iRowsDeleted, available: true };
+}

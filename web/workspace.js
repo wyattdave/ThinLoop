@@ -108,7 +108,7 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
     }
     case 'file-stats': {
       const [status, unstaged, staged] = await Promise.all([
-        git('status', '--porcelain=v1', '-z', '--', '.'),
+        git('status', '--porcelain=v1', '-z', '-uall', '--', '.'),
         git('diff', '--numstat', '--no-ext-diff', '--', '.'),
         git('diff', '--cached', '--numstat', '--no-ext-diff', '--', '.')
       ]);
