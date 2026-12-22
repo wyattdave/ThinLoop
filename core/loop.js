@@ -114,6 +114,13 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         }
         if (bFallback) system.content = system.content.replace(/^The shell runs Git Bash on Windows[^\n]*/m,
           'Git Bash is unavailable. The shell runs native PowerShell on Windows; submit PowerShell syntax and invoke Windows CLIs on PATH directly.');
+        else if (backend.powershell) {
+          const sPs = backend.powershell;
+          system.content = system.content.replace(
+            /use `(?:pwsh|powershell)\.exe -NoProfile -Command - <<'EOF'` with a closing EOF on its own line \([^)]+\)\./,
+            `use \`${sPs} -NoProfile -Command - <<'EOF'\` with a closing EOF on its own line.`
+          );
+        }
       }
       // Pasted images travel as OpenAI-style content parts; the transcript keeps a
       // compact { content, images } pair instead of duplicating the base64 payload.

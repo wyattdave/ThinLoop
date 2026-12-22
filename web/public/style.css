@@ -47,6 +47,7 @@ header{height:57px;flex:none;padding:0 20px;border-bottom:1px solid var(--line);
 .shellGroup{margin:8px 0;color:var(--muted);font:12px/1.5 Consolas,monospace}
 .shellGroup summary{cursor:pointer;padding:4px 0}
 .shellGroup pre{margin:4px 0;padding:8px 12px;border-left:2px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}
+.shellGroup pre.shellIssue{border-left-color:var(--warn);color:var(--muted);background:color-mix(in srgb,var(--warn) 6%,var(--rail))}
 #activity{font:12px/1.5 Consolas,monospace;color:var(--muted);margin-bottom:8px}
 #activitySummary{white-space:pre-wrap;overflow-wrap:anywhere;max-height:12em;overflow:auto}
 #activitySummary:empty{display:none}
@@ -626,6 +627,20 @@ details[open]>.projectSummary::before{content:"▾"}
 }
 .splitFeedDetails > .splitFeedText {
   padding: 6px 8px;
+}
+.splitFeedIssueBadge {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+  line-height: 1.5;
+}
+.splitFeedDetails > .splitFeedIssue {
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  background: color-mix(in srgb, var(--warn) 6%, var(--rail));
 }
 .splitFeedMarkdown {
   font: 12.5px/1.5 "Segoe UI Variable", "Segoe UI", sans-serif;

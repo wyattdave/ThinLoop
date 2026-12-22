@@ -113,3 +113,23 @@ test('ephemeral skill instructions reach inference but never the transcript', as
     'the one-shot body must not persist in the conversation');
   assert.match(aTranscript.find(oMessage => oMessage.role === 'user').content, /\/deploy-setup check the deploy tools/);
 });
+
+test('system prompt adapts PowerShell executable to the detected shell backend', async oTest => {
+  const sRoot = await mkdtemp(path.join(tmpdir(), 'thinloop-ps-prompt-'));
+  oTest.after(() => rm(sRoot, { recursive: true, force: true, maxRetries: 5 }));
+  const oSession = await createSession(sRoot, sRoot);
+  const aPrompts = [];
+  const oProvider = {
+    async *stream({ messages }) {
+      aPrompts.push(messages[0].content);
+      yield { type: 'text', text: 'ok' };
+      yield { type: 'usage', inputTokens: 1, outputTokens: 1 };
+    }
+  };
+  const noop = () => {};
+  await runTurn({ session: oSession, provider: oProvider, task: 'hi', backend: { kind: 'bash', executable: 'bash.exe', powershell: 'powershell.exe' }, onText: noop, onTool: noop, onResult: noop, onMeter: noop });
+  await runTurn({ session: oSession, provider: oProvider, task: 'hi again', backend: { kind: 'bash', executable: 'bash.exe', powershell: 'pwsh.exe' }, onText: noop, onTool: noop, onResult: noop, onMeter: noop });
+  assert.match(aPrompts[0], /use `powershell\.exe -NoProfile -Command - <<'EOF'` with a closing EOF on its own line\./);
+  assert.doesNotMatch(aPrompts[0], /pwsh\.exe/);
+  assert.match(aPrompts[1], /use `pwsh\.exe -NoProfile -Command - <<'EOF'` with a closing EOF on its own line\./);
+});

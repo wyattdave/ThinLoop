@@ -797,17 +797,47 @@ function showActivity(type, text = '') {
   if (byId('activityLabel').textContent !== label) byId('activityLabel').textContent = label;
   byId('activity').hidden = false;
 }
-function displayCommand(eThread, sCommand) {
-  let group = eThread.lastElementChild;
-  if (!group?.matches('details.shellGroup')) {
-    group = element('details');
-    group.className = 'shellGroup';
-    group.append(element('summary'));
-    eThread.append(group);
+function formatShellResultError(sText) {
+  let oResult;
+  try { oResult = JSON.parse(sText); } catch { return ''; }
+  if (!oResult?.error && !oResult?.timedOut && !oResult?.exitCode) return '';
+  return oResult.error || oResult.stderr || (oResult.timedOut ? 'Shell command timed out.' : `Shell exited with code ${oResult.exitCode}.`);
+}
+function updateShellGroupSummary(eGroup) {
+  const iCount = Number(eGroup.dataset.commands || 0);
+  const iIssues = Number(eGroup.dataset.issues || 0);
+  const sBase = iCount === 1 ? '1 shell command' : `${iCount} shell commands`;
+  eGroup.firstElementChild.textContent = iIssues > 0
+    ? `${sBase} · ${iIssues} ${iIssues === 1 ? 'non-zero exit' : 'non-zero exits'}`
+    : sBase;
+}
+function ensureShellGroup(eThread) {
+  let eGroup = eThread.lastElementChild;
+  if (!eGroup?.matches('details.shellGroup')) {
+    eGroup = element('details');
+    eGroup.className = 'shellGroup';
+    eGroup.dataset.commands = '0';
+    eGroup.dataset.issues = '0';
+    eGroup.append(element('summary'));
+    eThread.append(eGroup);
   }
-  group.append(element('pre', sCommand));
-  const count = group.childElementCount - 1;
-  group.firstElementChild.textContent = count === 1 ? '1 shell command' : `${count} shell commands`;
+  return eGroup;
+}
+function displayCommand(eThread, sCommand) {
+  const eGroup = ensureShellGroup(eThread);
+  const ePre = element('pre', sCommand);
+  ePre.className = 'shellCmd';
+  eGroup.append(ePre);
+  eGroup.dataset.commands = String(Number(eGroup.dataset.commands || 0) + 1);
+  updateShellGroupSummary(eGroup);
+}
+function displayShellIssue(eThread, sError) {
+  const eGroup = ensureShellGroup(eThread);
+  const eOut = element('pre', sError);
+  eOut.className = 'shellIssue';
+  eGroup.append(eOut);
+  eGroup.dataset.issues = String(Number(eGroup.dataset.issues || 0) + 1);
+  updateShellGroupSummary(eGroup);
 }
 function display(sType, sText, bContinue = false, oImages = null, selection = null) {
   const eThread = byId('thread');
@@ -815,11 +845,12 @@ function display(sType, sText, bContinue = false, oImages = null, selection = nu
   // Model shell activity stays in the conversation thread; the terminal
   // panel is the user's own PowerShell session and stays clean.
   if (sType === 'result') {
-    let result;
-    try { result = JSON.parse(sText); } catch { return; }
-    if (!result?.error && !result?.timedOut && !result?.exitCode) return;
-    sText = result.error || result.stderr || (result.timedOut ? 'Shell command timed out.' : `Shell exited with code ${result.exitCode}.`);
-    sType = 'error';
+    const sIssue = formatShellResultError(sText);
+    if (!sIssue) return;
+    const bScrollIssue = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
+    displayShellIssue(eThread, sIssue);
+    if (bScrollIssue) scrollThread(eCanvas, eThread);
+    return;
   }
   if (sType === 'summary' || sType === 'recovery') return;
   if (sType === 'user' && !sText.trim() && !(oImages ?? []).length) return;
@@ -1041,13 +1072,12 @@ function buildSplitExchanges(oData) {
         oCurrent.response = oCurrent.response ? `${oCurrent.response}\n\n${oMsg.content}` : oMsg.content;
       }
     } else if (oMsg.role === 'tool' && oCurrent && oMsg.content) {
-      try {
-        const oRes = JSON.parse(oMsg.content);
-        if (oRes?.error || oRes?.timedOut || oRes?.exitCode) {
-          const sErr = oRes.error || oRes.stderr || (oRes.timedOut ? 'Shell command timed out.' : `Shell exited with code ${oRes.exitCode}.`);
-          oCurrent.work.push({ kind: 'error', label: 'Error', text: sErr });
-        }
-      } catch { /* ignore */ }
+      const sErr = formatShellResultError(oMsg.content);
+      if (sErr) {
+        const oCmdStep = oCurrent.work.findLast(o => o.kind === 'command' && !o.issue);
+        if (oCmdStep) oCmdStep.issue = sErr;
+        else oCurrent.work.push({ kind: 'command', label: 'Shell', text: '', issue: sErr });
+      }
     }
     if (oMsg.turnError && oCurrent) {
       oCurrent.work.push({ kind: 'error', label: 'Error', text: oMsg.turnError });
@@ -1128,13 +1158,12 @@ function buildSplitExchanges(oData) {
         oCurrent.work.push({ kind: 'command', label: 'Shell', text: oEv.text });
       } else if (oEv.type === 'result') {
         if (!oCurrent) continue;
-        try {
-          const oRes = JSON.parse(oEv.text);
-          if (oRes?.error || oRes?.timedOut || oRes?.exitCode) {
-            const sErr = oRes.error || oRes.stderr || (oRes.timedOut ? 'Shell command timed out.' : `Shell exited with code ${oRes.exitCode}.`);
-            oCurrent.work.push({ kind: 'error', label: 'Error', text: sErr });
-          }
-        } catch { /* ignore */ }
+        const sErr = formatShellResultError(oEv.text);
+        if (sErr) {
+          const oCmdStep = oCurrent.work.findLast(o => o.kind === 'command' && !o.issue);
+          if (oCmdStep) oCmdStep.issue = sErr;
+          else oCurrent.work.push({ kind: 'command', label: 'Shell', text: '', issue: sErr });
+        }
       } else if (oEv.type === 'text') {
         if (!oCurrent) continue;
         oCurrent.response += oEv.text;
@@ -1419,7 +1448,7 @@ function renderSplitView() {
       if (oStep.kind === 'command') {
         const sKey = `${oActive.index}:${iStep}`;
         const eDet = element('details');
-        eDet.className = 'splitFeedItem command splitFeedDetails';
+        eDet.className = `splitFeedItem command splitFeedDetails${oStep.issue ? ' hasIssue' : ''}`;
         eDet.open = aExpandedShellSteps.has(sKey);
         eDet.ontoggle = () => {
           if (eDet.open) aExpandedShellSteps.add(sKey);
@@ -1429,12 +1458,26 @@ function renderSplitView() {
         eSum.className = 'splitFeedSummary';
         const eLbl = element('span', oStep.label);
         eLbl.className = 'splitFeedLabel';
-        const ePrev = element('span', shellPreview(oStep.text));
+        const ePrev = element('span', shellPreview(oStep.text || oStep.issue));
         ePrev.className = 'splitFeedPreview';
         eSum.append(eLbl, ePrev);
-        const eTxt = element('pre', oStep.text);
-        eTxt.className = 'splitFeedText';
-        eDet.append(eSum, eTxt);
+        if (oStep.issue) {
+          const eBadge = element('span', 'non-zero');
+          eBadge.className = 'splitFeedIssueBadge';
+          eBadge.title = oStep.issue;
+          eSum.append(eBadge);
+        }
+        eDet.append(eSum);
+        if (oStep.text) {
+          const eTxt = element('pre', oStep.text);
+          eTxt.className = 'splitFeedText';
+          eDet.append(eTxt);
+        }
+        if (oStep.issue) {
+          const eIssue = element('pre', oStep.issue);
+          eIssue.className = 'splitFeedText splitFeedIssue';
+          eDet.append(eIssue);
+        }
         aFeedNodes.push(eDet);
         return;
       }
