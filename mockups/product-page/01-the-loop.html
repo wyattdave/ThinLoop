@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>thinloop · The Loop</title>
+<script>
+  try { document.documentElement.dataset.theme = localStorage.getItem('thinloopTheme') || 'dark'; } catch (oError) { document.documentElement.dataset.theme = 'dark'; }
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Instrument+Sans:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;--info:#6cb2ff;--warn:#f0a243;--danger:#ff6b62;
+    --serif:'Instrument Serif',Georgia,serif;--sans:'Instrument Sans','Segoe UI Variable','Segoe UI',sans-serif;--mono:'Geist Mono',Consolas,monospace;color-scheme:dark}
+  :root[data-theme=light]{--bg:rgb(250,249,241);--rail:rgb(240,237,226);--surface:#fff;--line:rgb(211,204,189);--text:rgb(67,66,65);--muted:rgb(118,114,108);--accent:rgb(155,12,35);--info:rgb(229,0,109);--warn:#b4630a;--danger:rgb(155,12,35);color-scheme:light}
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--text);font:17px/1.6 var(--sans);overflow-x:hidden;transition:background .4s,color .4s}
+  body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:100;opacity:.05;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+  a{color:inherit}
+  .mark{font-family:Georgia,serif;color:var(--accent)}
+  .eyebrow{font:500 11px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
+  .wrap{width:min(1180px,100% - 48px);margin-inline:auto}
+
+  /* nav */
+  .topBar{position:sticky;top:0;z-index:20;backdrop-filter:blur(12px);background:color-mix(in srgb,var(--bg) 78%,transparent);border-bottom:1px solid var(--line)}
+  .topBar .wrap{display:flex;align-items:center;gap:28px;height:64px}
+  .brand{font:600 22px/1 var(--sans);letter-spacing:-.05em;display:flex;gap:8px;align-items:center;text-decoration:none}
+  .topLinks{display:flex;gap:22px;margin-left:auto;font-size:14px;color:var(--muted)}
+  .topLinks a{text-decoration:none;transition:color .2s}.topLinks a:hover{color:var(--text)}
+  .themeToggle{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--surface);color:var(--text);cursor:pointer;font-size:16px;display:grid;place-items:center;transition:transform .5s cubic-bezier(.6,-0.4,.3,1.6)}
+  .themeToggle:hover{transform:rotate(180deg)}
+
+  /* hero */
+  .hero{min-height:calc(100vh - 64px);display:grid;grid-template-columns:1.05fr 1fr;align-items:center;gap:40px;padding-block:60px}
+  .hero h1{font:400 clamp(54px,7.4vw,112px)/.92 var(--serif);letter-spacing:-.035em;margin:22px 0 26px}
+  .hero h1 em{color:var(--accent);font-style:italic}
+  .hero h1 .line{display:block;overflow:hidden}
+  .hero h1 .line span{display:inline-block;transform:translateY(105%);animation:riseIn 1s cubic-bezier(.2,.8,.2,1) forwards}
+  .hero h1 .line:nth-child(2) span{animation-delay:.12s}.hero h1 .line:nth-child(3) span{animation-delay:.24s}
+  @keyframes riseIn{to{transform:none}}
+  .lede{font-size:20px;color:var(--muted);max-width:33ch;margin:0 0 34px;opacity:0;animation:fadeUp .9s .5s forwards}
+  .lede strong{color:var(--text);font-weight:500}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+  .ctaRow{display:flex;gap:14px;flex-wrap:wrap;opacity:0;animation:fadeUp .9s .7s forwards}
+  .commandButton{display:inline-flex;align-items:center;gap:14px;font:14px var(--mono);padding:14px 18px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);cursor:pointer;transition:border-color .2s,transform .2s}
+  .commandButton:hover{border-color:var(--accent);transform:translateY(-2px)}
+  .commandButton .prompt{color:var(--accent)}
+  .commandButton .copyLabel{color:var(--muted);font-size:11px;letter-spacing:.1em;text-transform:uppercase;border-left:1px solid var(--line);padding-left:14px}
+  .ghostButton{font:500 14px var(--sans);padding:14px 20px;border-radius:10px;color:var(--text);text-decoration:none;border:1px solid transparent}
+  .ghostButton:hover{border-color:var(--line)}
+
+  .loopStage{position:relative;aspect-ratio:2/1.15}
+  .loopStage svg{width:100%;height:100%;overflow:visible}
+  .loopTrack{fill:none;stroke:var(--line);stroke-width:1.2}
+  .loopDraw{fill:none;stroke:var(--accent);stroke-width:2.4;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:1;animation:drawLoop 2.6s .3s cubic-bezier(.65,0,.35,1) forwards;filter:drop-shadow(0 0 10px color-mix(in srgb,var(--accent) 60%,transparent))}
+  @keyframes drawLoop{to{stroke-dashoffset:0}}
+  .loopDot{fill:var(--accent)}
+  .loopStation{font:500 12px var(--mono);fill:var(--muted);letter-spacing:.12em;text-transform:uppercase}
+  .loopStationDot{fill:var(--bg);stroke:var(--accent);stroke-width:1.5}
+  .loopCenter{font:italic 400 26px var(--serif);fill:var(--text)}
+  .orbitRing{fill:none;stroke:var(--line);stroke-dasharray:2 6;transform-origin:300px 160px;animation:spin 60s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  /* marquee */
+  .marquee{border-block:1px solid var(--line);overflow:hidden;padding:18px 0;background:var(--rail)}
+  .marqueeTrack{display:flex;gap:56px;width:max-content;animation:slide 32s linear infinite;font:400 30px/1 var(--serif)}
+  .marqueeTrack span{display:flex;align-items:center;gap:56px;white-space:nowrap}
+  .marqueeTrack span::after{content:"∞";font-family:Georgia,serif;color:var(--accent);font-size:22px}
+  .marqueeTrack .isStruck{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--danger)}
+  @keyframes slide{to{transform:translateX(-50%)}}
+
+  /* sections */
+  section.block{padding:130px 0;border-bottom:1px solid var(--line)}
+  .sectionHead{display:grid;grid-template-columns:120px 1fr;gap:24px;margin-bottom:56px}
+  .sectionNumber{font:400 64px/1 var(--serif);color:var(--accent)}
+  .sectionHead h2{font:400 clamp(38px,4.6vw,64px)/1 var(--serif);letter-spacing:-.025em;margin:10px 0 14px}
+  .sectionHead p{color:var(--muted);max-width:58ch;margin:0;font-size:18px}
+  .reveal{opacity:0;transform:translateY(34px);transition:opacity .9s cubic-bezier(.2,.8,.2,1),transform .9s cubic-bezier(.2,.8,.2,1)}
+  .reveal.isVisible{opacity:1;transform:none}
+
+  /* stats */
+  .statGrid{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .statCell{padding:34px 28px;border-right:1px solid var(--line);position:relative}
+  .statCell:last-child{border-right:0}
+  .statCell strong{display:block;font:400 76px/1 var(--serif);letter-spacing:-.03em}
+  .statCell span{font-size:14px;color:var(--muted)}
+  .statCell::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:0;background:var(--accent);transition:width 1.4s cubic-bezier(.2,.8,.2,1)}
+  .isVisible .statCell::after{width:100%}
+
+  .promptPeek{margin-top:40px;display:grid;grid-template-columns:1fr 1.3fr;gap:40px;align-items:start}
+  .promptPeek blockquote{margin:0;font:italic 400 34px/1.15 var(--serif)}
+  .promptPeek blockquote cite{display:block;margin-top:14px;font:12px var(--mono);font-style:normal;color:var(--muted);letter-spacing:.08em}
+  .promptFile{background:var(--rail);border:1px solid var(--line);border-radius:12px;font:12.5px/1.75 var(--mono);color:var(--muted);overflow:hidden}
+  .promptFile header{display:flex;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line);color:var(--text)}
+  .promptFile ol{margin:0;padding:14px 16px 14px 44px;max-height:230px;overflow:hidden;mask-image:linear-gradient(#000 60%,transparent)}
+  .promptFile li::marker{color:var(--line)}
+
+  /* providers */
+  .providerGrid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+  .providerCard{position:relative;padding:28px;border:1px solid var(--line);border-radius:16px;background:var(--surface);overflow:hidden;transition:transform .35s,border-color .35s}
+  .providerCard::before{content:"";position:absolute;inset:-1px;background:radial-gradient(400px circle at var(--pointerX,50%) var(--pointerY,0%),color-mix(in srgb,var(--accent) 18%,transparent),transparent 45%);opacity:0;transition:opacity .3s;pointer-events:none}
+  .providerCard:hover{transform:translateY(-6px);border-color:color-mix(in srgb,var(--accent) 50%,var(--line))}
+  .providerCard:hover::before{opacity:1}
+  .providerMonogram{width:46px;height:46px;border-radius:12px;display:grid;place-items:center;font:600 16px var(--mono);background:var(--rail);border:1px solid var(--line);margin-bottom:22px}
+  .providerCard h3{font:400 30px/1.1 var(--serif);margin:0 0 8px}
+  .providerCard p{margin:0;color:var(--muted);font-size:15px}
+  .providerStatus{position:absolute;top:28px;right:28px;font:11px var(--mono);letter-spacing:.1em;color:var(--accent);display:flex;gap:6px;align-items:center}
+  .providerStatus::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 0 currentColor;animation:ping 2s infinite}
+  @keyframes ping{70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
+  .blockedRow{margin-top:18px;display:grid;grid-template-columns:auto 1fr;gap:24px;align-items:center;padding:22px 28px;border:1px dashed var(--line);border-radius:16px;color:var(--muted)}
+  .blockedNames{font:400 28px var(--serif);display:flex;gap:22px}
+  .blockedNames s{text-decoration-color:var(--danger);text-decoration-thickness:2px}
+
+  /* babysit */
+  .babysitGrid{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center}
+  .meterCard{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:28px}
+  .meterHead{display:flex;justify-content:space-between;font:12px var(--mono);color:var(--muted);margin-bottom:14px}
+  .meterHead b{color:var(--text);font-weight:500}
+  .meterBar{height:14px;border-radius:8px;background:var(--rail);overflow:hidden;border:1px solid var(--line)}
+  .meterFill{height:100%;width:100%;background:var(--accent);border-radius:8px;animation:creditCycle 9s cubic-bezier(.5,0,.5,1) infinite}
+  @keyframes creditCycle{0%{width:100%;background:var(--accent)}45%{width:0;background:var(--warn)}70%{width:0;background:var(--warn)}78%{width:100%;background:var(--accent)}100%{width:100%;background:var(--accent)}}
+  .meterSteps{list-style:none;margin:24px 0 0;padding:0;display:grid;gap:10px;font:13px var(--mono)}
+  .meterSteps li{display:flex;gap:12px;align-items:center;padding:10px 14px;border-radius:10px;background:var(--rail);opacity:.35;animation:stepGlow 9s infinite}
+  .meterSteps li:nth-child(2){animation-delay:2.6s}.meterSteps li:nth-child(3){animation-delay:4.2s}.meterSteps li:nth-child(4){animation-delay:6.6s}
+  .meterSteps i{font-style:normal;width:18px;text-align:center}
+  @keyframes stepGlow{0%,22%{opacity:1}30%,100%{opacity:.35}}
+  .featureList{display:grid;gap:26px;margin:0;padding:0;list-style:none}
+  .featureList h3{font:400 30px/1.1 var(--serif);margin:0 0 6px}
+  .featureList p{margin:0;color:var(--muted)}
+  .featureList kbd{font:12px var(--mono);padding:2px 7px;border:1px solid var(--line);border-radius:5px;background:var(--surface);color:var(--text)}
+
+  /* split UI */
+  .splitDemo{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px;border:1px solid var(--line);border-radius:20px;background:var(--rail);box-shadow:0 40px 120px -40px color-mix(in srgb,var(--accent) 25%,transparent)}
+  .splitColumn{display:grid;gap:12px;align-content:start}
+  .splitLabel{font:10px var(--mono);letter-spacing:.16em;color:var(--muted);padding:4px 4px 0}
+  .uiCard{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;font-size:14px}
+  .uiCard.isPrimary{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+  .uiTag{font:10px var(--mono);letter-spacing:.12em;color:var(--accent);margin-bottom:6px;display:block}
+  .uiStats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
+  .uiStats strong{display:block;font:400 34px/1 var(--serif)}
+  .uiStats small{font:10px var(--mono);color:var(--muted);letter-spacing:.1em}
+  .uiFeed{font:12px/1.9 var(--mono);color:var(--muted);height:150px;overflow:hidden;mask-image:linear-gradient(transparent,#000 30%)}
+  .uiFeedInner{animation:feedScroll 12s steps(8) infinite}
+  .uiFeed b{color:var(--accent);font-weight:400}
+  @keyframes feedScroll{to{transform:translateY(-50%)}}
+  .versus{display:flex;gap:16px;align-items:center;margin-top:26px;color:var(--muted);font-size:15px}
+  .versus s{text-decoration-color:var(--danger)}
+
+  /* cta */
+  .finale{padding:160px 0;text-align:center;position:relative;overflow:hidden}
+  .finale h2{font:400 clamp(60px,9vw,140px)/.9 var(--serif);letter-spacing:-.04em;margin:0 0 34px}
+  .finale h2 em{color:var(--accent)}
+  .finaleGlyph{position:absolute;inset:auto 0 -36% 0;font:400 46vw/1 Georgia,serif;color:var(--accent);opacity:.05;pointer-events:none;animation:breathe 8s ease-in-out infinite}
+  @keyframes breathe{50%{opacity:.09;transform:scale(1.03)}}
+  footer{padding:28px 0;border-top:1px solid var(--line);font:12px var(--mono);color:var(--muted)}
+  footer .wrap{display:flex;justify-content:space-between}
+  .toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,120px);background:var(--text);color:var(--bg);font:13px var(--mono);padding:10px 16px;border-radius:8px;transition:transform .4s cubic-bezier(.2,.8,.2,1.2);z-index:50}
+  .toast.isShown{transform:translate(-50%,0)}
+
+  @media (max-width:900px){.hero,.babysitGrid,.promptPeek,.splitDemo{grid-template-columns:1fr}.statGrid{grid-template-columns:1fr 1fr}.statCell:nth-child(2){border-right:0}.providerGrid{grid-template-columns:1fr}.sectionHead{grid-template-columns:1fr}.topLinks{display:none}.themeToggle{margin-left:auto}}
+  @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+</style>
+</head>
+<body>
+<nav class="topBar"><div class="wrap">
+  <a class="brand" href="#top"><span class="mark">∞</span>thinloop</a>
+  <div class="topLinks"><a href="#thin">Thin by design</a><a href="#providers">Providers</a><a href="#babysit">Babysit</a><a href="#split">Two columns</a></div>
+  <button class="themeToggle" id="themeToggle" type="button" aria-label="Toggle light and dark mode">◐</button>
+</div></nav>
+
+<main id="top">
+  <div class="wrap hero">
+    <div>
+      <span class="eyebrow">For developers on smaller subscriptions</span>
+      <h1><span class="line"><span>Make a small</span></span><span class="line"><span>plan go</span></span><span class="line"><span><em>the distance.</em></span></span></h1>
+      <p class="lede">thinloop is a lightweight Windows agent harness: a <strong>241-word system prompt</strong>, <strong>one shell tool</strong> and <strong>no MCP schemas</strong>. More of your Copilot, Codex or OpenCode Go allowance goes on actual work.</p>
+      <div class="ctaRow">
+        <button class="commandButton" type="button" data-copy="npx @wyattdave/thinloop web"><span><span class="prompt">&gt;</span> npx @wyattdave/thinloop web</span><span class="copyLabel">Copy</span></button>
+        <a class="ghostButton" href="#thin">See how it stays thin →</a>
+      </div>
+    </div>
+    <div class="loopStage" aria-hidden="true">
+      <svg viewBox="0 0 600 320">
+        <circle class="orbitRing" cx="300" cy="160" r="150"/>
+        <path id="loopPath" class="loopTrack" d="M300,160 C380,40 550,40 550,160 C550,280 380,280 300,160 C220,40 50,40 50,160 C50,280 220,280 300,160 Z"/>
+        <path class="loopDraw" pathLength="1" d="M300,160 C380,40 550,40 550,160 C550,280 380,280 300,160 C220,40 50,40 50,160 C50,280 220,280 300,160 Z"/>
+        <g id="loopTrail"></g>
+        <circle class="loopStationDot" cx="50" cy="160" r="6"/><text class="loopStation" x="50" y="200" text-anchor="middle">prompt</text>
+        <circle class="loopStationDot" cx="550" cy="160" r="6"/><text class="loopStation" x="550" y="200" text-anchor="middle">shell</text>
+        <circle class="loopStationDot" cx="425" cy="70" r="6"/><text class="loopStation" x="425" y="52" text-anchor="middle">model</text>
+        <circle class="loopStationDot" cx="175" cy="250" r="6"/><text class="loopStation" x="175" y="284" text-anchor="middle">result</text>
+        <text class="loopCenter" x="300" y="22" text-anchor="middle">one loop · one tool</text>
+      </svg>
+    </div>
+  </div>
+
+  <div class="marquee" aria-label="Supported subscriptions"><div class="marqueeTrack" id="marqueeTrack">
+    <span>GitHub Copilot</span><span>ChatGPT · Codex</span><span>OpenCode Go</span><span>Git Bash</span><span>One shell tool</span><span class="isStruck">MCP schemas</span><span>Scheduled prompts</span><span>Babysit</span>
+  </div></div>
+
+  <section class="block" id="thin"><div class="wrap">
+    <div class="sectionHead reveal"><span class="sectionNumber">01</span><div>
+      <span class="eyebrow">Inspired by Microsoft FreeHand</span>
+      <h2>The harness gets out of the model’s way.</h2>
+      <p>Big harnesses send thousands of tokens of instructions and tool schemas with every request. thinloop sends a short runtime description and one tool. The model uses the CLIs already on your machine, such as <code>gh</code>, <code>az</code>, <code>git</code> and <code>npm</code>, instead of MCP servers.</p>
+    </div></div>
+    <div class="statGrid reveal">
+      <div class="statCell"><strong data-count="241">0</strong><span>words in the system prompt</span></div>
+      <div class="statCell"><strong data-count="1">0</strong><span>tool: <code>shell</code></span></div>
+      <div class="statCell"><strong data-count="0">0</strong><span>MCP schemas in context</span></div>
+      <div class="statCell"><strong data-count="0">0</strong><span>words added by a blank instruction.md</span></div>
+    </div>
+    <div class="promptPeek reveal">
+      <blockquote>“Give the model a freehand.”<cite>FROM MICROSOFT/FREEHAND, THE IDEA BEHIND THINLOOP</cite></blockquote>
+      <div class="promptFile"><header><span>prompt.md</span><span>241 words</span></header><ol>
+        <li>Thinloop is a local Windows agent runtime with a conversational interface, a streaming inference provider, and one tool named shell.</li>
+        <li>The current workspace is {{workspace}}, the starting directory for each shell invocation…</li>
+        <li>The shell runs Git Bash on Windows under the signed-in user’s account; invoke Windows CLIs on PATH directly.</li>
+        <li>A shell request contains a script, a timeout in milliseconds, and an optional background flag…</li>
+        <li>Minimize round trips: combine independent read-only inspections into one shell script…</li>
+      </ol></div>
+    </div>
+  </div></section>
+
+  <section class="block" id="providers"><div class="wrap">
+    <div class="sectionHead reveal"><span class="sectionNumber">02</span><div>
+      <span class="eyebrow">Bring the plan you already pay for</span>
+      <h2>Three subscriptions, signed in directly.</h2>
+      <p>No API keys or per-token billing. Sign in with your existing subscription. The Usage tab shows the allowance that matters for each provider.</p>
+    </div></div>
+    <div class="providerGrid">
+      <article class="providerCard reveal"><span class="providerStatus">LIVE</span><div class="providerMonogram">GH</div><h3>GitHub Copilot</h3><p>Sign in with the GitHub CLI. If <code>gh</code> is missing, thinloop installs it per-user. The header shows your coding allowance.</p></article>
+      <article class="providerCard reveal"><span class="providerStatus">LIVE</span><div class="providerMonogram">CX</div><h3>ChatGPT · Codex</h3><p>Use your ChatGPT subscription through Codex sign-in. The header shows weekly usage.</p></article>
+      <article class="providerCard reveal"><span class="providerStatus">LIVE</span><div class="providerMonogram">OC</div><h3>OpenCode Go</h3><p>Use the low-cost OpenCode Go plan. The header shows your rolling window.</p></article>
+    </div>
+    <div class="blockedRow reveal"><div class="blockedNames"><s>Claude</s><s>Gemini</s></div><p style="margin:0">These subscriptions don’t allow third-party harnesses, so thinloop doesn’t offer them.</p></div>
+  </div></section>
+
+  <section class="block" id="babysit"><div class="wrap babysitGrid">
+    <div class="meterCard reveal" aria-hidden="true">
+      <div class="meterHead"><span>WEEKLY ALLOWANCE</span><b>Babysit: on</b></div>
+      <div class="meterBar"><div class="meterFill"></div></div>
+      <ol class="meterSteps">
+        <li><i>◷</i> 23:00 scheduled draft dispatched</li>
+        <li><i>▼</i> 01:42 allowance exhausted, turn saved</li>
+        <li><i>⏸</i> waiting for reset 05:00</li>
+        <li><i>↻</i> 05:00 re-queued and carried on</li>
+      </ol>
+    </div>
+    <div>
+      <div class="sectionHead reveal" style="grid-template-columns:1fr;margin-bottom:34px"><div>
+        <span class="eyebrow">03 · Schedule &amp; Babysit</span>
+        <h2>Credits run out. The work keeps going.</h2>
+      </div></div>
+      <ul class="featureList">
+        <li class="reveal"><h3>Schedule prompts</h3><p>Write a draft now and pick a time. The local server sends it while you sleep, commute or sit in meetings.</p></li>
+        <li class="reveal"><h3>Babysit</h3><p>When your allowance runs out mid-turn, thinloop saves the turn and re-queues it automatically when your allowance resets.</p></li>
+        <li class="reveal"><h3>Recovers on its own</h3><p>Dropped connections retry after 2, 8 and 30 seconds. After a crash, a checkpointed turn resumes in its original conversation. Use <kbd>/undo</kbd> to cancel a waiting retry.</p></li>
+      </ul>
+    </div>
+  </div></section>
+
+  <section class="block" id="split"><div class="wrap">
+    <div class="sectionHead reveal"><span class="sectionNumber">04</span><div>
+      <span class="eyebrow">A different way to watch an agent</span>
+      <h2>Two columns. Only what matters.</h2>
+      <p>Most chat UIs make you scroll a long transcript. thinloop’s split view shows your prompts on the left and live progress on the right: file totals, a work-in-progress feed and the answer.</p>
+    </div></div>
+    <div class="splitDemo reveal" aria-hidden="true">
+      <div class="splitColumn">
+        <span class="splitLabel">PROMPTS</span>
+        <div class="uiCard isPrimary"><span class="uiTag">MAIN PROMPT</span>Add dark mode to the settings page and remember the choice in localStorage.</div>
+        <div class="uiCard"><span class="uiTag" style="color:var(--info)">FOLLOW-UP</span>Use the existing CSS variables, no new colours.</div>
+        <div class="uiCard"><span class="uiTag" style="color:var(--info)">FOLLOW-UP</span>Run the settings tests when you’re done.</div>
+      </div>
+      <div class="splitColumn">
+        <span class="splitLabel">ACTIVITY &amp; RESPONSE</span>
+        <div class="uiCard uiStats"><div><strong style="color:var(--accent)">2</strong><small>ADDED</small></div><div><strong style="color:var(--info)">5</strong><small>EDITED</small></div><div><strong style="color:var(--danger)">0</strong><small>DELETED</small></div></div>
+        <div class="uiCard uiFeed"><div class="uiFeedInner">
+          <div><b>$</b> rg -n "data-theme" web/public</div><div><b>$</b> sed -n 1,40p style.css</div><div><b>✎</b> web/public/settings.js</div><div><b>✎</b> web/public/style.css</div><div><b>$</b> node --test test/settings.test.js</div><div><b>✓</b> 14 passed</div><div><b>$</b> git diff --stat</div><div><b>✓</b> done · 3m 12s</div>
+          <div><b>$</b> rg -n "data-theme" web/public</div><div><b>$</b> sed -n 1,40p style.css</div><div><b>✎</b> web/public/settings.js</div><div><b>✎</b> web/public/style.css</div><div><b>$</b> node --test test/settings.test.js</div><div><b>✓</b> 14 passed</div><div><b>$</b> git diff --stat</div><div><b>✓</b> done · 3m 12s</div>
+        </div></div>
+      </div>
+    </div>
+    <p class="versus reveal">Not <s>a wall of chat history</s>, just your prompts, totals and progress.</p>
+  </div></section>
+
+  <section class="finale">
+    <div class="finaleGlyph" aria-hidden="true">∞</div>
+    <div class="wrap reveal" style="position:relative">
+      <span class="eyebrow">Windows 10/11 · Node 24+</span>
+      <h2>Thin harness.<br><em>Full loop.</em></h2>
+      <button class="commandButton" type="button" data-copy="npx @wyattdave/thinloop web"><span><span class="prompt">&gt;</span> npx @wyattdave/thinloop web</span><span class="copyLabel">Copy</span></button>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap"><span>∞ thinloop · MIT</span><span>Mockup 01 · The Loop</span></div></footer>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+  const sThemeKey = 'thinloopTheme';
+  const eRoot = document.documentElement;
+  const eThemeToggle = document.getElementById('themeToggle');
+  const eToast = document.getElementById('toast');
+  const eLoopTrail = document.getElementById('loopTrail');
+  const eMarqueeTrack = document.getElementById('marqueeTrack');
+  let iToastTimer = 0;
+
+  const saveTheme = (sTheme) => {
+    try { localStorage.setItem(sThemeKey, sTheme); } catch (oError) { showToast('Theme changed, but this browser could not save it.'); }
+  };
+  const toggleTheme = () => {
+    const sNextTheme = eRoot.dataset.theme === 'light' ? 'dark' : 'light';
+    eRoot.dataset.theme = sNextTheme;
+    saveTheme(sNextTheme);
+  };
+  const showToast = (sMessage) => {
+    eToast.textContent = sMessage;
+    eToast.classList.add('isShown');
+    clearTimeout(iToastTimer);
+    iToastTimer = setTimeout(() => eToast.classList.remove('isShown'), 2200);
+  };
+  const copyCommand = async (eButton) => {
+    try {
+      await navigator.clipboard.writeText(eButton.dataset.copy);
+      showToast('Copied. Paste it into PowerShell.');
+    } catch (oError) {
+      showToast('Copy is blocked here. Select the command and copy it manually.');
+    }
+  };
+  const buildLoopTrail = (iDotCount) => {
+    const sNamespace = 'http://www.w3.org/2000/svg';
+    Array.from({ length: iDotCount }, (_, iIndex) => iIndex).forEach((iIndex) => {
+      const eDot = document.createElementNS(sNamespace, 'circle');
+      const eMotion = document.createElementNS(sNamespace, 'animateMotion');
+      const eMotionPath = document.createElementNS(sNamespace, 'mpath');
+      eDot.setAttribute('class', 'loopDot');
+      eDot.setAttribute('r', String(7 - iIndex * 0.5));
+      eDot.setAttribute('opacity', String(1 - iIndex * 0.1));
+      eMotion.setAttribute('dur', '6s');
+      eMotion.setAttribute('repeatCount', 'indefinite');
+      eMotion.setAttribute('begin', `${-iIndex * 0.06}s`);
+      eMotionPath.setAttribute('href', '#loopPath');
+      eMotion.appendChild(eMotionPath);
+      eDot.appendChild(eMotion);
+      eLoopTrail.appendChild(eDot);
+    });
+  };
+  const duplicateMarquee = () => { eMarqueeTrack.innerHTML += eMarqueeTrack.innerHTML; };
+  const animateCount = (eNumber) => {
+    const iTarget = Number(eNumber.dataset.count);
+    const iDuration = 1400;
+    const iStart = performance.now();
+    const stepCount = (iNow) => {
+      const iProgress = Math.min((iNow - iStart) / iDuration, 1);
+      const iEased = 1 - Math.pow(1 - iProgress, 3);
+      eNumber.textContent = String(Math.round(iTarget * iEased));
+      if (iProgress < 1) requestAnimationFrame(stepCount);
+    };
+    requestAnimationFrame(stepCount);
+  };
+  const handleReveal = (aEntries, oObserver) => {
+    aEntries.filter((oEntry) => oEntry.isIntersecting).forEach((oEntry) => {
+      oEntry.target.classList.add('isVisible');
+      oEntry.target.querySelectorAll('[data-count]').forEach(animateCount);
+      oObserver.unobserve(oEntry.target);
+    });
+  };
+  const trackPointer = (oEvent) => {
+    const eCard = oEvent.currentTarget;
+    const oRect = eCard.getBoundingClientRect();
+    eCard.style.setProperty('--pointerX', `${oEvent.clientX - oRect.left}px`);
+    eCard.style.setProperty('--pointerY', `${oEvent.clientY - oRect.top}px`);
+  };
+
+  const oRevealObserver = new IntersectionObserver(handleReveal, { threshold: 0.18 });
+  document.querySelectorAll('.reveal').forEach((eElement) => oRevealObserver.observe(eElement));
+  document.querySelectorAll('[data-copy]').forEach((eButton) => eButton.addEventListener('click', () => copyCommand(eButton)));
+  document.querySelectorAll('.providerCard').forEach((eCard) => eCard.addEventListener('pointermove', trackPointer));
+  eThemeToggle.addEventListener('click', toggleTheme);
+  buildLoopTrail(8);
+  duplicateMarquee();
+</script>
+</body>
+</html>
