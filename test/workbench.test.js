@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -27,6 +27,20 @@ test('source control stages a literal filename and switches existing local branc
   await call('branch', { branch: 'review' });
   assert.equal((await call('source-control')).current, 'review');
   await assert.rejects(call('branch', { branch: 'unknown' }), /local branch/);
+});
+
+test('open in editor and open folder validate the chosen path', async t => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'thinloop-open-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const cwd = path.join(temp, 'project');
+  const outside = path.join(temp, 'outside');
+  await mkdir(cwd, { recursive: true });
+  await mkdir(outside, { recursive: true });
+  await writeFile(path.join(cwd, 'notes.txt'), 'notes');
+  await writeFile(path.join(outside, 'secret.txt'), 'secret');
+  const call = (action, fields = {}) => workspaceAction(cwd, { action, ...fields });
+  await assert.rejects(call('open-folder', { file: path.join(outside, 'secret.txt') }), /outside this project/);
+  await assert.rejects(call('editor', { file: '.' }), /Choose a file first/);
 });
 
 test('allowance formats distinguish zero, unknown and reset times', () => {

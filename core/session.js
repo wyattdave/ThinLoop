@@ -69,6 +69,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
   }
   return {
     directory: sDirectory, workspace: sWorkspace, started: iStarted, read, append, activeTurn,
+    remove: () => exclusive(() => rm(sDirectory, { recursive: true })),
     saveSelection: selection => save({ workspace: sWorkspace, started: iStarted, selection }, path.join(sDirectory, 'workspace.json')),
     cancelRetry: id => exclusive(async () => {
       const marker = await activeTurn();

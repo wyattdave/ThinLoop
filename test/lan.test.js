@@ -30,7 +30,9 @@ test('LAN pairing, expiry, access gates, live revocation and shutdown', { skip: 
   const { url: remote } = await manage('lan-enable');
   assert.notEqual(new URL(remote).hostname, '127.0.0.1');
   assert.equal((await fetch(remote, { redirect: 'manual' })).headers.get('location'), '/pair');
-  assert.match(await (await fetch(`${remote}/pair`)).text(), /<form/);
+  const form = await fetch(`${remote}/pair`);
+  assert.equal(form.status, 200);
+  assert.match(await form.text(), /<form/); // The themed pairing page renders for manual entry.
   for (const route of ['/events', '/app.js', '/api']) {
     assert.equal((await fetch(remote + route, { headers: { 'X-Forwarded-For': '127.0.0.1' } })).status, 401);
   }
@@ -39,19 +41,30 @@ test('LAN pairing, expiry, access gates, live revocation and shutdown', { skip: 
   const expired = await manage('lan-pair');
   assert.equal(expired.expires - Date.now(), 300000);
   t.mock.timers.tick(300000);
-  assert.equal((await fetch(expired.url)).status, 401);
+  // GET never redeems (QR-scanner previews are harmless), so an expired code's
+  // POST is what surfaces the themed retry page.
+  const expiredPage = await (await fetch(expired.url)).text();
+  assert.match(expiredPage, /<form/);
+  assert.doesNotMatch(expiredPage, /Invalid or expired/);
+  assert.match(await (await fetch(`${remote}/pair`, { method: 'POST', body: new URLSearchParams({ code: expired.code }) })).text(), /expired/i);
   const pair = await manage('lan-pair');
   assert.equal(pair.svg, await QRCode.toString(pair.url, { type: 'svg', margin: 4 }));
   assert.match(pair.svg, /shape-rendering="crispEdges"/);
-  const results = await Promise.all([1, 2].map(() => fetch(pair.url, { redirect: 'manual' })));
-  assert.deepEqual(results.map(r => r.status).sort(), [303, 401]);
-  const setCookie = results.find(r => r.status === 303).headers.get('set-cookie');
+  // The scanner's preview GET must not consume the code: it still redeems after.
+  const preview = await fetch(pair.url, { redirect: 'manual' });
+  assert.equal(preview.status, 200);
+  assert.match(await preview.text(), /<form/);
+  const redeemed = await fetch(`${remote}/pair`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ code: pair.code }) });
+  assert.equal(redeemed.status, 303);
+  const setCookie = redeemed.headers.get('set-cookie');
   assert.match(setCookie, /HttpOnly; SameSite=Strict; Path=\//);
   const cookie = setCookie.split(';')[0];
   const token = cookie.split('=')[1];
   const [device] = JSON.parse(await readFile(path.join(home, 'devices.json'), 'utf8'));
   assert.equal(device.hash, createHash('sha256').update(token).digest('hex'));
   assert.ok(!JSON.stringify(device).includes(token));
+  // The same code cannot redeem twice.
+  assert.match(await (await fetch(`${remote}/pair`, { method: 'POST', body: new URLSearchParams({ code: pair.code }) })).text(), /expired/i);
   assert.equal((await post(remote, 'state', {}, cookie)).status, 200);
   assert.equal((await post(remote, 'lan-pair', {}, cookie)).status, 403);
   const stream = await fetch(`${remote}/events`, { headers: { cookie } });
@@ -60,9 +73,10 @@ test('LAN pairing, expiry, access gates, live revocation and shutdown', { skip: 
   await manage('lan-revoke', { deviceId: device.id });
   await assert.rejects(reader.read());
   assert.equal((await post(remote, 'state', {}, cookie)).status, 401);
+  // Manual form entry still pairs after a revocation, returning to the app.
   const manual = await manage('lan-pair');
-  const redeemed = await fetch(`${remote}/pair`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ code: manual.code }) });
-  assert.equal(redeemed.status, 303);
+  const redeemed2 = await fetch(`${remote}/pair`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ code: manual.code }) });
+  assert.equal(redeemed2.status, 303);
   assert.equal((await manage('lan-disable')).enabled, false);
   assert.deepEqual(JSON.parse(await readFile(path.join(home, 'devices.json'))), []);
   await assert.rejects(fetch(`${remote}/pair`));

@@ -366,9 +366,10 @@ test('app launcher prefers --app windows and falls back to the default browser',
   };
   assert.equal(await openAppWindow('http://127.0.0.1:9/#token', { start: okStart, browser: 'edge' }), 'edge-app');
   assert.match(aRuns[0][0], /msedge\.exe$/);
-  assert.deepEqual(aRuns[0][1], ['--app=http://127.0.0.1:9/#token']);
+  assert.deepEqual(aRuns[0][1], ['--app=http://127.0.0.1:9/#token', '--start-maximized']);
   assert.equal(await openAppWindow('http://127.0.0.1:9/#token', { start: okStart, browser: 'chrome' }), 'chrome-app');
   assert.match(aRuns[1][0], /chrome\.exe$/);
+  assert.deepEqual(aRuns[1][1], aRuns[0][1]);
   const aMissing = [];
   const missingStart = (sExe, aArgs) => {
     aMissing.push([sExe, aArgs]);
@@ -640,6 +641,50 @@ test('a second shortcut opens the owning workbench', { skip: process.platform !=
   await launchWorkbench(home, async () => ({ server, url: 'private-url' }), (url, { browser }) => windows.push([url, browser]));
   await launchWorkbench(home, () => assert.fail('started a second server'), () => assert.fail('wrong owner'), 'chrome');
   assert.deepEqual(windows, [['private-url', 'edge'], ['private-url', 'chrome']]);
+});
+
+test('only idle archived conversations can be deleted and their drafts are removed', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-archive-delete-'));
+  const turn = Promise.withResolvers();
+  const provider = { async *stream() { await turn.promise; yield { textDelta: 'Done' }; } };
+  const { url, server } = await startWeb({ port: 0, cwd: home, home, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => {
+    turn.resolve();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(home, { recursive: true, force: true });
+  });
+  async function call(action, fields = {}) {
+    const response = await fetch(new URL('/api', url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: home, task: 'Test archive deletion', ...fields }) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  }
+  const { id } = await call('send', { babysit: true });
+  await assert.rejects(call('delete-conversation', { id }), /archive the conversation/i);
+  await call('archive', { id });
+  await assert.rejects(call('delete-conversation', { id }), /wait for the conversation/i);
+  turn.resolve();
+  for (let i = 0; i < 100 && (await call('detail', { id })).busy; i++) await delay(50);
+  await call('unarchive', { id });
+  assert.equal((await call('detail', { id })).archived, false);
+  const draft = await call('draft', { id, runAt: Date.now() + 60_000 });
+  assert.equal(draft.created, draft.updated);
+  await delay(20);
+  const edited = await call('draft', { id, key: draft.key, runAt: Date.now() + 120_000 });
+  assert.equal(edited.created, draft.created);
+  assert.ok(edited.updated > draft.updated);
+  const keep = await call('draft');
+  await call('archive', { id });
+  assert.deepEqual(await call('delete-conversation', { id }), { deleted: true });
+  await assert.rejects(stat(path.join(home, 'sessions', id)), { code: 'ENOENT' });
+  const state = await call('state');
+  assert.deepEqual(state.chats, []);
+  assert.deepEqual(state.drafts.map(draft => draft.key), [keep.key]);
+  const saved = JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8'));
+  assert.deepEqual(saved.archived, []);
+  assert.equal(Object.hasOwn(saved.babysit, id), false);
 });
 
 test('running a saved draft consumes just that key and restores its conversation to Inbox', async t => {

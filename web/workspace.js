@@ -37,9 +37,12 @@ export async function workspaceIndex(sRoot, iLimit = 4000) {
 async function openInEditor(sPath) {
   const aCandidates = ['LOCALAPPDATA', 'ProgramFiles', 'ProgramFiles(x86)']
     .flatMap(sKey => process.env[sKey] ? [path.join(process.env[sKey], 'Microsoft VS Code', 'Code.exe')] : []);
+  const aExist = [];
   for (const sCode of aCandidates) {
+    try { await stat(sCode); aExist.push(sCode); } catch { /* Keep the installed locations. */ }
+  }
+  for (const sCode of aExist.length ? aExist : [aCandidates[0]].filter(Boolean)) {
     try {
-      await stat(sCode);
       const oChild = spawn(sCode, [sPath], { detached: true, stdio: 'ignore' });
       await once(oChild, 'spawn');
       oChild.unref();
@@ -52,8 +55,15 @@ async function openInEditor(sPath) {
   return 'Notepad';
 }
 
+// Open the folder holding the file in Windows Explorer, selecting the file when one is chosen.
+async function openInExplorer(sPath, bFile) {
+  const oChild = spawn(path.join(process.env.SystemRoot, 'explorer.exe'), bFile ? ['/select,', sPath] : [sPath], { detached: true, stdio: 'ignore' });
+  await once(oChild, 'spawn');
+  oChild.unref();
+}
+
 export async function workspaceAction(sRoot, { action, file = '', message, branch }) {
-  if (['files', 'file', 'editor'].includes(action)) {
+  if (['files', 'file', 'editor', 'open-folder'].includes(action)) {
     const sPath = await realpath(path.resolve(sRoot, file));
     if (!containsPath(sRoot, sPath)) throw new Error('Path is outside this project.');
     if (action === 'files') {
@@ -61,7 +71,13 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
         .map(o => ({ name: o.name, directory: o.isDirectory(), file: path.relative(sRoot, path.join(sPath, o.name)) }))
         .sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
     }
-    if (!(await stat(sPath)).isFile()) throw new Error('Choose a file first.');
+    const oStat = await stat(sPath);
+    if (action === 'open-folder') {
+      if (!oStat.isFile() && !oStat.isDirectory()) throw new Error('Choose a file or folder first.');
+      await openInExplorer(sPath, oStat.isFile());
+      return `Opened ${path.basename(sPath)} in Explorer.`;
+    }
+    if (!oStat.isFile()) throw new Error('Choose a file first.');
     if (action === 'editor') return `Opened in ${await openInEditor(sPath)}.`;
     const oFile = await open(sPath);
     try {

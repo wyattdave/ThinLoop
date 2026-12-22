@@ -71,7 +71,40 @@ function markChatSeen(oRow) {
   oSeenCompleted[oRow.id] = iMark;
   saveSeenCompleted();
 }
-function isSplitView() { return localStorage.getItem('thinloop.splitView') === 'true'; }
+const oNarrow = matchMedia('(max-width:950px)');
+function isSplitView() { return !oNarrow.matches && localStorage.getItem('thinloop.splitView') === 'true'; }
+function setMobileView(sView) { document.body.dataset.mobileView = sView; }
+function closePanel() {
+  iPanelVersion++;
+  byId('panel').hidden = true;
+  byId('sideToggle').setAttribute('aria-expanded', 'false');
+  setMobileView('chat');
+}
+function showMobileChat() {
+  if (oNarrow.matches) closePanel();
+}
+function setMenuCollapsed(bCollapsed) {
+  byId('sidebar').classList.toggle('collapsed', bCollapsed);
+  const eToggle = byId('collapseMenu');
+  eToggle.setAttribute('aria-expanded', String(!bCollapsed));
+  eToggle.title = bCollapsed ? 'Expand menu' : 'Collapse menu';
+  eToggle.setAttribute('aria-label', eToggle.title);
+  eToggle.textContent = bCollapsed ? '»' : '«';
+}
+setMenuCollapsed(localStorage.getItem('thinloop.menuCollapsed') === 'true');
+byId('collapseMenu').onclick = () => {
+  const bCollapsed = !byId('sidebar').classList.contains('collapsed');
+  setMenuCollapsed(bCollapsed);
+  localStorage.setItem('thinloop.menuCollapsed', String(bCollapsed));
+};
+byId('openMenu').onclick = () => { setMobileView('menu'); byId('closeMenu').focus(); };
+byId('closeMenu').onclick = () => { setMobileView('chat'); byId('openMenu').focus(); };
+oNarrow.addEventListener('change', () => {
+  setMobileView(byId('panel').hidden ? 'chat' : 'panel');
+  layout();
+  if (isSplitView()) { renderSplitView(); void refreshSplitFileStats(); }
+  if (bSettings) void renderSettings();
+});
 let sTab = 'Changes';
 let sFolder = '';
 let sFile = '';
@@ -482,7 +515,11 @@ function renderIndex() {
   byId('project').title = sProject ? `Project: ${sProject} (click to change)` : 'Choose project…';
   byId('settings').setAttribute('aria-current', String(bSettings));
   renderPicker();
-  if (!bSettings) byId('crumb').textContent = [basename(sProject), oState.chats.find(o => o.id === sId)?.title || 'New conversation'].filter(Boolean).join('  /  ');
+  if (!bSettings) setCrumb([basename(sProject), oState.chats.find(o => o.id === sId)?.title || 'New conversation'].filter(Boolean).join('  /  '));
+}
+function setCrumb(sText) {
+  const eCrumb = byId('crumb');
+  eCrumb.textContent = eCrumb.title = sText;
 }
 let iStateRequest = 0;
 let iRenderedState = 0;
@@ -491,7 +528,11 @@ async function index() {
   const state = await api('state');
   if (iRequest < iRenderedState) return;
   iRenderedState = iRequest;
+  const bUpdateChanged = oState.installedVersion !== state.installedVersion || oState.update?.latest !== state.update?.latest ||
+    oState.update?.upToDate !== state.update?.upToDate;
   oState = state;
+  if (bSettings && bUpdateChanged && !bInstallingUpdate) renderUpdateCard();
+  if (sId && !oState.chats.some(o => o.id === sId)) await reset(sProject, false);
   if (!bSeenInitialized) {
     for (const oRow of oState.chats) {
       if (oRow.status === 'Completed') oSeenCompleted[oRow.id] = Number(oRow.updated || Date.now());
@@ -523,7 +564,7 @@ function layout() {
   byId('canvas').hidden = bSettings || !byId('diffView').hidden;
   byId('settingsView').hidden = !bSettings;
   byId('back').hidden = !bSettings;
-  if (bSettings) byId('crumb').textContent = 'Settings';
+  if (bSettings) setCrumb('Settings');
   const bSplit = isSplitView() && Boolean(sId);
   byId('welcome').hidden = Boolean(sId);
   byId('thread').hidden = bSplit || (!sId && !byId('thread').childElementCount);
@@ -597,8 +638,9 @@ function renderQueue() {
 }
 async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
+  showMobileChat();
   closeDiff(); byId('setup').checked = false;
-  draftKey = ''; draftRunAt = null; byId('babysit').checked = false;
+  draftKey = ''; draftRunAt = null; renderScheduleButton(); byId('babysit').checked = false;
   if (sProject !== sNew) byId('terminal').hidden = true;
   sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear(); sProject = sNew; sFile = ''; sFolder = '';
   byId('meter').textContent = ''; byId('thread').replaceChildren();
@@ -1439,6 +1481,7 @@ async function selectChat(id, save = true) {
   const oChat = oState.chats.find(o => o.id === id);
   if (!oChat) return;
   if (save) await autosave();
+  showMobileChat();
   draftKey = ''; draftRunAt = null; byId('task').value = oChatNotes[id] || ''; aAttachments = []; renderAttachments(); closePicker();
   byId('babysit').checked = Boolean(oChat.babysit);
   closeDialog();
@@ -1582,14 +1625,14 @@ async function applyPickerTrigger() {
       { name: 'theme', description: 'dark · light · system' },
       { name: 'context', description: 'Show the full session context' },
       { name: 'undo', description: 'Restore the previous conversation state' },
-      { name: 'skills', description: 'List active skills' },
+      { name: 'skills', description: 'List every skill (Enter) and open Skills settings (Ctrl+Enter)' },
       { name: 'mcp', description: 'List configured MCP prompts' },
       { name: 'clear', description: 'Start a new conversation' },
       { name: 'quit', description: 'Start a new conversation' }
     ];
     const bAtStart = oTrigger.at === 0 || /^\s*$/.test(byId('task').value.slice(0, oTrigger.at));
-    const aPool = bAtStart ? [...skills, ...aBuiltin] : skills;
-    oPick.items = oPick.word ? scoreItems(aPool, oPick.word) : (bAtStart ? [...scoreItems(skills, ''), ...aBuiltin] : scoreItems(skills, ''));
+    const aPool = bAtStart ? [...skills, ...aBuiltin] : skills.filter(oSkill => !oSkill.command);
+    oPick.items = oPick.word ? scoreItems(aPool, oPick.word) : (bAtStart ? [...scoreItems(skills, ''), ...aBuiltin] : scoreItems(aPool, ''));
   }
   if (!oPick.items.length) { closePicker(); return; }
   oPick.index = 0;
@@ -1914,9 +1957,9 @@ function scheduledTime(runAt) {
   return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
 function draftButton(draft) {
-  const prefix = draft.runAt ? `◷ ${scheduledTime(draft.runAt)}` : '✎ Draft';
+  const prefix = draft.runAt ? `◷ Scheduled ${scheduledTime(draft.runAt)}` : '✎ Draft';
   const main = button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
-    if (draftKey === draft.key) { closeDialog(); byId('task').focus(); return; }
+    if (draftKey === draft.key) { closeDialog(); showMobileChat(); byId('task').focus(); return; }
     await autosave();
     if (draft.id) await selectChat(draft.id, false); else await reset(draft.project, false);
     byId('setup').checked = Boolean(draft.setup);
@@ -2039,16 +2082,25 @@ function mailbox(folder) {
     item.title = `${row.project}\n${subject}\n${status}`;
     item.setAttribute('aria-current', String(isDraft ? draftKey === row.key : sId === row.id));
     const avatar = providerAvatar(isDraft ? row : row.selection);
-    const date = new Date(row.runAt || row.updated);
+    const date = new Date(isDraft ? row.created ?? row.updated : row.updated);
     const time = element('time');
+    time.className = 'mailCreated';
     if (Number.isFinite(+date)) {
       time.dateTime = date.toISOString();
       time.title = date.toLocaleString();
-      time.textContent = row.runAt ? scheduledTime(row.runAt) : date.toDateString() === new Date().toDateString() ?
+      time.textContent = date.toDateString() === new Date().toDateString() ?
         date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
+    const eStatus = element('small', status);
+    if (isDraft && row.runAt && !row.error) {
+      const eRunAt = element('time', scheduledTime(row.runAt));
+      eRunAt.dateTime = new Date(row.runAt).toISOString();
+      eRunAt.title = new Date(row.runAt).toLocaleString();
+      eStatus.append(' ', eRunAt);
+      item.title += ` ${eRunAt.textContent}`;
+    }
     (isDraft ? main.querySelector('.mailMain') : main)
-      ?.replaceChildren(element('strong', sender), element('b', subject), element('small', status));
+      .replaceChildren(element('strong', sender), element('b', subject), eStatus);
     item.append(avatar, main, time);
     if (!isDraft) {
       const bRestore = folder === 'Archive';
@@ -2063,7 +2115,16 @@ function mailbox(folder) {
         action.title = 'Start a new conversation in this project before restoring';
       }
       action.setAttribute('aria-label', action.title);
-      item.append(action);
+      if (bRestore) {
+        const actions = element('div');
+        actions.className = 'mailActions';
+        const remove = button('🗑', () => confirmDeleteConversation(row));
+        remove.className = 'mailAction danger';
+        remove.title = 'Delete archived conversation';
+        remove.setAttribute('aria-label', remove.title);
+        actions.append(action, remove);
+        item.append(actions);
+      } else item.append(action);
     }
     return item;
   }));
@@ -2071,6 +2132,23 @@ function mailbox(folder) {
     folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.'), { className: 'empty' }));
 }
 for (const tab of byId('mailFolders').children) tab.onclick = () => mailbox(tab.textContent);
+
+function confirmDeleteConversation(row) {
+  const remove = button('Delete permanently', async () => {
+    remove.disabled = true;
+    try { await api('delete-conversation', { id: row.id }); }
+    finally { remove.disabled = false; }
+    clearChatInput(row.id);
+    if (aPins.delete(row.id)) localStorage.setItem('thinloop.pins', JSON.stringify([...aPins]));
+    closeDialog();
+    await index();
+    notice('Conversation deleted.');
+  });
+  remove.className = 'danger';
+  dialog('Delete archived conversation?',
+    element('p', 'This permanently deletes the transcript and any saved drafts for this conversation. Project files are not affected.'),
+    element('strong', row.title), button('Cancel', closeDialog), remove);
+}
 
 // ---- Settings page ----
 function section(sTitle, ...aChildren) {
@@ -2089,7 +2167,8 @@ function field(sLabel, eInput) {
 function openSettings() {
   closeDiff();
   closeDialog();
-  byId('terminal').hidden = true; // Settings replaces the conversation view; the panel should not linger.
+  closePanel();
+  byId('terminal').hidden = true;
   bSettings = true;
   sModelsProvider ||= currentProfile()?.id ?? '';
   layout(); renderIndex(); void renderSettings();
@@ -2226,36 +2305,52 @@ function goApiKeyDialog(bOpenKeysPage = false) {
     button('Open the key page', () => window.open(oState.opencodeGoKeysUrl, '_blank', 'noopener,noreferrer')), eError, eSave);
   eKey.focus();
 }
-function updateCard() {
-  const oUpdate = oState.update;
-  // The card exists only when a newer version is actually available.
-  if (!oUpdate || oUpdate.upToDate !== false) return null;
-  const eRow = element('div');
-  eRow.className = 'row';
-  if (oState.installedVersion) eRow.append(element('span', `Installed ${oState.installedVersion}`));
-  else if (oUpdate.install === 'global' && canManageServer()) {
-    const eUpdate = button(`Update to ${oUpdate.latest}`, async () => {
-      eUpdate.disabled = true;
-      eUpdate.textContent = 'Updating…';
-      try {
-        const oResult = await api('update-app');
-        notice(oResult.note);
-        eUpdate.textContent = 'Updated — restart thinloop';
-      } catch (oError) {
-        eUpdate.disabled = false;
-        eUpdate.textContent = `Update to ${oUpdate.latest}`;
-        throw oError;
-      }
-    });
-    eRow.append(eUpdate);
-  }
-  if (canManageServer()) eRow.append(button('Restart Thinloop', () => confirmLifecycle(true)));
-  const eLink = element('a', 'View versions on npm');
-  eLink.href = oUpdate.npmUrl;
+function externalLink(sLabel, sUrl) {
+  const eLink = element('a', sLabel);
+  eLink.href = sUrl;
   eLink.target = '_blank';
   eLink.rel = 'noopener noreferrer';
-  return section('Update', element('p', `Current ${oUpdate.current} → available ${oUpdate.latest}.` +
-    (oUpdate.install === 'npx' ? ' npx runs always fetch the latest: relaunch with npx @wyattdave/thinloop@latest web.' : '')), eRow, eLink);
+  return eLink;
+}
+let bInstallingUpdate = false;
+function renderUpdateCard() {
+  const eCurrent = byId('updateCard');
+  if (eCurrent) eCurrent.replaceWith(updateCard());
+}
+function updateCard() {
+  const oUpdate = oState.update;
+  const sInstalled = oState.installedVersion;
+  const eCard = section('Update');
+  eCard.id = 'updateCard';
+  eCard.hidden = !sInstalled && oUpdate?.upToDate !== false;
+  if (eCard.hidden) return eCard;
+  const eRow = element('div');
+  eRow.className = 'row';
+  if (sInstalled) {
+    eRow.append(element('span', `Installed ${sInstalled}`));
+    if (canManageServer()) eRow.append(button('Restart Thinloop', () => confirmLifecycle(true)));
+  } else if (oUpdate.install === 'global' && canManageServer()) {
+    const eUpdate = button(bInstallingUpdate ? 'Updating…' : `Update to ${oUpdate.latest}`, async () => {
+      if (bInstallingUpdate) return;
+      bInstallingUpdate = true;
+      renderUpdateCard();
+      try {
+        const oResult = await api('update-app');
+        oState.installedVersion = oResult.latest;
+        notice(oResult.note);
+      } finally {
+        bInstallingUpdate = false;
+        renderUpdateCard();
+      }
+    });
+    eUpdate.disabled = bInstallingUpdate;
+    eRow.append(eUpdate);
+  }
+  eCard.append(element('p', sInstalled ? 'Restart Thinloop to use the installed update.' :
+    `Current ${oUpdate.current} → available ${oUpdate.latest}.` +
+    (oUpdate.install === 'npx' ? ' Relaunch with npx @wyattdave/thinloop@latest web to update.' : '')), eRow);
+  if (oUpdate?.npmUrl) eCard.append(externalLink('View versions on npm', oUpdate.npmUrl));
+  return eCard;
 }
 function shellCard() {
   // Nothing to configure while Git Bash is active: the card (and its
@@ -2415,7 +2510,7 @@ function instructionsCard() {
   eRow.className = 'row';
   eRow.append(eSave);
   return section('Instructions',
-    element('p', 'Appended after the system prompt from instruction.md. Code standards apply to every prompt; Setup is included only on the first turn when the Setup checkbox next to the project picker is ticked.'),
+    element('p', 'Appended after the system prompt from instruction.md. Both sections start blank, so nothing reaches the model until you add it. Code standards apply to every prompt; Setup is included only on the first turn when the Setup checkbox next to the project picker is ticked.'),
     eFile,
     field('Code standards (all prompts)', eStandards),
     field('Setup (new projects only)', eSetup),
@@ -2452,7 +2547,7 @@ function skillsCard() {
   eBody.textContent = 'Loading skills…';
   const eEditor = element('div');
   eEditor.id = 'skillEditor';
-  return section('Skills', element('p', 'The model sees top-level skills first. Set a parent to reveal a child skill when its parent is read.'), eTools, eTrust, eBody, eEditor);
+  return section('Skills', element('p', 'The model sees top-level skills first. A child skill stays hidden until its parent is invoked or read; a manual skill is attached only when you send /skill-name.'), eTools, eTrust, eBody, eEditor);
 }
 function skillTrustRow() {
   const eTrust = byId('skillTrust');
@@ -2484,6 +2579,7 @@ function renderSkills() {
     const eText = element('div');
     const eTitle = element('strong', oSkill.name);
     eTitle.append(Object.assign(element('span', oSkill.scope === 'global' ? 'Global' : 'Project'), { className: 'badge' }));
+    if (oSkill.mode === 'manual') eTitle.append(Object.assign(element('span', 'Manual'), { className: 'badge' }));
     if (oSkill.parent) eTitle.append(element('small', ` · Child of ${oSkill.parent}`));
     eText.append(eTitle, element('div', oSkill.description), element('small', oSkill.file));
     const preview = element('details');
@@ -2494,7 +2590,7 @@ function renderSkills() {
     eActions.className = 'row';
     if (oSkill.editable) {
       eActions.append(button('Edit', () => {
-        oSkillDraft = { file: oSkill.file, parent: oSkill.parent, scope: oSkill.scope, name: oSkill.name, description: oSkill.description, body: splitSkillBody(oSkill.content) };
+        oSkillDraft = { file: oSkill.file, parent: oSkill.parent, scope: oSkill.scope, name: oSkill.name, description: oSkill.description, body: splitSkillBody(oSkill.content), mode: oSkill.mode };
         renderSkills();
       }));
       const eDelete = button('Delete', async () => {
@@ -2530,6 +2626,11 @@ function renderSkillEditor() {
     parent.add(new Option(`${oSkillDraft.parent} (missing)`, oSkillDraft.parent));
   }
   parent.value = oSkillDraft.parent || '';
+  const mode = element('select');
+  mode.add(new Option('Normal — advertised to the model', ''));
+  mode.add(new Option('One-shot — attached once via /', 'once'));
+  mode.add(new Option('Manual — attached only via /', 'manual'));
+  mode.value = oSkillDraft.mode || '';
   const eName = input('text', oSkillDraft.name);
   eName.placeholder = 'lowercase-with-hyphens';
   eName.disabled = !bNew;
@@ -2545,14 +2646,14 @@ function renderSkillEditor() {
   eButtons.className = 'row';
   eButtons.append(button(bNew ? 'Create skill' : 'Save skill', async () => {
     await api('skills-save', { file: oSkillDraft.file, scope: byId('skillScope').value, name: oSkillDraft.name,
-      parent: parent.value, description: oSkillDraft.description, body: oSkillDraft.body });
+      parent: parent.value, mode: mode.value, description: oSkillDraft.description, body: oSkillDraft.body });
     oPickerCache.clear();
     notice(bNew ? 'Skill created.' : 'Skill saved.');
     oSkillDraft = null;
     renderSettings();
   }), button('Cancel', () => { oSkillDraft = null; renderSkills(); }));
   eEditor.append(element('h3', bNew ? 'New skill' : `Edit "${oSkillDraft.name}"`),
-    field('Name', eName), field('Parent skill', parent), field('Description', eDescription), field('Instructions (Markdown)', eBody), eButtons);
+    field('Name', eName), field('Parent skill', parent), field('Mode', mode), field('Description', eDescription), field('Instructions (Markdown)', eBody), eButtons);
   if (bNew && !oSkillDraft.name) eName.focus();
 }
 function remoteCard() {
@@ -2640,6 +2741,10 @@ async function renderSettings() {
     eCheckUpdate,
     button('Show system prompt', async () => dialog('System prompt', element('pre', (await api('system-prompt', { setup: !sId && byId('setup').checked })).prompt))));
   if (canManageServer()) eAbout.append(button('Restart Thinloop', () => confirmLifecycle(true)));
+  const eAboutLinks = element('div');
+  eAboutLinks.className = 'row';
+  eAboutLinks.append(externalLink('powerdevbox.com', 'https://powerdevbox.com'), externalLink('wyattdave.com', 'https://wyattdave.com'));
+  eAbout.append(eAboutLinks);
   const center = input('checkbox');
   center.checked = localStorage.getItem('thinloop.center') === 'true';
   center.onchange = () => { localStorage.setItem('thinloop.center', String(center.checked)); byId('canvas').classList.toggle('centerFocus', center.checked); };
@@ -2656,7 +2761,7 @@ async function renderSettings() {
     if (split.checked) { renderSplitView(); void refreshSplitFileStats(); }
   };
   const eSplit = element('label');
-  eSplit.className = 'inlineCheck';
+  eSplit.className = 'inlineCheck desktopOnly';
   eSplit.append(split, 'Two-column conversation view (prompts on left, stats/activity & response on right)');
   const winNotify = input('checkbox');
   winNotify.checked = Boolean(oState.windowsNotifications);
@@ -2732,10 +2837,15 @@ async function localCommand(sTask) {
 function sessionActions() {
   const aItems = [];
   if (sId && oDetail) {
-    aItems.push(button(aPins.has(sId) ? 'Unpin conversation' : 'Pin conversation', () => {
-      if (aPins.has(sId)) aPins.delete(sId); else aPins.add(sId);
-      localStorage.setItem('thinloop.pins', JSON.stringify([...aPins])); renderIndex();
-    }));
+    const id = sId;
+    const label = () => aPins.has(id) ? 'Unpin conversation' : 'Pin conversation';
+    const pin = button(label(), () => {
+      if (aPins.has(id)) aPins.delete(id); else aPins.add(id);
+      localStorage.setItem('thinloop.pins', JSON.stringify([...aPins]));
+      pin.textContent = label();
+      renderIndex();
+    });
+    aItems.push(pin);
   }
   return aItems;
 }
@@ -2765,6 +2875,10 @@ byId('workspaceMenu').onclick = () => dialog('Workspace overview',
   button('Open in Editor', async () => {
     if (!sFile) { await showPanel('Files'); notice('Select a file, then Open in Editor.'); return; }
     notice(await api('editor', { file: sFile })); closeDialog();
+  }),
+  button('Open Folder', async () => {
+    if (!sFile) { await showPanel('Files'); notice('Select a file or folder, then Open Folder.'); return; }
+    notice(await api('open-folder', { file: sFile })); closeDialog();
   }));
 function preview(eBody) {
   const eUrl = element('input'); eUrl.placeholder = 'http://localhost:3000'; eUrl.value = sPreview;
@@ -2812,11 +2926,15 @@ async function openDiff(file) {
   view.hidden = false;
   view.scrollTop = 0;
   byId('canvas').hidden = true;
-  if (matchMedia('(max-width:950px)').matches) byId('panel').hidden = true;
+  if (oNarrow.matches) closePanel();
 }
 async function showPanel(sName, refresh = false) {
   if (!refresh) closeDialog();
+  const bOpening = byId('panel').hidden;
   sTab = sName; byId('panel').hidden = false;
+  byId('sideToggle').setAttribute('aria-expanded', 'true');
+  setMobileView('panel');
+  if (bOpening && oNarrow.matches) byId('closePanel').focus();
   const iVersion = ++iPanelVersion;
   const eBody = byId('panelBody');
   for (const eTab of byId('tabs').children) eTab.setAttribute('aria-current', String(eTab.textContent === sTab));
@@ -2843,6 +2961,12 @@ async function showPanel(sName, refresh = false) {
         const eWrap = element('div');
         eWrap.className = 'panelAction';
         eWrap.append(button(sLabel, fn));
+        eBody.append(eWrap);
+      }
+      for (const eAction of sessionActions()) {
+        const eWrap = element('div');
+        eWrap.className = 'panelAction';
+        eWrap.append(eAction);
         eBody.append(eWrap);
       }
       if (oData.cost != null) eBody.append(element('p', `Conversation estimate: $${oData.cost.toFixed(6)}`));
@@ -2876,7 +3000,10 @@ async function showPanel(sName, refresh = false) {
           sFile = oEntry.file;
           const sContent = await api('file', { file: sFile });
           if (iVersion !== iPanelVersion) return;
-          dialog(oEntry.name, button('Open in Editor', async () => notice(await api('editor', { file: oEntry.file }))), element('pre', sContent));
+          dialog(oEntry.name,
+            button('Open in Editor', async () => notice(await api('editor', { file: oEntry.file }))),
+            button('Open Folder', async () => notice(await api('open-folder', { file: oEntry.file }))),
+            element('pre', sContent));
         })); eBody.append(eRow);
       }
       if (!oData.length) eBody.append(element('p', 'Empty folder.'));
@@ -2926,7 +3053,7 @@ async function showPanel(sName, refresh = false) {
   } catch (oError) { if (iVersion === iPanelVersion) eBody.textContent = oError.message; }
 }
 for (const eTab of byId('tabs').children) listen(eTab, 'click', () => showPanel(eTab.textContent));
-byId('closePanel').onclick = () => { byId('panel').hidden = true; };
+byId('closePanel').onclick = () => { closePanel(); byId('sideToggle').focus(); };
 listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab) : byId('closePanel').click());
 
 let bWindowClosed = false;
@@ -3025,7 +3152,7 @@ function drawUsage(rows) {
   const headline = { 'openai-responses': '5 hour', copilot: 'Coding', 'opencode-go': 'rolling' }[row?.id];
   const oWindow = aWindows.find(w => w.label === headline) ?? aWindows[0];
   const allowance = row ? `${row.label} · ${oWindow ? `${percent(oWindow.remaining)} left` : 'Usage unavailable'}` : '';
-  header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
+  header.title = header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
 }
 async function refreshUsage() {
   if (sTab === 'Usage' && !byId('panel').hidden) await showPanel('Usage');
@@ -3046,7 +3173,7 @@ function statusFlag(oRow) {
     oRow.status === 'Completed' ? (isUnseenCompleted(oRow) ? 'unseenComplete' : 'seenComplete') : '';
 }
 
-// Size both rails independently; narrow screens keep the stacked/overlay layout.
+// Size both rails independently on desktop.
 for (const id of ['sidebar', 'panel']) {
   const rail = byId(id);
   const grip = element('div');

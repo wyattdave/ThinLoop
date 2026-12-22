@@ -68,7 +68,7 @@ test('skills can be created, edited, imported, listed and deleted from Settings'
     return oData;
   }
   const names = async () => (await call('skills-list')).skills.map(o => `${o.scope}:${o.name}`);
-  assert.deepEqual(await names(), ['global:playwright', 'global:windows-shell']);
+  assert.deepEqual(await names(), ['global:playwright', 'global:web-search', 'global:windows-shell']);
   const { file } = await call('skills-save', { scope: 'global', name: 'release-check', description: 'Verify a release: "quoted" & safe', body: 'Run the tests.' });
   assert.equal(file, path.join(sHome, 'skills', 'release-check', 'SKILL.md'));
   assert.equal(await readFile(file, 'utf8'), '---\nname: release-check\ndescription: "Verify a release: \\"quoted\\" & safe"\n---\n\nRun the tests.\n');
@@ -77,19 +77,24 @@ test('skills can be created, edited, imported, listed and deleted from Settings'
   await call('skills-save', { scope: 'global', name: 'quit', description: 'd', body: 'b' }, 400);
   await call('skills-save', { scope: 'project', name: 'local', description: 'd', body: 'b' }, 400);
   await call('skills-import', { scope: 'global', folder: sSource });
-  assert.deepEqual(await names(), ['global:imported-skill', 'global:playwright', 'global:release-check', 'global:windows-shell']);
+  assert.deepEqual(await names(), ['global:imported-skill', 'global:playwright', 'global:release-check', 'global:web-search', 'global:windows-shell']);
   assert.equal(await readFile(path.join(sHome, 'skills', 'imported-skill', 'reference', 'notes.md'), 'utf8'), 'notes');
   await call('skills-save', { file, description: 'Updated description', body: 'Run the tests twice.' });
   const oListed = (await call('skills-list')).skills.find(o => o.name === 'release-check');
   assert.equal(oListed.description, 'Updated description');
   assert.match(oListed.content, /Run the tests twice\./);
+  const skillBody = { file, description: 'Updated description', body: 'Run the tests twice.' };
+  await call('skills-save', { ...skillBody, mode: 'manual' });
+  assert.equal((await call('skill-index')).find(o => o.name === 'release-check').mode, 'manual');
+  await call('skills-save', { ...skillBody, mode: '' });
+  assert.equal((await call('skill-index')).find(o => o.name === 'release-check').mode, undefined);
   await call('trust', { value: true });
   const { file: sLocal } = await call('skills-save', { scope: 'project', name: 'local', description: 'd', body: 'b' });
   assert.equal(sLocal, path.join(sProject, '.agents', 'skills', 'local', 'SKILL.md'));
   await call('skills-delete', { file: sLocal });
   await call('skills-delete', { file: path.join(sProject, 'package.json') }, 400);
   await call('skills-delete', { file });
-  assert.deepEqual(await names(), ['global:imported-skill', 'global:playwright', 'global:windows-shell']);
+  assert.deepEqual(await names(), ['global:imported-skill', 'global:playwright', 'global:web-search', 'global:windows-shell']);
   await delay(10);
 });
 
@@ -114,8 +119,9 @@ test('instructions can be read and saved as Code standards and Setup sections vi
   };
 
   const oInitial = await call('instructions-get');
-  assert.match(oInitial.codeStandards, /established conventions/);
-  assert.match(oInitial.setup, /new project/);
+  assert.equal(oInitial.codeStandards, '');
+  assert.equal(oInitial.setup, '');
+  assert.equal(oInitial.content, '');
 
   const oSaved = await call('instructions-save', {
     codeStandards: 'Use strict mode and write tests.',

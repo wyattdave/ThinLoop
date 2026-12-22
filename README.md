@@ -82,7 +82,7 @@ Because the web UI ships a `manifest.json`, Edge can also pin it: open the URL i
 
 By default only `127.0.0.1` listens. Run `thinloop web --lan` or enable **Settings → Remote / LAN** on the PC to open an additional IPv4 listener for this run. Allow the displayed port on **Private** networks only in Windows Defender Firewall. Use trusted Wi-Fi: HTTP does not encrypt the pairing URL, device cookie, or commands. A paired device can run commands with your Windows account's permissions.
 
-Choose **Pair New Device** and scan the QR on the phone, or open the displayed LAN address and enter the code. The code works once within five minutes. The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port. For a home-screen shortcut, use the browser's native menu where supported.
+Choose **Pair New Device** and scan the QR on the phone — the pairing page detects the embedded code, pairs automatically, and lands straight in the app. Camera-app link previews never consume the code; only the page you open can redeem it. Opening the LAN address without a code shows the ThinLoop-themed entry page for typing the code; a wrong or already-used code shows a friendly retry page and keeps the form ready. The code works once within five minutes. The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port. For a home-screen shortcut, use the browser's native menu where supported.
 
 ## Sign in to a provider
 
@@ -116,7 +116,7 @@ Hover a sent message to see its provider, model and reasoning setting. Conversat
 
 **Changes** lists files changed during this conversation’s shell commands. Select a filename to see its recorded patches in the main pane. Tracking starts with commands run on this version; the separate terminal and older chats have no historical patches. Concurrent external edits during a command can be included. Patches live under the session’s `jobs` directory and may contain sensitive file content. Dependency and VCS folders are skipped, and large or binary files may only have a status. **Git** still shows the whole working tree.
 
-Type `/` at the start of a prompt to filter skills and commands, or `@` to filter project files. Use ↑/↓ and Enter or Tab to insert a match; Esc dismisses the list. Paste an image into the composer to see its thumbnail and an `@image-1` reference. Images are numbered in order and saved with drafts. If a model reports that only text is allowed, ThinLoop retries without earlier images but keeps them in the transcript. New image attachments require a vision model. Use a draft’s delete button to discard it or cancel its scheduled send.
+Type `/` at the start of a prompt to filter skills and commands (manual and child skills included), or `@` to filter project files. `/` with no text lists every discoverable skill the same way `@` lists files; Enter on the `skills` entry lists them in the notice bar, and Ctrl+Enter opens **Settings → Skills** to manage them. Use ↑/↓ and Enter or Tab to insert a match; Esc dismisses the list. Paste an image into the composer to see its thumbnail and an `@image-1` reference. Images are numbered in order and saved with drafts. If a model reports that only text is allowed, ThinLoop retries without earlier images but keeps them in the transcript. New image attachments require a vision model. Use a draft’s delete button to discard it or cancel its scheduled send.
 
 The Windows Start Menu shortcut reopens the workbench that owns a running turn. Closing the last window lets active and queued turns finish before automatic shutdown.
 
@@ -144,7 +144,7 @@ Slash commands inside a session: `/model`, `/effort`, `/theme`, `/context`, `/un
 
 ## Skills, trust and instructions
 
-Edit `%USERPROFILE%\.myharness\instruction.md` to customize the instructions appended to the system prompt. Thinloop creates it from the bundled template without overwriting your edits. `## Code standards` applies to every model turn. `## Setup` applies only to the first turn of a new conversation when you check **Setup** beside the folder picker. This choice is saved with drafts, including scheduled ones.
+Edit `%USERPROFILE%\.myharness\instruction.md` to customize the instructions appended to the system prompt. It is created blank, so nothing is added to the model's context unless you write something. `## Code standards` applies to every model turn. `## Setup` applies only to the first turn of a new conversation when you check **Setup** beside the folder picker. This choice is saved with drafts, including scheduled ones.
 
 In **Settings → Skills**, edit a skill and select its **Parent skill** (or add `parent: parent-name` to the YAML). Only top-level skills are advertised initially. Invoking a parent or reading its `SKILL.md` with frontmatter reveals its immediate children. This controls discovery, not file permissions; you can still invoke a child directly with `/`.
 
@@ -160,7 +160,7 @@ Run the requested CLI's version command and report the output.
 
 `thinloop trust <folder>` enables that folder's `AGENTS.md`/`CLAUDE.md` instructions and project skills (discovery only — it never restricts shell permissions). Optionally add `%USERPROFILE%\.myharness\tools.json` with one-line CLI notes, or `mcpServers` / custom `commands` entries in `config.json` for MCP prompts and slash-command macros.
 
-Two starter skills install to the global folder on first run: **windows-shell** (Git Bash guidance) and **playwright** (zero-MCP browser automation: availability check, one-off temp scripts, headless Chromium with `try/finally` cleanup). A skill whose frontmatter sets `mode: once` is one-shot: its instructions are attached only to the inference turn that invokes it (`/<skill-name> …`) and never persist in the conversation afterwards, so it does not occupy the context window on later turns.
+Three starter skills install to the global folder on first run: **windows-shell** (Git Bash guidance), **playwright** (zero-MCP browser automation: availability check, one-off temp scripts, headless Chromium with `try/finally` cleanup) and **web-search** (read a URL as clean Markdown or search the web via Jina's reader/search endpoints, falling back to Playwright for blocked pages). The `mode:` frontmatter picks a skill's visibility: a **normal** skill (no mode) is advertised to the model, a **child** skill (add `parent: parent-name`) stays hidden until its parent is invoked or read, and a **manual** skill is never added to the model's context until you attach it yourself with `/<skill-name>`. A fourth mode, `mode: once`, is one-shot: its instructions are attached only to the inference turn that invokes it (`/<skill-name> …`) and never persist in the conversation afterwards, so it does not occupy the context window on later turns.
 
 ## Files and folders
 
@@ -171,7 +171,7 @@ Everything thinloop keeps lives under `%USERPROFILE%\.myharness`:
 | `config.json` | Trust, projects and their visibility, drafts, archived chats, memory, MCP servers, custom commands |
 | `auth.json` | Provider credentials (user-only ACL; never leaves the machine) |
 | `sessions\<id>\` | `transcript.json` (editable), `meters.jsonl`, detached job folders |
-| `skills\` | Global skills, including the bundled `windows-shell` starter |
+| `skills\` | Global skills, including the bundled `windows-shell` and `web-search` starters |
 
 Delete the folder to reset everything.
 

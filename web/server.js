@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createSession, openSession, sessionInfo, isSessionId } from '../core/session.js';
-import { discover, instructions, readInstructions, saveInstructions, loadSkill, skillLine, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
+import { discover, instructions, readInstructions, saveInstructions, loadSkill, slashSkillIndex, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
 import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
@@ -147,8 +147,13 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function sameSelection(a, b) {
     return a?.provider === b.provider && a.model === b.model && a.effort === b.effort;
   }
+  function requireChat(chat) {
+    if (!chat || oChats.get(chat.id) !== chat) throw new Error('Conversation not found.');
+    if (chat.deleting) throw new Error('Conversation is being deleted.');
+  }
   function rememberSelection(chat, selection) {
     return serializeMutation(async () => {
+      requireChat(chat);
       if (sameSelection(chat.selection, selection)) return;
       await chat.session.saveSelection(selection);
       chat.selection = selection;
@@ -591,7 +596,29 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'refresh', id: oChat.id });
       return { rolledBack: true, removed: false, id: oChat.id, project: oChat.session.workspace, prompt: sPrompt, images: aImages };
     }
+    if (oBody.action === 'delete-conversation') return serializeMutation(async () => {
+      requireChat(oChat);
+      if (!archived.has(oChat.id)) throw new Error('Archive the conversation before deleting it.');
+      if (oChat.busy || oChat.otherOwner || oChat.reconnect || oChat.queue.length) {
+        throw new Error('Wait for the conversation to stop before deleting it.');
+      }
+      oChat.deleting = true;
+      try { await oChat.session.remove(); }
+      finally { oChat.deleting = false; }
+      oChats.delete(oChat.id);
+      archived.delete(oChat.id);
+      drafts = drafts.filter(draft => draft.id !== oChat.id);
+      try {
+        await updateConfig(home, config => {
+          config.archived = (config.archived ?? []).filter(id => id !== oChat.id);
+          config.drafts = (config.drafts ?? []).filter(draft => draft.id !== oChat.id);
+          if (config.babysit) delete config.babysit[oChat.id];
+        });
+      } finally { publish({ type: 'index' }); }
+      return { deleted: true };
+    });
     if ((oBody.action === 'archive' || oBody.action === 'unarchive') && oChat) return serializeMutation(async () => {
+      requireChat(oChat);
       const bArchived = oBody.action === 'archive';
       if (!bArchived && hiddenProjects.has(oChat.session.workspace)) {
         throw new Error('Start a new conversation in this project before restoring archived conversations.');
@@ -682,7 +709,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const draft = { key: oBody.key || randomUUID(), project: sProject, id: oBody.id || '', task: oBody.task,
         ...selection, setup: !oChat && oBody.setup === true, ...(oBody.images?.length && { images: validateImages(oBody.images) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
       await editDrafts(rows => {
-        if (oBody.key && !rows.some(row => row.key === oBody.key)) throw new Error('Draft already dispatched or removed.');
+        if (oChat) requireChat(oChat);
+        const previous = rows.find(row => row.key === oBody.key);
+        if (oBody.key && !previous) throw new Error('Draft already dispatched or removed.');
+        draft.created = previous?.created ?? previous?.updated ?? draft.updated;
         return [...rows.filter(row => row.key !== draft.key), draft];
       });
       return draft;
@@ -697,9 +727,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { opened: true, folder };
     }
     if (oBody.action === 'skill-index') {
-      const aSkills = [...(await discover(sProject, home)).skills.values()].map(({ name, description }) => ({ name, description }));
+      const aSkills = [...(await discover(sProject, home)).skills.values()].map(({ name, description, mode }) => ({ name, description, ...(mode && { mode }) }));
       const aCustom = Object.keys(oConfig.commands ?? {}).filter(sName => !aSkills.some(o => o.name === sName))
-        .map(sName => ({ name: sName, description: 'Custom command' }));
+        .map(sName => ({ name: sName, description: 'Custom command', command: true }));
       return [...aSkills, ...aCustom];
     }
     if (oBody.action === 'skills-list') return listSkills(sProject, home);
@@ -730,7 +760,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!oChat || bHasSlashSkill) oDiscovery = await discover(sProject, home);
     if (sTask === '/skills') {
       if (oBody.key) await editDrafts(rows => rows.filter(row => row.key !== oBody.key));
-      return { notice: [...oDiscovery.skills.values()].map(skillLine).join('\n') || 'No active skills.' };
+      return { notice: slashSkillIndex(oDiscovery.skills).map(({ name, description }) => `${name} | ${description}`).join('\n') || 'No skills found.' };
     }
     const remote = /^\/([\w-]+):([\w.-]+)(?:\s+([\s\S]+))?$/.exec(sTask);
     const commandName = sTask.startsWith('/') ? sTask.slice(1).split(/\s/, 1)[0] : '';
@@ -828,6 +858,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     } else {
       if (typeof oBody.babysit === 'boolean' && oBody.babysit !== oChat.babysit) await setBabysit(oChat, oBody.babysit);
       if (oBody.key) await serializeMutation(async () => {
+        requireChat(oChat);
         let remaining;
         await updateConfig(home, config => {
           config.drafts = remaining = removeSentDraft(config.drafts ?? []);
@@ -843,6 +874,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id)) {
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
     }
+    requireChat(oChat);
     const oUser = { content: sTask, selection, ...(aImages.length && { images: aImages }) };
     if (oChat.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
     if (oChat.reconnect) {
@@ -859,10 +891,13 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     return summary(oChat);
   }
   async function setBabysit(chat, enabled) {
-    await serializeMutation(() => updateConfig(home, config => {
-      config.babysit ??= {};
-      config.babysit[chat.id] = enabled;
-    }));
+    await serializeMutation(() => {
+      requireChat(chat);
+      return updateConfig(home, config => {
+        config.babysit ??= {};
+        config.babysit[chat.id] = enabled;
+      });
+    });
     chat.babysit = enabled;
     if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
     publish({ type: 'index', id: chat.id });
@@ -887,7 +922,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   async function handleRequest(req, res) {
     const bLocal = req.socket.server === oServer && ['127.0.0.1', '::1'].includes(req.socket.remoteAddress);
     const sHost = bLocal ? `127.0.0.1:${req.socket.localPort}` : oLan.host;
-    if (!sHost || req.headers.host !== sHost || (req.headers.origin && req.headers.origin !== `http://${sHost}`)) {
+    // The pairing page may be opened from a QR app whose sandboxed context posts Origin: null;
+    // that origin is only ever accepted on /pair, never on the app or API.
+    if (!sHost || req.headers.host !== sHost ||
+        (req.headers.origin && req.headers.origin !== `http://${sHost}` &&
+          !(!bLocal && req.url === '/pair' && req.method === 'POST' && req.headers.origin === 'null'))) {
       res.writeHead(403).end(); return;
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -999,7 +1038,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
       for (const draft of drafts.filter(d => d.runAt && d.runAt <= Date.now())) {
         const chat = oChats.get(draft.id);
-        if (chat?.busy || chat?.uncertain || chat?.otherOwner || chat?.reconnect) continue;
+        if (chat?.deleting || chat?.busy || chat?.uncertain || chat?.otherOwner || chat?.reconnect) continue;
         if (draft.waiting) {
           const account = (await usage()).find(row => row.id === draft.provider);
           if (account?.windows.some(w => w.remaining === 0)) continue;

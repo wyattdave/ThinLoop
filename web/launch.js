@@ -86,7 +86,7 @@ export async function openAppWindow(sUrl, { start = spawn, browser } = {}) {
   const sSelected = await preferredBrowser(browserOverride(browser));
   for (const sBrowser of sSelected === 'chrome' ? ['chrome', 'edge'] : ['edge']) {
     for (const sExe of browserLocations(sBrowser)) {
-      if (await launch(start, sExe, [`--app=${sUrl}`])) return `${sBrowser}-app`;
+      if (await launch(start, sExe, [`--app=${sUrl}`, '--start-maximized'])) return `${sBrowser}-app`;
     }
   }
   if (!await launch(start, path.join(process.env.SystemRoot, 'System32', 'cmd.exe'), ['/c', 'start', '', sUrl])) {

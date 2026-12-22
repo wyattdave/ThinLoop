@@ -201,8 +201,7 @@ test('setup is opt-in and first-turn only; message selections and errors stay of
   await finished((await call('send', { task: 'ordinary' })).id);
   for (const [index, messages] of requests.entries()) {
     assert.equal(messages[0].role, 'system');
-    assert.match(messages[0].content, /## Code standards/);
-    assert.equal(messages[0].content.includes('## Setup'), index === 0);
+    assert.doesNotMatch(messages[0].content, /## Code standards|## Setup/);
     assert.ok(!messages.some(m => m.selection || m.turnError));
   }
   assert.equal(requests.length, 3);

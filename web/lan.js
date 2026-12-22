@@ -8,7 +8,44 @@ import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import QRCode from 'qrcode';
 
 const digest = sValue => createHash('sha256').update(sValue).digest();
-const sForm = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pair with ThinLoop</title><h1>Pair with ThinLoop</h1><form method="post" action="/pair"><label>Pairing code <input name="code" required autocomplete="off"></label> <button>Pair device</button></form>';
+
+// Self-contained pairing page sharing the ThinLoop palette; it can fetch /style.css
+// only after a valid device cookie exists, so the theme falls back until then.
+// A QR scanner's link preview fetches with GET and never runs scripts, so the page
+// simply renders with the code prefilled; only the in-page POST can redeem it.
+const sForm = `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pair with thinloop</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='24' fill='%23151617'/%3E%3Ctext x='64' y='92' font-size='76' text-anchor='middle' fill='%23b7e7c0' font-family='Georgia,serif'%3E%E2%88%9E%3C/text%3E%3C/svg%3E">
+<style>
+:root{color-scheme:dark;--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;font:15px/1.5 "Segoe UI Variable","Segoe UI",sans-serif}
+:root[data-theme=light]{color-scheme:light;--bg:#f7f8f5;--rail:#eeeeeb;--surface:#fff;--line:#cccfc9;--text:#202320;--muted:#60665f;--accent:#246c39}
+body{margin:0;height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--text)}
+button,input{font:inherit;color:inherit}
+main{width:min(380px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px;display:grid;gap:14px;text-align:center}
+.brand{font-weight:650;letter-spacing:-.05em;font-size:26px}
+.mark{font-family:Georgia,serif;font-weight:400;color:var(--accent)}
+h1{margin:0;font-size:17px}
+p{margin:0;color:var(--muted);font-size:13px}
+input{background:var(--rail);border:1px solid var(--line);border-radius:8px;padding:12px;text-align:center;font:20px Consolas,monospace;letter-spacing:.08em;width:100%}
+input:focus{outline:2px solid var(--accent);outline-offset:0}
+button{cursor:pointer;border:0;border-radius:8px;padding:11px;background:var(--accent);color:var(--rail);font-weight:600;text-align:center}
+button:disabled{opacity:.55;cursor:default}
+.error{color:#e06c60}.done{color:var(--accent)}
+</style></head><body><main>
+<div class="brand"><span class="mark" aria-hidden="true">&#8734;</span> thinloop</div>
+<h1>Pair this device</h1>
+<p id="hint">Enter the single-use pairing code shown in Remote / LAN settings on your workbench.</p>
+<form id="pairForm" method="post" action="/pair" style="display:grid;gap:14px">
+<input id="code" name="code" required autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" aria-label="Pairing code" autofocus>
+<button id="pairButton" type="submit">Pair device</button>
+</form>
+<p id="result" class="error" hidden></p>
+</main>
+<script>
+try{const theme=localStorage.getItem('thinloop.theme');if(theme==='light')document.documentElement.dataset.theme='light';}catch{}
+const params=new URLSearchParams(location.search);
+if(params.get('code')){document.getElementById('code').value=params.get('code');
+  document.getElementById('hint').textContent='Pairing code detected from the QR code.';
+  setTimeout(()=>document.getElementById('pairForm').submit(),50);}
+</script></body></html>`;
 
 export function createLan(home, handle, now = () => Date.now(), upgrade) {
   const sFile = path.join(home, 'devices.json');
@@ -93,22 +130,27 @@ export function createLan(home, handle, now = () => Date.now(), upgrade) {
   async function pair(req, res) {
     const url = new URL(req.url, `http://${host}`);
     if (url.pathname !== '/pair') return false;
-    let code = url.searchParams.get('code');
-    if (req.method === 'GET' && code === null) {
+    // GET never redeems: QR-scanner link previews must not consume the code.
+    if (req.method === 'GET') {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(sForm);
       return true;
     }
-    if (req.method === 'POST') {
-      let body = '';
-      for await (const chunk of req) {
-        body += chunk;
-        if (body.length > 1024) { res.writeHead(413).end(); return true; }
-      }
-      code = new URLSearchParams(body).get('code');
-    } else if (req.method !== 'GET') { res.writeHead(405).end(); return true; }
+    if (req.method !== 'POST') { res.writeHead(405).end(); return true; }
+    let body = '';
+    for await (const chunk of req) {
+      body += chunk;
+      if (body.length > 1024) { res.writeHead(413).end(); return true; }
+    }
+    const code = new URLSearchParams(body).get('code');
     await serialize(async () => {
+      // A wrong code keeps the pairing alive so a manual typo can be retried;
+      // only a successful redemption (or expiry) consumes it.
       if (!host || !pairing || now() >= pairing.expires || !timingSafeEqual(digest(code ?? ''), pairing.hash)) {
-        res.writeHead(401).end('Invalid or expired pairing code.'); return;
+        res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(sForm.replace('<h1>Pair this device</h1>', '<h1 class="error">Invalid or expired code</h1>')
+          .replace('Enter the single-use pairing code shown', 'Check the code and try again, or request a new one from'));
+        return;
       }
       pairing = null;
       const token = randomBytes(32).toString('base64url');

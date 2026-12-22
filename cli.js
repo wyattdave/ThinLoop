@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createSession, resumeSession } from './core/session.js';
 import { runTurn } from './core/loop.js';
-import { discover, instructions, loadSkill, skillLine, installStarterSkill } from './core/discovery.js';
+import { discover, instructions, loadSkill, skillLine, slashSkillIndex, installStarterSkill } from './core/discovery.js';
 import { changeTrust, harnessHome, readConfig } from './core/trust.js';
 import { resolveShell } from './tools/shell-backend.js';
 import { login } from './providers/codex-auth.js';
@@ -155,7 +155,7 @@ async function main() {
       switch (sCommand) {
         case '/quit': return false;
         case '/help': console.log(sHelp); return;
-        case '/skills': console.log([...oDiscovery.skills.values()].map(skillLine).join('\n') || 'No active skills.'); return;
+        case '/skills': console.log(slashSkillIndex(oDiscovery.skills).map(({ name, description }) => `${name} | ${description}`).join('\n') || 'No skills found.'); return;
         case '/model':
           if (sArg) selection = registry.selection(selection.provider, sArg);
           console.log(`${selection.provider} · ${selection.model}`); return;

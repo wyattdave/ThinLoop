@@ -10,9 +10,13 @@
 <body>
 <a class="skip" href="#task">Skip to composer</a>
 <aside id="sidebar" aria-label="Navigation">
-  <div class="brand"><span class="mark" aria-hidden="true">∞</span> thinloop</div>
+  <div class="sidebarHead">
+    <div class="brand"><span class="mark" aria-hidden="true">∞</span> thinloop</div>
+    <button id="collapseMenu" class="iconButton" type="button" aria-controls="searchBox mailFolders mailRows searchResults projectTree" aria-expanded="true" aria-label="Collapse menu" title="Collapse menu">«</button>
+    <button id="closeMenu" class="iconButton mobileOnly" type="button" aria-label="Back to chat" title="Back to chat">←</button>
+  </div>
   <nav>
-    <button id="new">＋　 New conversation</button>
+    <button id="new" aria-label="New conversation" title="New conversation"><span aria-hidden="true">＋</span><span class="menuLabel">New conversation</span></button>
   </nav>
   <div id="searchBox" role="search">
     <input id="searchInput" type="search" placeholder="Filter conversations…" aria-label="Search conversations by prompt text">
@@ -27,18 +31,19 @@
     <details open><summary>Pinned</summary><div id="pins"></div></details>
     <details open><summary>Projects</summary><div id="projects"></div></details>
   </div>
-  <div class="row"><button id="settings" disabled>⚙　 Settings<span id="updateDot" hidden title="Update available">↑</span></button>
+  <div class="row sidebarFoot"><button id="settings" aria-label="Settings" title="Settings" disabled><span aria-hidden="true">⚙</span><span class="menuLabel">Settings</span><span id="updateDot" hidden title="Update available">↑</span></button>
     <button id="shutdown" hidden title="Shut down Thinloop" aria-label="Shut down Thinloop">⏻</button></div>
 </aside>
 <main>
   <p id="connectionStatus" role="status" hidden></p>
   <header>
+    <button id="openMenu" class="iconButton mobileOnly" type="button" aria-label="Open conversation menu" title="Open conversation menu">☰</button>
     <button id="back" hidden aria-label="Back to conversation">←</button>
     <span id="crumb">Workbench</span>
     <div class="actions">
       <button id="creditSummary" hidden title="Subscription usage"></button>
       <button id="workspaceMenu" title="Workspace overview" aria-label="Workspace overview">▦</button>
-      <button id="sideToggle" title="Side panel" aria-label="Side panel">◨</button>
+      <button id="sideToggle" aria-controls="panel" aria-expanded="false" title="Side panel" aria-label="Side panel">◨</button>
     </div>
   </header>
   <section id="diffView" hidden aria-label="File changes"></section>

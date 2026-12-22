@@ -98,7 +98,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         const sections = header.content.split('\n\n');
         const index = sections.findIndex(section => section.startsWith('Skills:\n') && section.endsWith('SKILL.md'));
         if (index >= 0) {
-          sections[index] = `Skills:\n${[...skills.values()].filter(skill => !skill.parent).map(skillLine).join('\n')}`;
+          sections[index] = `Skills:\n${[...skills.values()].filter(skill => !skill.parent && skill.mode !== 'manual').map(skillLine).join('\n')}`;
           header.content = sections.join('\n\n');
         }
       }

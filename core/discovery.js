@@ -10,7 +10,7 @@ export async function installStarterSkill(sHome = harnessHome) {
   try {
     await copyFile(new URL('../instruction.md', import.meta.url), path.join(sHome, 'instruction.md'), constants.COPYFILE_EXCL);
   } catch (error) { if (error.code !== 'EEXIST') throw error; }
-  for (const sName of ['windows-shell', 'playwright']) {
+  for (const sName of ['windows-shell', 'playwright', 'web-search']) {
     const sFolder = path.join(sHome, 'skills', sName);
     await mkdir(sFolder, { recursive: true });
     try {
@@ -110,8 +110,8 @@ export function parseSkillText(sText) {
   const parent = oMeta?.parent;
   if (parent != null && (typeof parent !== 'string' || !sSkillName.test(parent) || parent === name)) throw new Error('Invalid parent skill');
   const sMode = oMeta?.mode;
-  if (sMode != null && sMode !== 'once') throw new Error("Skill mode must be 'once' when set");
-  return { name, description, ...(parent && { parent }), body: sText.slice(aMatch[0].length), ...(sMode === 'once' && { mode: 'once' }) };
+  if (sMode != null && !['once', 'manual'].includes(sMode)) throw new Error("Skill mode must be 'once' or 'manual' when set");
+  return { name, description, ...(parent && { parent }), body: sText.slice(aMatch[0].length), ...(sMode && { mode: sMode }) };
 }
 
 export async function managedSkillFolders(sHome, sWorkspace) {
@@ -165,18 +165,18 @@ export async function listSkills(sWorkspace, sHome = harnessHome) {
   const { skills: oSkills, warnings } = await discover(sWorkspace, sHome);
   const aReal = await realFolders((await managedSkillFolders(sHome, sWorkspace)).aFolders);
   const aSkills = [];
-  for (const { name, description, file, parent } of oSkills.values()) {
-    aSkills.push({ name, description, file, parent, content: await readFile(file, 'utf8'),
+  for (const { name, description, file, parent, mode } of oSkills.values()) {
+    aSkills.push({ name, description, file, parent, mode, content: await readFile(file, 'utf8'),
       scope: aReal[0] && containsPath(aReal[0], file) ? 'global' : 'project',
       editable: aReal.some(sRoot => sRoot && containsPath(sRoot, file)) });
   }
   return { skills: aSkills, warnings, projectTrusted: (await managedSkillFolders(sHome, sWorkspace)).bTrusted };
 }
 
-export async function saveSkill(sHome, sWorkspace, { file, scope, name, description, body, parent }) {
+export async function saveSkill(sHome, sWorkspace, { file, scope, name, description, body, parent, mode }) {
   const sReal = file && await managedFile(sHome, sWorkspace, file);
   const existing = file && parseSkillText(await readFile(sReal, 'utf8'));
-  if (existing) { name = existing.name; parent ??= existing.parent; }
+  if (existing) { name = existing.name; mode ??= existing.mode; parent ??= existing.parent; }
   if (parent) {
     const { skills } = await discover(sWorkspace, sHome);
     const seen = new Set([name]);
@@ -186,10 +186,11 @@ export async function saveSkill(sHome, sWorkspace, { file, scope, name, descript
       seen.add(next);
     }
   }
+  if (mode != null && !['', 'once', 'manual'].includes(mode)) throw new Error("Skill mode must be 'once' or 'manual'");
   if (file) {
-    return writeSkill(path.dirname(sReal), { name, description, body, parent, mode: existing.mode });
+    return writeSkill(path.dirname(sReal), { name, description, body, parent, mode });
   }
-  return writeSkill(await newSkillFolder(sHome, sWorkspace, scope, name), { name, description, body, parent });
+  return writeSkill(await newSkillFolder(sHome, sWorkspace, scope, name), { name, description, body, parent, mode });
 }
 
 export async function importSkill(sHome, sWorkspace, { scope, source }) {
@@ -206,7 +207,7 @@ export async function deleteSkill(sHome, sWorkspace, sFile) {
 }
 
 export function skillLine(oSkill) {
-  return `${oSkill.name} | ${oSkill.description.replace(/\s+/g, ' ')} | ${oSkill.file}`;
+  return `${oSkill.name}${oSkill.mode === 'manual' ? ' (manual)' : ''} | ${oSkill.description.replace(/\s+/g, ' ')} | ${oSkill.file}`;
 }
 
 export async function discover(sWorkspace, sHome = harnessHome) {
@@ -248,13 +249,23 @@ export async function discover(sWorkspace, sHome = harnessHome) {
   }
   const aSections = [...aInstructions];
   for (const skill of oSkills.values()) {
+    // Manual skills are never added to model context on their own; /skill-name attaches them.
+    if (skill.mode === 'manual') continue;
     const parent = oSkills.get(skill.parent);
     if (parent) parent.children = `${parent.children || '\n\nChild skills:'}\n${skillLine(skill)}`;
   }
-  const roots = [...oSkills.values()].filter(skill => !skill.parent);
+  const roots = [...oSkills.values()].filter(skill => !skill.parent && skill.mode !== 'manual');
   if (roots.length) aSections.push(`Skills:\n${roots.map(skillLine).join('\n')}`);
   if (aTools.length) aSections.push(`Installed CLI notes:\n${aTools.join('\n')}`);
   return { skills: oSkills, context: aSections.join('\n\n'), warnings: aWarnings };
+}
+
+// The "/" index: every discoverable skill, including children and manual skills,
+// with a hint for entries the model never sees on its own.
+export function slashSkillIndex(skills) {
+  return [...skills.values()]
+    .map(oSkill => ({ name: oSkill.name, description: `${oSkill.mode === 'manual' ? `manual | attach via /${oSkill.name} · ` : ''}${oSkill.description.replace(/\s+/g, ' ')}` }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function loadSkill(oSkill) {
