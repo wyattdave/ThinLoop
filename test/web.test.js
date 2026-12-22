@@ -753,3 +753,128 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   assert.equal(oRestored.turns.length, 2);
   assert.equal(oRestored.turns[1].summary, 'Thinking step 2');
 });
+
+test('rollback clears a stopped turn with no edits and returns the prompt, but is blocked once files are edited', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-rollback-'));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  let iCalls = 0;
+  let oFirstStreaming = Promise.withResolvers();
+  let oSecondStreaming = Promise.withResolvers();
+  const provider = { async *stream({ signal }) {
+    iCalls++;
+    if (iCalls === 1) {
+      yield { textDelta: 'Starting...' };
+      oFirstStreaming.resolve();
+      await delay(30000, null, { signal });
+    }
+    if (iCalls === 2) {
+      yield { textDelta: 'First reply.' };
+      return;
+    }
+    if (iCalls === 3) {
+      yield { textDelta: 'Second partial...' };
+      oSecondStreaming.resolve();
+      await delay(30000, null, { signal });
+    }
+    yield { textDelta: 'Done.' };
+  } };
+  const { server, url } = await startWeb({ home: sHome, cwd: sProject, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(sHome, { recursive: true, force: true }); });
+  const oUrl = new URL(url);
+  async function call(action, fields = {}, iExpected = 200) {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProject, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, iExpected, JSON.stringify(oData));
+    return oData;
+  }
+  async function idle(id) {
+    for (let i = 0; i < 200; i++) {
+      const oDet = await call('detail', { id });
+      if (!oDet.busy) return oDet;
+      await delay(25);
+    }
+    assert.fail('Timed out waiting for turn to stop');
+  }
+
+  // Case 1: first turn cancelled before any file edits -> canRollback is true and rollback removes the empty conversation
+  const oFirst = await call('send', { task: 'Oops sent too soon' });
+  await oFirstStreaming.promise;
+  await call('stop', { id: oFirst.id, runId: oFirst.runId });
+  const oStoppedFirst = await idle(oFirst.id);
+  assert.equal(oStoppedFirst.status, 'Stopped');
+  assert.equal(oStoppedFirst.canRollback, true);
+  const oRolledFirst = await call('rollback', { id: oFirst.id });
+  assert.equal(oRolledFirst.rolledBack, true);
+  assert.equal(oRolledFirst.removed, true);
+  assert.equal(oRolledFirst.prompt, 'Oops sent too soon');
+  const oStateAfterFirst = await call('state');
+  assert.equal(oStateAfterFirst.chats.some(o => o.id === oFirst.id), false);
+
+  // Case 2: follow-up turn cancelled before edits -> restores previous context and keeps conversation
+  const oSecond = await call('send', { task: 'Keep this turn' });
+  await idle(oSecond.id);
+  const oFollow = await call('send', { id: oSecond.id, task: 'Cancel this follow-up' });
+  await oSecondStreaming.promise;
+  await call('stop', { id: oSecond.id, runId: oFollow.runId });
+  const oStoppedFollow = await idle(oSecond.id);
+  assert.equal(oStoppedFollow.canRollback, true);
+  const oRolledFollow = await call('rollback', { id: oSecond.id });
+  assert.equal(oRolledFollow.removed, false);
+  assert.equal(oRolledFollow.prompt, 'Cancel this follow-up');
+  const oRestored = await call('detail', { id: oSecond.id });
+  assert.equal(oRestored.canRollback, false);
+  assert.equal(oRestored.status, 'Completed');
+  assert.equal(oRestored.messages.at(-1).content, 'First reply.');
+
+  // Case 3: shell turn that edits a file before being stopped -> canRollback is false and rollback fails
+  const oShell = await call('send', { id: oSecond.id, task: '!powershell.exe -NoProfile -Command "Set-Content edited.txt hi; Start-Sleep -Seconds 30"' });
+  for (let i = 0; i < 200; i++) {
+    if (await stat(path.join(sProject, 'edited.txt')).then(() => true, () => false)) break;
+    await delay(25);
+  }
+  await call('stop', { id: oSecond.id, runId: oShell.runId });
+  const oStoppedShell = await idle(oSecond.id);
+  assert.equal(oStoppedShell.status, 'Stopped');
+  assert.equal(oStoppedShell.canRollback, false);
+  await call('rollback', { id: oSecond.id }, 400);
+});
+
+test('skill-index lists global skills and inline /skill-name expands when sent', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-skill-picker-'));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  const aSeen = [];
+  const provider = { async *stream({ messages }) {
+    aSeen.push(messages.at(-1).content);
+    yield { textDelta: 'OK' };
+  } };
+  const { server, url } = await startWeb({ home: sHome, cwd: sProject, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); await rm(sHome, { recursive: true, force: true }); });
+  const oUrl = new URL(url);
+  async function call(action, fields = {}) {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProject, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  }
+  const aSkills = await call('skill-index');
+  assert.ok(aSkills.some(o => o.name === 'playwright'), 'starter playwright skill is listed');
+  assert.ok(aSkills.some(o => o.name === 'windows-shell'), 'starter windows-shell skill is listed');
+  const { id } = await call('send', { task: 'Please test this page with /playwright thanks' });
+  for (let i = 0; i < 100; i++) {
+    const oDet = await call('detail', { id });
+    if (!oDet.busy) break;
+    await delay(25);
+  }
+  assert.match(aSeen[0], /playwright/i);
+  assert.match(aSeen[0], /---/);
+});

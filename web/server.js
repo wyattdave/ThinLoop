@@ -114,9 +114,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function register(oSession, sTitle, iUpdated, iStarted = iUpdated) {
     const id = path.basename(oSession.directory);
     const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, started: iStarted, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0,
-      tokens: null, turns: [], currentTurn: null, babysit: Boolean(oConfig.babysit?.[id]) };
+      tokens: null, turns: [], currentTurn: null, rollback: null, babysit: Boolean(oConfig.babysit?.[id]) };
     oChats.set(id, oChat);
     return oChat;
+  }
+  function isInitialContextMessage(oMessage, iIndex) {
+    return iIndex === 1 && oMessage.role === 'user' && /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(oMessage.content ?? '');
+  }
+  function hasUserConversation(aMessages) {
+    return aMessages.some((oMessage, iIndex) => oMessage.role === 'user' && !isInitialContextMessage(oMessage, iIndex));
+  }
+  async function canRollbackChat(oChat) {
+    if (!oChat || oChat.busy || !oChat.stopped) return false;
+    if (!(await oChat.session.hasCheckpoint())) return false;
+    if (oChat.rollback) return !oChat.rollback.hadEdits;
+    const aChanges = await conversationChanges(oChat.session);
+    return aChanges.length === 0;
   }
   function addTokens(oChat, oMeter) {
     if (!Number.isFinite(oMeter?.inputTokens) || !Number.isFinite(oMeter?.outputTokens)) return;
@@ -211,6 +224,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     const { signal } = oChat.controller;
     oChat.runId = randomUUID();
     oChat.stopped = false;
+    oChat.rollback = null;
     oChat.busy = true;
     try {
       while (oChat.queue.length) {
@@ -227,6 +241,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         let iTurnShellCount = 0;
         let oTurnMeter = null;
         let iUserMessageIndex = null;
+        const aChangesBeforeTurn = await conversationChanges(oChat.session).catch(() => []);
         try {
           oChat.base = await oChat.session.read();
           iUserMessageIndex = oChat.base.length;
@@ -338,6 +353,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (signal.aborted) {
           oChat.stopped = true;
           oChat.error = '';
+          const aChangesAfterTurn = await conversationChanges(oChat.session).catch(() => aChangesBeforeTurn);
+          const oBeforeSet = new Set(aChangesBeforeTurn);
+          const bNewEdits = aChangesAfterTurn.some(sFile => !oBeforeSet.has(sFile));
+          oChat.rollback = {
+            prompt: sPromptText ?? sTask,
+            images: userContent?.images ?? [],
+            hadEdits: bNewEdits
+          };
           if (oChat.reconnect) {
             await oChat.session.cancelRetry(oChat.reconnect.id);
             oChat.reconnect = null;
@@ -524,11 +547,49 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'undo' && oChat) {
       if (oChat.busy) throw new Error('Wait for the current turn before undoing it.');
       await oChat.session.undo();
-      const iRestored = (await oChat.session.read()).length;
+      const aRestored = await oChat.session.read();
+      const iRestored = aRestored.length;
       oChat.turns = oChat.turns.filter(o => o.userIndex < iRestored);
+      await oChat.session.replaceTurns(oChat.turns).catch(() => {});
+      oChat.stopped = aRestored.at(-1)?.content === 'Stopped by user.';
+      oChat.rollback = null;
       oChat.error = ''; oChat.meter = null; oChat.reconnect = null; oChat.uncertain = false; oChat.needsInput = false;
       publish({ type: 'refresh', id: oChat.id });
       return { notice: 'Previous conversation context restored.' };
+    }
+    if (oBody.action === 'rollback' && oChat) {
+      if (oChat.busy) throw new Error('Wait for the current turn to stop before rolling back.');
+      if (!(await canRollbackChat(oChat))) throw new Error('Rollback is only available for a stopped turn with no file edits.');
+      const aBefore = await oChat.session.read();
+      const oLastUser = [...aBefore].reverse().find((oMessage, iRev) => {
+        const iIdx = aBefore.length - 1 - iRev;
+        return oMessage.role === 'user' && !isInitialContextMessage(oMessage, iIdx);
+      });
+      const sPrompt = oChat.rollback?.prompt ?? oChat.turns.at(-1)?.prompt ?? oLastUser?.content ?? '';
+      const aImages = oChat.rollback?.images ?? oLastUser?.images ?? [];
+      await oChat.session.undo();
+      const aRestored = await oChat.session.read();
+      if (!hasUserConversation(aRestored)) {
+        const sRemovedId = oChat.id;
+        const sProjectPath = oChat.session.workspace;
+        oChats.delete(sRemovedId);
+        archived.delete(sRemovedId);
+        await serializeMutation(() => updateConfig(home, oCfg => {
+          if (oCfg.archived) oCfg.archived = oCfg.archived.filter(s => s !== sRemovedId);
+          if (oCfg.babysit) delete oCfg.babysit[sRemovedId];
+        })).catch(() => {});
+        await rm(oChat.session.directory, { recursive: true, force: true }).catch(() => {});
+        publish({ type: 'index' });
+        return { rolledBack: true, removed: true, project: sProjectPath, prompt: sPrompt, images: aImages };
+      }
+      oChat.turns = oChat.turns.filter(o => o.userIndex < aRestored.length);
+      await oChat.session.replaceTurns(oChat.turns).catch(() => {});
+      oChat.stopped = aRestored.at(-1)?.content === 'Stopped by user.';
+      oChat.rollback = null;
+      oChat.error = ''; oChat.meter = null; oChat.reconnect = null; oChat.uncertain = false;
+      oChat.needsInput = aRestored.at(-1)?.role === 'assistant' && /\?\s*$/.test(aRestored.at(-1).content ?? '');
+      publish({ type: 'refresh', id: oChat.id });
+      return { rolledBack: true, removed: false, id: oChat.id, project: oChat.session.workspace, prompt: sPrompt, images: aImages };
     }
     if ((oBody.action === 'archive' || oBody.action === 'unarchive') && oChat) return serializeMutation(async () => {
       const bArchived = oBody.action === 'archive';
@@ -547,9 +608,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'conversation-changes') return oChat ? conversationChanges(oChat.session, oBody.file) : [];
     if (oBody.action === 'detail' && oChat) {
       const aMessages = oChat.base ?? await oChat.session.read();
+      const bCanRollback = await canRollbackChat(oChat);
       return { ...summary(oChat), started: oChat.started, messages: aMessages, live: oChat.live, sequence: oChat.sequence ?? 0,
         meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, tokens: oChat.tokens,
-        turns: oChat.turns, currentTurn: oChat.currentTurn,
+        turns: oChat.turns, currentTurn: oChat.currentTurn, canRollback: bCanRollback,
         error: oChat.error, uncertain: oChat.uncertain };
     }
     if (oBody.action === 'file-stats') {
@@ -634,7 +696,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       await once(child, 'spawn'); child.unref();
       return { opened: true, folder };
     }
-    if (oBody.action === 'skill-index') return [...(await discover(sProject, home)).skills.values()].map(({ name, description }) => ({ name, description }));
+    if (oBody.action === 'skill-index') {
+      const aSkills = [...(await discover(sProject, home)).skills.values()].map(({ name, description }) => ({ name, description }));
+      const aCustom = Object.keys(oConfig.commands ?? {}).filter(sName => !aSkills.some(o => o.name === sName))
+        .map(sName => ({ name: sName, description: 'Custom command' }));
+      return [...aSkills, ...aCustom];
+    }
     if (oBody.action === 'skills-list') return listSkills(sProject, home);
     if (oBody.action === 'workspace-files') return workspaceIndex(sProject);
     if (oBody.action === 'skills-save') return { file: await saveSkill(home, sProject, oBody) };
@@ -659,7 +726,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       ? registry.selection(saved.provider, saved.model, saved.effort)
       : registry.selection(oBody.provider, oBody.model, oBody.effort);
     let oDiscovery;
-    if (!oChat || sTask.startsWith('/')) oDiscovery = await discover(sProject, home);
+    const bHasSlashSkill = /(?:^|\s)\/[\w-]+/.test(sTask);
+    if (!oChat || bHasSlashSkill) oDiscovery = await discover(sProject, home);
     if (sTask === '/skills') {
       if (oBody.key) await editDrafts(rows => rows.filter(row => row.key !== oBody.key));
       return { notice: [...oDiscovery.skills.values()].map(skillLine).join('\n') || 'No active skills.' };
@@ -688,6 +756,18 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         return rows.filter(d => d.key !== oBody.key);
       });
       return { notice: 'Project memory saved for future turns.' };
+    }
+    if (!sPrompt.startsWith('!') && !sPrompt.startsWith('/') && oDiscovery) {
+      const aInlineSkills = new Set();
+      for (const [, sSkillName] of sPrompt.matchAll(/(?:^|\s)\/([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|[\s.,!?:;)])/g)) {
+        if (aInlineSkills.has(sSkillName)) continue;
+        const oSkill = oDiscovery.skills.get(sSkillName);
+        if (!oSkill) continue;
+        aInlineSkills.add(sSkillName);
+        const sSource = await loadSkill(oSkill);
+        if (oSkill.mode === 'once') sEphemeral = [sEphemeral, `${oSkill.file}\n\n${sSource}`].filter(Boolean).join('\n\n');
+        else sTask += `\n\n${sSource}`;
+      }
     }
     if (!sPrompt.startsWith('!')) {
       const mentions = [...sPrompt.matchAll(/(?:^|\s)@(?:"([^"]+)"|([^\s@]+))/g)];

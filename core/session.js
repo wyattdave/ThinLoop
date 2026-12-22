@@ -171,6 +171,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
       await rm(sActive, { force: true });
       return result;
     }),
+    hasCheckpoint: () => stat(sCheckpoint).then(() => true, () => false),
     undo: () => exclusive(async () => {
       try { await rename(sCheckpoint, sTranscript); invalidateCache(); } catch (oError) {
         if (oError.code === 'ENOENT') throw new Error('No turn checkpoint is available.');
@@ -179,7 +180,8 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
       await rm(sActive, { force: true });
     }),
     recordMeter: oMeter => appendFile(path.join(sDirectory, 'meters.jsonl'), `${JSON.stringify(oMeter)}\n`),
-    recordTurn: oTurn => appendFile(path.join(sDirectory, 'turns.jsonl'), `${JSON.stringify(oTurn)}\n`)
+    recordTurn: oTurn => appendFile(path.join(sDirectory, 'turns.jsonl'), `${JSON.stringify(oTurn)}\n`),
+    replaceTurns: aTurns => writeFile(path.join(sDirectory, 'turns.jsonl'), aTurns.map(oTurn => `${JSON.stringify(oTurn)}\n`).join(''), 'utf8')
   };
 }
 

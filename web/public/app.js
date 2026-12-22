@@ -515,6 +515,11 @@ function layout() {
   stop.hidden = !oDetail?.busy || oDetail.id !== sId;
   stop.disabled = oDetail?.status === 'Stopping';
   stop.textContent = stop.disabled ? 'Stopping…' : '■ Stop';
+  const eRollback = byId('rollbackTurn');
+  if (eRollback) {
+    eRollback.hidden = !(oDetail && oDetail.id === sId && !oDetail.busy && oDetail.canRollback);
+    eRollback.disabled = false;
+  }
   byId('canvas').hidden = bSettings || !byId('diffView').hidden;
   byId('settingsView').hidden = !bSettings;
   byId('back').hidden = !bSettings;
@@ -738,8 +743,15 @@ function showActivity(type, text = '') {
   const label = type === 'recovery' ? text : labels[type];
   if (!label) return;
   const summary = byId('activitySummary');
-  if (type === 'summary') summary.append(document.createTextNode(text));
-  else if (summary.firstChild) summary.replaceChildren();
+  if (type === 'summary') {
+    if (!text) return;
+    summary.append(document.createTextNode(text));
+  } else if (summary.firstChild) {
+    summary.replaceChildren();
+  }
+  const bHasSummary = Boolean(summary.textContent.trim());
+  summary.hidden = !bHasSummary;
+  if (type === 'summary' && !bHasSummary) return;
   if (byId('activityLabel').textContent !== label) byId('activityLabel').textContent = label;
   byId('activity').hidden = false;
 }
@@ -1405,6 +1417,7 @@ async function detail() {
     if (o.turnError) display('error', o.turnError);
   });
   byId('activitySummary').replaceChildren();
+  byId('activitySummary').hidden = true;
   if (oDetail.busy) showActivity('user');
   oDetail.live.forEach(o => {
     display(o.type, o.text, false, o.images, o.selection);
@@ -1535,11 +1548,12 @@ function pickerData(action) {
 }
 function pickerTrigger() {
   const eTask = byId('task');
-  const sUpToCursor = eTask.value.slice(0, eTask.selectionStart ?? eTask.value.length);
-  const oSlash = /^\s*\/([\w-]*)$/.exec(sUpToCursor);
-  if (oSlash) return { trigger: '/', at: eTask.selectionStart - oSlash[0].length + (oSlash[0].length - oSlash[1].length - 1), word: oSlash[1] };
+  const iCursor = eTask.selectionStart ?? eTask.value.length;
+  const sUpToCursor = eTask.value.slice(0, iCursor);
+  const oSlash = /(?:^|\s)\/([\w-]*)$/.exec(sUpToCursor);
+  if (oSlash) return { trigger: '/', at: iCursor - oSlash[1].length - 1, word: oSlash[1] };
   const oAt = /(?:^|\s)@([^\s@"]*)$/.exec(sUpToCursor);
-  if (oAt && !/image-\d+$|attachment-\d+$|diff$/i.test(oAt[1])) return { trigger: '@', at: eTask.selectionStart - oAt[0].length + (oAt[0].length - oAt[1].length - 1), word: oAt[1] };
+  if (oAt && !/image-\d+$|attachment-\d+$|diff$/i.test(oAt[1])) return { trigger: '@', at: iCursor - oAt[1].length - 1, word: oAt[1] };
   return null;
 }
 async function applyPickerTrigger() {
@@ -1551,11 +1565,16 @@ async function applyPickerTrigger() {
   oPick.at = oTrigger.at;
   oPick.word = oTrigger.word;
   if (oTrigger.trigger === '@') {
+    if (!sProject) { closePicker(); return; }
     const files = await pickerData('workspace-files');
     if (request !== iPickerRequest) return;
     oPick.items = scoreItems(files.map(o => ({ label: o.file })), oPick.word);
   } else {
-    const skills = await pickerData('skill-index');
+    let skills = [];
+    if (sProject) {
+      try { skills = await pickerData('skill-index'); }
+      catch { skills = []; }
+    }
     if (request !== iPickerRequest) return;
     const aBuiltin = [
       { name: 'help', description: 'List composer commands and prefixes' },
@@ -1568,7 +1587,9 @@ async function applyPickerTrigger() {
       { name: 'clear', description: 'Start a new conversation' },
       { name: 'quit', description: 'Start a new conversation' }
     ];
-    oPick.items = oPick.word ? scoreItems([...skills, ...aBuiltin], oPick.word) : [...scoreItems(skills, ''), ...aBuiltin];
+    const bAtStart = oTrigger.at === 0 || /^\s*$/.test(byId('task').value.slice(0, oTrigger.at));
+    const aPool = bAtStart ? [...skills, ...aBuiltin] : skills;
+    oPick.items = oPick.word ? scoreItems(aPool, oPick.word) : (bAtStart ? [...scoreItems(skills, ''), ...aBuiltin] : scoreItems(skills, ''));
   }
   if (!oPick.items.length) { closePicker(); return; }
   oPick.index = 0;
@@ -1707,6 +1728,34 @@ listen(byId('stopTurn'), 'click', async () => {
   await api('stop', { runId: oDetail.runId });
   await detail();
 });
+listen(byId('rollbackTurn'), 'click', async () => {
+  if (!oDetail || oDetail.id !== sId || oDetail.busy || !oDetail.canRollback) return;
+  const eBtn = byId('rollbackTurn');
+  eBtn.disabled = true;
+  try {
+    const oRes = await api('rollback');
+    const aRestoredImages = (oRes.images ?? []).map((oImage, iIdx) => ({
+      ...oImage,
+      token: `@image-${iIdx + 1}`,
+      bytes: Math.ceil((oImage.url.split(',')[1] || '').length * 3 / 4)
+    }));
+    if (oRes.removed) {
+      await index();
+      await reset(oRes.project || sProject, false);
+    } else {
+      await index();
+      await detail();
+    }
+    byId('task').value = oRes.prompt || '';
+    rememberChatInput();
+    aAttachments = aRestoredImages;
+    renderAttachments();
+    focusComposer();
+    notice('Turn rolled back and prompt returned to the composer.');
+  } finally {
+    eBtn.disabled = false;
+  }
+});
 listen(byId('babysit'), 'change', async () => {
   if (sId && !draftKey) {
     try { await api('babysit', { babysit: byId('babysit').checked }); }
@@ -1756,6 +1805,12 @@ document.addEventListener('pointerdown', event => {
   if (!event.target.closest('#popup, #task')) closePicker();
 });
 byId('task').oninput = () => { iHistoryIndex = -1; rememberChatInput(); void applyPickerTrigger().catch(o => showError(o.message)); };
+byId('task').addEventListener('keyup', oEvent => {
+  if (['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(oEvent.key)) return;
+  if (oEvent.key === 'ArrowLeft' || oEvent.key === 'ArrowRight' || oEvent.key === 'Home' || oEvent.key === 'End') {
+    void applyPickerTrigger().catch(o => showError(o.message));
+  }
+});
 byId('task').onpaste = oEvent => { void acceptPaste(oEvent).catch(o => showError(o.message)); };
 // Dragging image files onto the composer attaches them like a paste.
 byId('composer').addEventListener('dragover', oEvent => oEvent.preventDefault());
@@ -2560,7 +2615,29 @@ async function renderSettings() {
   eTheme.value = localStorage.getItem('thinloop.theme') || 'dark';
   eTheme.onchange = () => { localStorage.setItem('thinloop.theme', eTheme.value); theme(); };
   const eConversation = section('Conversation', element('p', 'Actions for the open conversation.'), ...sessionActions());
+  const eCheckUpdate = button('Check for updates', async () => {
+    eCheckUpdate.disabled = true;
+    eCheckUpdate.textContent = 'Checking for updates…';
+    try {
+      const oStatus = await api('check-update');
+      oState.update = oStatus;
+      byId('updateDot').hidden = !(oStatus && oStatus.upToDate === false);
+      if (oStatus && oStatus.upToDate === false) {
+        await renderSettings();
+        byId('settingsView').scrollTo({ top: 0, behavior: 'smooth' });
+        notice(`Update available: ${oStatus.latest}.`);
+      } else if (oStatus && oStatus.upToDate === true) {
+        notice(`Thinloop ${oStatus.current} is up to date.`);
+      } else {
+        notice('Could not determine the latest version from npm.');
+      }
+    } finally {
+      eCheckUpdate.disabled = false;
+      eCheckUpdate.textContent = 'Check for updates';
+    }
+  });
   const eAbout = section('About', element('p', `thinloop ${oState.version ?? ''} · Released ${oState.released ?? ''}`),
+    eCheckUpdate,
     button('Show system prompt', async () => dialog('System prompt', element('pre', (await api('system-prompt', { setup: !sId && byId('setup').checked })).prompt))));
   if (canManageServer()) eAbout.append(button('Restart Thinloop', () => confirmLifecycle(true)));
   const center = input('checkbox');
@@ -2943,9 +3020,9 @@ function drawUsage(rows) {
   const header = byId('creditSummary');
   const row = rows.find(item => item.id === currentProfile()?.id);
   header.hidden = !row && oDetail?.cost == null;
-  // Keep the weekly Codex, coding Copilot and rolling Go headlines independent of window order.
+  // Keep the 5-hour Codex, coding Copilot and rolling Go headlines independent of window order.
   const aWindows = row?.windows.filter(w => Number.isFinite(w.remaining)) ?? [];
-  const headline = { 'openai-responses': 'Weekly', copilot: 'Coding', 'opencode-go': 'rolling' }[row?.id];
+  const headline = { 'openai-responses': '5 hour', copilot: 'Coding', 'opencode-go': 'rolling' }[row?.id];
   const oWindow = aWindows.find(w => w.label === headline) ?? aWindows[0];
   const allowance = row ? `${row.label} · ${oWindow ? `${percent(oWindow.remaining)} left` : 'Usage unavailable'}` : '';
   header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
