@@ -1163,3 +1163,34 @@ test('search matches keywords across prompts and responses with project, timelin
   assert.equal(oWithArch.matches.length, 1);
   assert.equal(oWithArch.matches[0].id, idB);
 });
+
+test('project icons are detected from project favicons and served safely via /project-icon', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-icon-home-'));
+  const sWithIcon = await mkdtemp(path.join(os.tmpdir(), 'thinloop-icon-proj-'));
+  const sNoIcon = await mkdtemp(path.join(os.tmpdir(), 'thinloop-noicon-proj-'));
+  t.after(() => Promise.all([
+    rm(sHome, { recursive: true, force: true }),
+    rm(sWithIcon, { recursive: true, force: true }),
+    rm(sNoIcon, { recursive: true, force: true })
+  ]));
+  const sSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>';
+  await writeFile(path.join(sWithIcon, 'favicon.svg'), sSvg);
+  await writeFile(path.join(sHome, 'config.json'), JSON.stringify({ projects: [sWithIcon, sNoIcon] }));
+  const provider = { async *stream() { yield { textDelta: 'ok' }; } };
+  const { url, server } = await startWeb({ provider, port: 0, home: sHome, cwd: sWithIcon, model: 'fixture' });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const headers = { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' };
+  const oRes = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers, body: JSON.stringify({ action: 'state' }) });
+  const oState = await oRes.json();
+  const sRealWithIcon = oState.projects.find(s => s.endsWith(path.basename(sWithIcon)));
+  const sRealNoIcon = oState.projects.find(s => s.endsWith(path.basename(sNoIcon)));
+  assert.ok(oState.projectIcons[sRealWithIcon], 'expected favicon URL for project with favicon.svg');
+  assert.equal(oState.projectIcons[sRealNoIcon], undefined);
+  const oIconRes = await fetch(`${oUrl.origin}${oState.projectIcons[sRealWithIcon]}`);
+  assert.equal(oIconRes.status, 200);
+  assert.match(oIconRes.headers.get('content-type') || '', /image\/svg\+xml/);
+  assert.equal(await oIconRes.text(), sSvg);
+  const oUnknownRes = await fetch(`${oUrl.origin}/project-icon?project=${encodeURIComponent(sHome)}`);
+  assert.equal(oUnknownRes.status, 404);
+});

@@ -180,3 +180,92 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
     default: throw new Error('Unknown workspace action.');
   }
 }
+
+const oIconTypes = new Map([
+  ['.svg', 'image/svg+xml'], ['.ico', 'image/x-icon'], ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.webp', 'image/webp'], ['.gif', 'image/gif']
+]);
+
+const aIconCandidates = [
+  'favicon.svg', 'favicon.ico', 'favicon.png', 'icon.svg', 'icon.png', 'logo.svg', 'logo.png',
+  'public/favicon.svg', 'public/favicon.ico', 'public/favicon.png', 'public/icon.svg', 'public/icon.png', 'public/logo.svg', 'public/logo.png',
+  'web/public/favicon.svg', 'web/public/favicon.ico', 'web/public/favicon.png', 'web/public/icon.svg', 'web/public/icon.png',
+  'assets/favicon.svg', 'assets/favicon.ico', 'assets/favicon.png', 'assets/icon.svg', 'assets/icon.png', 'assets/logo.svg', 'assets/logo.png',
+  'static/favicon.svg', 'static/favicon.ico', 'static/favicon.png', 'static/icon.svg', 'static/icon.png',
+  'src/favicon.svg', 'src/favicon.ico', 'src/favicon.png', 'src/assets/favicon.svg', 'src/assets/favicon.ico', 'src/assets/logo.svg',
+  'app/favicon.ico', 'app/icon.svg', 'app/icon.png', 'images/favicon.ico', 'images/favicon.png', 'img/favicon.ico'
+];
+
+const aIconHtmlCandidates = ['index.html', 'public/index.html', 'web/public/index.html', 'src/index.html'];
+
+function parseHtmlIconHref(sHtml) {
+  const aLinks = sHtml.match(/<link\b[^>]*>/gi) ?? [];
+  for (const sTag of aLinks) {
+    const oRel = sTag.match(/\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const sRel = (oRel?.[1] ?? oRel?.[2] ?? oRel?.[3] ?? '').toLowerCase();
+    if (!/\b(?:icon|shortcut icon|apple-touch-icon)\b/.test(sRel)) continue;
+    const oHref = sTag.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const sHref = (oHref?.[1] ?? oHref?.[2] ?? oHref?.[3] ?? '').trim();
+    if (!sHref || /^(?:https?:|data:|\/\/)/i.test(sHref)) continue;
+    return sHref.split(/[?#]/, 1)[0];
+  }
+  return '';
+}
+
+async function verifyIconFile(sRootReal, sCandidatePath) {
+  try {
+    const sReal = await realpath(sCandidatePath);
+    if (!containsPath(sRootReal, sReal)) return null;
+    const oStat = await stat(sReal);
+    if (!oStat.isFile() || oStat.size === 0 || oStat.size > 512 * 1024) return null;
+    const sMime = oIconTypes.get(path.extname(sReal).toLowerCase());
+    if (!sMime) return null;
+    return { path: sReal, mime: sMime };
+  } catch { return null; }
+}
+
+// Locate a project favicon/icon file inside sRoot (used for conversation inbox avatars).
+export async function findProjectIcon(sRoot) {
+  let sRootReal;
+  try { sRootReal = await realpath(sRoot); } catch { return null; }
+  for (const sRel of aIconCandidates) {
+    const oFound = await verifyIconFile(sRootReal, path.join(sRootReal, sRel));
+    if (oFound) return oFound;
+  }
+  // Check <link rel="icon" href="..."> in common index.html locations.
+  for (const sHtmlRel of aIconHtmlCandidates) {
+    const sHtmlPath = path.join(sRootReal, sHtmlRel);
+    let sHtml = '';
+    try {
+      const sRealHtml = await realpath(sHtmlPath);
+      if (!containsPath(sRootReal, sRealHtml)) continue;
+      const oHandle = await open(sRealHtml, 'r');
+      try {
+        const oBuf = Buffer.alloc(16384);
+        const { bytesRead } = await oHandle.read(oBuf, 0, oBuf.length, 0);
+        sHtml = oBuf.subarray(0, bytesRead).toString('utf8');
+      } finally { await oHandle.close(); }
+    } catch { continue; }
+    const sHref = parseHtmlIconHref(sHtml);
+    if (!sHref) continue;
+    const sClean = sHref.replace(/^\/+/, '');
+    const aDirs = [path.dirname(sHtmlPath), sRootReal, path.join(sRootReal, 'public')];
+    for (const sBase of aDirs) {
+      const oFound = await verifyIconFile(sRootReal, path.resolve(sBase, sClean));
+      if (oFound) return oFound;
+    }
+  }
+  // Finally check any .ico / favicon* / icon* directly inside root, assets/, or public/.
+  for (const sDir of ['', 'assets', 'public']) {
+    const sFullDir = sDir ? path.join(sRootReal, sDir) : sRootReal;
+    const aEntries = await readdir(sFullDir, { withFileTypes: true }).catch(() => []);
+    const aMatches = aEntries
+      .filter(o => o.isFile() && (/\.ico$/i.test(o.name) || /^(?:favicon|icon|logo)\.(?:svg|png|ico|webp)$/i.test(o.name)))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    for (const oEntry of aMatches) {
+      const oFound = await verifyIconFile(sRootReal, path.join(sFullDir, oEntry.name));
+      if (oFound) return oFound;
+    }
+  }
+  return null;
+}

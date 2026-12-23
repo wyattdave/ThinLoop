@@ -185,7 +185,7 @@ progress{width:100%;accent-color:var(--accent)}
 .mailRow.scheduled>.mailCreated{grid-area:1 / 1 / 2 / -1;white-space:nowrap}
 .mailRow.scheduled>.mailAvatar{grid-row:2}
 .mailRow.scheduled>.draftRow{grid-row:2}
-.mailActions{grid-column:4;grid-row:1 / 4;display:grid;align-self:center}
+.mailActions{grid-column:4;grid-row:1 / 4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;align-self:center}
 .mailActions .mailAction{grid-row:auto}
 .danger,.mailAction.danger:hover{color:var(--danger)}
 @keyframes runningPulse{from{border-left-color:var(--info)}to{border-left-color:color-mix(in srgb,var(--info) 45%,transparent)}}
@@ -196,7 +196,11 @@ progress{width:100%;accent-color:var(--accent)}
 .lists button.failed{color:var(--danger)}
 .lists button.unseenComplete{color:var(--accent)}
 .lists button.running::before,.lists button.attention::before,.lists button.waiting::before,.lists button.failed::before,.lists button.unseenComplete::before{content:'● '}
-.mailAvatar{grid-row:1 / 4;align-self:center;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--surface);border:1px solid var(--line);color:var(--text);font-size:12px;font-weight:650;transition:color .15s,border-color .15s,background-color .15s}
+.mailAvatar{grid-row:1 / 4;align-self:center;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;overflow:hidden;background:var(--surface);border:1px solid var(--line);color:var(--text);font-size:12px;font-weight:650;transition:color .15s,border-color .15s,background-color .15s}
+.mailAvatarImg{width:18px;height:18px;object-fit:contain;display:block;border-radius:3px}
+.mailStatus{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%}
+.mailStatusText{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.providerBadge{display:inline-flex;align-items:center;justify-content:center;flex:none;color:currentColor;opacity:.85}
 .mailRow.unseenComplete{border-left-color:var(--accent)}
 .mailRow.unseenComplete:not([aria-current=true]){background:color-mix(in srgb,var(--accent) 9%,var(--bg))}
 .mailRow.unseenComplete .mailAvatar{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 65%,var(--line));background:color-mix(in srgb,var(--accent) 14%,var(--surface))}
@@ -216,11 +220,12 @@ progress{width:100%;accent-color:var(--accent)}
 .draftRow .mailMain{flex:1;min-width:0;display:grid;gap:2px;overflow:hidden;text-align:left}
 .draftRow .mailAction{grid-row:auto;width:auto;flex:none;font-size:13px;padding:4px 7px}
 .mailAction:hover{color:var(--text)}
-/* Pin icons: muted when unpinned, accent-coloured once pinned */
-.pinIcon.pinned{color:var(--accent)}
-.pinIcon{opacity:.55}
-.pinIcon:hover,.pinIcon.pinned{opacity:1}
-.favouriteProject{color:var(--accent)}
+/* Pin icons: clean white SVG glyph stacked cleanly with archive */
+.pinIcon{display:inline-flex;align-items:center;justify-content:center;color:#fff;opacity:.6;padding:3px 6px}
+:root[data-theme=light] .pinIcon{color:var(--text)}
+.pinIcon:hover,.pinIcon.pinned{opacity:1;color:#fff}
+:root[data-theme=light] .pinIcon:hover,:root[data-theme=light] .pinIcon.pinned{color:var(--text)}
+.pinGlyph{display:block}
 .chatRow{display:flex;align-items:center;gap:2px;min-width:0}
 .projectSummary{display:flex;align-items:center;gap:6px}
 .projectSummary::before{content:"▸";flex:none;font-size:10px;line-height:1}
@@ -237,6 +242,8 @@ details[open]>.projectSummary::before{content:"▾"}
 .projectChats .draftRow .mailMain{grid-row:auto;display:block;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:13px}
 .chatRow>button:first-child{flex:1;min-width:0}
 .chatRow .mailAction{grid-row:auto;width:auto;flex:none;font-size:14px}
+.chatRow .chatActions{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;flex:none}
+.chatRow .chatActions .mailAction{padding:2px 5px;font-size:12px;line-height:1}
 .projectOption{width:100%;display:grid;gap:2px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
 .projectOption[aria-current=true]{border-color:var(--accent)}
 .projectOption strong,.projectOption small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -6,7 +6,7 @@ if (location.hash) {
   history.replaceState(null, '', location.pathname);
 }
 const aEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
-let oState = { chats: [], projects: [], hiddenProjects: [], providers: [] };
+let oState = { chats: [], projects: [], projectIcons: {}, hiddenProjects: [], providers: [] };
 let sProject = '';
 let sId = '';
 let draftKey = '';
@@ -122,27 +122,13 @@ const oPickerCache = new Map();
 let iPickerRequest = 0;
 let aAttachments = [];
 const aPins = new Set(JSON.parse(localStorage.getItem('thinloop.pins') || '[]'));
-const aProjectPins = new Set(JSON.parse(localStorage.getItem('thinloop.projectPins') || '[]'));
 function savePins() {
   localStorage.setItem('thinloop.pins', JSON.stringify([...aPins]));
-  localStorage.setItem('thinloop.projectPins', JSON.stringify([...aProjectPins]));
 }
-// Pin/unpin a conversation: removes any project pin that would duplicate it.
-function toggleChatPin(sId) {
-  const bPinned = aPins.has(sId);
-  if (bPinned) aPins.delete(sId); else aPins.add(sId);
-  savePins();
-  renderIndex();
-  return !bPinned;
-}
-// Pin/unpin a whole project: pins every non-archived conversation in it.
-function toggleProjectPin(sProject) {
-  const bPinned = aProjectPins.has(sProject);
-  if (bPinned) aProjectPins.delete(sProject);
-  else {
-    aProjectPins.add(sProject);
-    for (const oChat of oState.chats.filter(o => o.project === sProject && !o.archived)) aPins.add(oChat.id);
-  }
+// Pin/unpin a conversation.
+function toggleChatPin(sChatId) {
+  const bPinned = aPins.has(sChatId);
+  if (bPinned) aPins.delete(sChatId); else aPins.add(sChatId);
   savePins();
   renderIndex();
   return !bPinned;
@@ -463,8 +449,11 @@ byId('effort').onchange = () => {
 };
 
 // ---- Conversation index ----
+const sPinSvg = '<svg class="pinGlyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l1 6 3 3v2h-6v7l-1 2-1-2v-7H5v-2l3-3z"/></svg>';
+const sPinnedSvg = '<svg class="pinGlyph" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l1 6 3 3v2h-6v7l-1 2-1-2v-7H5v-2l3-3z"/></svg>';
 function pinIconButton(bPinned, sLabel, fn) {
-  const ePin = button(bPinned ? '📌' : '📍', fn);
+  const ePin = button('', fn);
+  ePin.innerHTML = bPinned ? sPinnedSvg : sPinSvg;
   ePin.className = `mailAction pinIcon${bPinned ? ' pinned' : ''}`;
   ePin.title = bPinned ? `Unpin ${sLabel}` : `Pin ${sLabel}`;
   ePin.setAttribute('aria-label', ePin.title);
@@ -478,13 +467,6 @@ function chatButton(oChat) {
   eButton.className = statusFlag(oChat);
   return eButton;
 }
-function favouriteButton(sProject) {
-  const eButton = button(`📌 ${basename(sProject)} · ${sProject}`, () => { sFolder = ''; return showPanel('Files'); });
-  eButton.className = 'favouriteProject';
-  eButton.title = `Pinned project · ${sProject}`;
-  eButton.setAttribute('aria-label', eButton.title);
-  return eButton;
-}
 function chatRow(oChat) {
   const eRow = element('div');
   eRow.className = 'chatRow';
@@ -492,10 +474,14 @@ function chatRow(oChat) {
   eArchive.className = 'mailAction';
   eArchive.title = 'Archive conversation';
   eArchive.setAttribute('aria-label', 'Archive conversation');
-  eRow.append(chatButton(oChat), pinIconButton(aPins.has(oChat.id), 'conversation', () => {
+  const ePin = pinIconButton(aPins.has(oChat.id), 'conversation', () => {
     toggleChatPin(oChat.id);
     notice(aPins.has(oChat.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
-  }), eArchive);
+  });
+  const eActions = element('div');
+  eActions.className = 'chatActions';
+  eActions.append(eArchive, ePin);
+  eRow.append(chatButton(oChat), eActions);
   return eRow;
 }
 function confirmHideProject(sFolder) {
@@ -515,19 +501,27 @@ function confirmHideProject(sFolder) {
 }
 function renderIndex() {
   const aChats = oState.chats.filter(o => !o.archived && !oState.hiddenProjects.includes(o.project)).sort((a, b) => b.updated - a.updated);
-  for (const [sTarget, aItems] of [['pins', aChats.filter(o => aPins.has(o.id))]]) {
-    const eList = byId(sTarget);
-    eList.replaceChildren(...aItems.map(chatButton));
-    if (!aItems.length) {
-      const eNote = element('p', sTarget === 'pins' ? 'No pinned chats' : 'No conversations yet');
-      eNote.className = 'empty';
-      eList.append(eNote);
-    }
+  const aPinnedChats = aChats.filter(o => aPins.has(o.id));
+  const sPinnedKey = '__pinned__';
+  const ePinnedGroup = element('details');
+  ePinnedGroup.open = !closedProjects.has(sPinnedKey);
+  const ePinnedSummary = element('summary');
+  ePinnedSummary.className = 'projectSummary pinnedProjectSummary';
+  ePinnedSummary.title = 'Pinned conversations';
+  const ePinnedName = element('span', 'Pinned');
+  ePinnedName.className = 'projectName';
+  ePinnedSummary.append(ePinnedName);
+  ePinnedGroup.ontoggle = () => { if (ePinnedGroup.isConnected) ePinnedGroup.open ? closedProjects.delete(sPinnedKey) : closedProjects.add(sPinnedKey); };
+  const ePinnedList = element('div');
+  ePinnedList.className = 'projectChats';
+  if (aPinnedChats.length) ePinnedList.append(...aPinnedChats.map(chatRow));
+  else {
+    const eNote = element('p', 'No pinned conversations');
+    eNote.className = 'empty';
+    ePinnedList.append(eNote);
   }
-  byId('favourites').replaceChildren(...oState.projects.filter(s => aProjectPins.has(s)).map(s => favouriteButton(s)));
-  const eFavourites = byId('favourites').closest('details');
-  if (eFavourites) eFavourites.hidden = ![...aProjectPins].some(s => oState.projects.includes(s));
-  byId('projects').replaceChildren(...oState.projects.map(s => {
+  ePinnedGroup.append(ePinnedSummary, ePinnedList);
+  const aProjectGroups = oState.projects.map(s => {
     const group = element('details');
     group.open = !closedProjects.has(s);
     const title = element('summary');
@@ -540,13 +534,7 @@ function renderIndex() {
     add.title = `New conversation in ${basename(s)}`;
     add.setAttribute('aria-label', `New conversation in ${basename(s)}`);
     add.addEventListener('click', oEvent => { oEvent.preventDefault(); oEvent.stopPropagation(); });
-    const bProjectPinned = aProjectPins.has(s);
-    const pin = pinIconButton(bProjectPinned, `project ${basename(s)}`, () => {
-      toggleProjectPin(s);
-      notice(aProjectPins.has(s) ? `Pinned ${basename(s)} and its conversations.` : `Unpinned ${basename(s)}.`);
-    });
-    pin.addEventListener('click', oEvent => { oEvent.preventDefault(); oEvent.stopPropagation(); });
-    title.append(name, pin, add);
+    title.append(name, add);
     group.ontoggle = () => { if (group.isConnected) group.open ? closedProjects.delete(s) : closedProjects.add(s); };
     const list = element('div');
     list.className = 'projectChats';
@@ -555,7 +543,8 @@ function renderIndex() {
       button('Hide project…', () => confirmHideProject(s)));
     group.append(title, list);
     return group;
-  }));
+  });
+  byId('projects').replaceChildren(ePinnedGroup, ...aProjectGroups);
   if (!oState.projects.length) byId('projects').append(Object.assign(
     element('p', 'No visible projects. Use Choose project… to start a conversation.'), { className: 'empty' }));
   mailbox(mailboxFolder);
@@ -2213,16 +2202,102 @@ const providerMarks = new Map([
     <path d="M4 5q-1 7 4 6 4 0 4-7 0 7 4 7 5 1 4-6M8 15v2m8-2v2"/>`],
   ['opencode-go', '<path fill="currentColor" fill-rule="evenodd" stroke="none" d="M3 2h18v20H3zM7 6v12h10V6z"/><path fill="currentColor" opacity=".45" stroke="none" d="M7 10h10v8H7z"/>']
 ]);
-function providerAvatar(selection) {
-  const avatar = element('span');
-  avatar.className = 'mailAvatar';
-  const profile = oState.providers.find(p => p.id === selection?.provider);
-  const mark = providerMarks.get(profile?.id) ?? '<path d="M3 4h18v13H9l-6 4z"/>';
-  avatar.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${mark}</svg>`;
-  avatar.title = profile ? [profile.label, selection.model, selection.effort].filter(Boolean).join(' · ') : 'No saved provider';
-  avatar.setAttribute('role', 'img');
-  avatar.setAttribute('aria-label', avatar.title);
-  return avatar;
+// 20 curated fallback icons for projects that do not provide a favicon or logo.
+const aProjectFallbackIcons = [
+  // 1. Terminal
+  '<path d="M4 17l6-5-6-5M12 19h8"/>',
+  // 2. Code brackets
+  '<path d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 4l-2 16"/>',
+  // 3. Rocket
+  '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>',
+  // 4. Compass
+  '<circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+  // 5. Cube / Package
+  '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>',
+  // 6. Database
+  '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"/>',
+  // 7. Globe
+  '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  // 8. Lightning bolt
+  '<polygon points="13 2 4 14 12 14 11 22 20 10 12 10 13 2"/>',
+  // 9. Sparkle / Star
+  '<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z"/>',
+  // 10. Layers
+  '<polygon points="12 3 3 8 12 13 21 8 12 3"/><path d="M3 13l9 5 9-5M3 17.5l9 5 9-5"/>',
+  // 11. CPU / Chip
+  '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>',
+  // 12. Flame
+  '<path d="M12 2c.5 3.5-2 5.5-2 8a4 4 0 0 0 8 0c0-3-2-5-2-7 3 2.5 5 5.5 5 9a9 9 0 1 1-18 0c0-4 2.5-7 9-10z"/>',
+  // 13. Anchor
+  '<circle cx="12" cy="5" r="2.5"/><path d="M12 7.5V21M5 12H2a10 10 0 0 0 20 0h-3M8 10h8"/>',
+  // 14. Shield
+  '<path d="M12 2l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/>',
+  // 15. Leaf
+  '<path d="M20 4c-7 0-14 4-14 14 0 1.5.5 2 2 2 10 0 14-7 14-14 0-1.5-.5-2-2-2z"/><path d="M4 20l8-8"/>',
+  // 16. Diamond / Gem
+  '<polygon points="6 4 18 4 22 10 12 21 2 10 6 4"/><path d="M2 10h20M12 21L8 10l4-6 4 6-4 11"/>',
+  // 17. Wrench
+  '<path d="M14.7 6.3a4.5 4.5 0 0 0-6.2 6.2L3 18l3 3 5.5-5.5a4.5 4.5 0 0 0 6.2-6.2l-2.6 2.6-3-3z"/>',
+  // 18. Book
+  '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/>',
+  // 19. Flask / Lab
+  '<path d="M9 3h6M10 3v6l-5.5 9A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-3L14 9V3"/><path d="M7.5 15h9"/>',
+  // 20. Git branch
+  '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-3 5.5-12 5.5"/>'
+];
+const sProjectIconsKey = 'thinloop.projectIcons';
+const oAssignedProjectIcons = (() => {
+  try {
+    const oSaved = JSON.parse(localStorage.getItem(sProjectIconsKey) || '{}');
+    return oSaved && typeof oSaved === 'object' ? oSaved : {};
+  } catch { return {}; }
+})();
+function projectFallbackIconIndex(sProjectPath) {
+  const sKey = sProjectPath || '__default__';
+  const iSaved = oAssignedProjectIcons[sKey];
+  if (Number.isInteger(iSaved) && iSaved >= 0 && iSaved < aProjectFallbackIcons.length) return iSaved;
+  const aUsed = new Set(Object.values(oAssignedProjectIcons));
+  const aUnused = aProjectFallbackIcons.map((_, i) => i).filter(i => !aUsed.has(i));
+  const aPool = aUnused.length ? aUnused : aProjectFallbackIcons.map((_, i) => i);
+  const iPicked = aPool[Math.floor(Math.random() * aPool.length)];
+  oAssignedProjectIcons[sKey] = iPicked;
+  try { localStorage.setItem(sProjectIconsKey, JSON.stringify(oAssignedProjectIcons)); } catch {}
+  return iPicked;
+}
+function projectFallbackSvg(sProjectPath) {
+  const sMark = aProjectFallbackIcons[projectFallbackIconIndex(sProjectPath)];
+  return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${sMark}</svg>`;
+}
+function projectAvatar(sProjectPath) {
+  const eAvatar = element('span');
+  eAvatar.className = 'mailAvatar';
+  const sName = basename(sProjectPath) || 'Project';
+  eAvatar.title = sProjectPath || sName;
+  eAvatar.setAttribute('role', 'img');
+  eAvatar.setAttribute('aria-label', sName);
+  const sIconUrl = oState.projectIcons?.[sProjectPath];
+  if (sIconUrl) {
+    const eImg = element('img');
+    eImg.className = 'mailAvatarImg';
+    eImg.src = sIconUrl;
+    eImg.alt = '';
+    eImg.onerror = () => { eAvatar.innerHTML = projectFallbackSvg(sProjectPath); };
+    eAvatar.append(eImg);
+  } else {
+    eAvatar.innerHTML = projectFallbackSvg(sProjectPath);
+  }
+  return eAvatar;
+}
+function providerStatusIcon(oSelection) {
+  const eBadge = element('span');
+  eBadge.className = 'providerBadge';
+  const oProfile = oState.providers.find(o => o.id === oSelection?.provider);
+  const sMark = providerMarks.get(oProfile?.id) ?? '<path d="M3 4h18v13H9l-6 4z"/>';
+  eBadge.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${sMark}</svg>`;
+  eBadge.title = oProfile ? [oProfile.label, oSelection?.model, oSelection?.effort].filter(Boolean).join(' · ') : 'No saved provider';
+  eBadge.setAttribute('role', 'img');
+  eBadge.setAttribute('aria-label', eBadge.title);
+  return eBadge;
 }
 function mailbox(folder) {
   mailboxFolder = folder;
@@ -2250,7 +2325,7 @@ function mailbox(folder) {
     item.className = `mailRow${flag ? ` ${flag}` : ''}`;
     item.title = `${row.project}\n${subject}\n${status}`;
     item.setAttribute('aria-current', String(isDraft ? draftKey === row.key : sId === row.id));
-    const avatar = providerAvatar(isDraft ? row : row.selection);
+    const avatar = projectAvatar(row.project);
     const date = new Date(isDraft ? row.created ?? row.updated : row.updated);
     const time = element('time');
     time.className = 'mailCreated';
@@ -2260,12 +2335,16 @@ function mailbox(folder) {
       time.textContent = date.toDateString() === new Date().toDateString() ?
         date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
-    const eStatus = element('small', status);
+    const eStatus = element('small');
+    eStatus.className = 'mailStatus';
+    const eStatusText = element('span', status);
+    eStatusText.className = 'mailStatusText';
+    eStatus.append(providerStatusIcon(isDraft ? row : row.selection), eStatusText);
     if (isDraft && row.runAt && !row.error) {
       const eRunAt = element('time', scheduledTime(row.runAt));
       eRunAt.dateTime = new Date(row.runAt).toISOString();
       eRunAt.title = new Date(row.runAt).toLocaleString();
-      eStatus.append(' ', eRunAt);
+      eStatusText.append(' ', eRunAt);
       item.title += ` ${eRunAt.textContent}`;
     }
     (isDraft ? main.querySelector('.mailMain') : main)
@@ -2288,16 +2367,18 @@ function mailbox(folder) {
         toggleChatPin(row.id);
         notice(aPins.has(row.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
       });
+      const actions = element('div');
+      actions.className = 'mailActions';
       if (bRestore) {
-        const actions = element('div');
-        actions.className = 'mailActions';
         const remove = button('🗑', () => confirmDeleteConversation(row));
         remove.className = 'mailAction danger';
         remove.title = 'Delete archived conversation';
         remove.setAttribute('aria-label', remove.title);
         actions.append(action, pin, remove);
-        item.append(actions);
-      } else item.append(pin, action);
+      } else {
+        actions.append(action, pin);
+      }
+      item.append(actions);
     }
     return item;
   }));
@@ -3262,7 +3343,6 @@ async function renderSettings() {
   for (const s of ['dark', 'light', 'system']) eTheme.add(new Option(s[0].toUpperCase() + s.slice(1), s));
   eTheme.value = localStorage.getItem('thinloop.theme') || 'dark';
   eTheme.onchange = () => { localStorage.setItem('thinloop.theme', eTheme.value); theme(); };
-  const eConversation = section('Conversation', element('p', 'Actions for the open conversation.'), ...sessionActions());
   const eCheckUpdate = button('Check for updates', async () => {
     eCheckUpdate.disabled = true;
     eCheckUpdate.textContent = 'Checking for updates…';
@@ -3336,7 +3416,7 @@ async function renderSettings() {
     element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),
     eWinNotify);
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, conversationSearchCard(), portabilityCard(), remoteCard(), eConversation, eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, conversationSearchCard(), portabilityCard(), remoteCard(), eAbout].filter(Boolean));
   const [oInst, oData] = await Promise.all([
     api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
     api('skills-list').catch(oError => ({ skills: [], projectTrusted: false, error: oError.message }))

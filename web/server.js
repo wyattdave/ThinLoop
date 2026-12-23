@@ -17,7 +17,7 @@ import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { executeTurn } from '../core/loop.js';
-import { workspaceAction, workspaceIndex } from './workspace.js';
+import { findProjectIcon, workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
 import { copilotAccount, copilotLogin } from '../providers/copilot.js';
 import { providerRegistry } from '../providers/registry.js';
@@ -81,6 +81,23 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   let drafts = oConfig.drafts ?? [];
   const archived = new Set(oConfig.archived ?? []);
   const hiddenProjects = new Set(oConfig.hiddenProjects ?? []);
+  const oProjectIconCache = new Map();
+  async function getProjectIcon(sRoot) {
+    const oCached = oProjectIconCache.get(sRoot);
+    if (oCached && Date.now() - oCached.at < 60_000) return oCached.icon;
+    const oIcon = await findProjectIcon(sRoot).catch(() => null);
+    oProjectIconCache.set(sRoot, { at: Date.now(), icon: oIcon });
+    return oIcon;
+  }
+  async function projectIconsMap() {
+    const oIcons = {};
+    const aAll = [...new Set([...aProjects, ...[...oChats.values()].map(o => o.project), ...drafts.map(o => o.project)].filter(Boolean))];
+    await Promise.all(aAll.map(async sRoot => {
+      const oIcon = await getProjectIcon(sRoot);
+      if (oIcon) oIcons[sRoot] = `/project-icon?project=${encodeURIComponent(sRoot)}`;
+    }));
+    return oIcons;
+  }
   let bWindowsNotifications = Boolean(oConfig.windowsNotifications);
   let mutation = Promise.resolve();
   function serializeMutation(edit) {
@@ -474,7 +491,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'index' });
       return { windowsNotifications: bWindowsNotifications };
     }
-    if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)),
+    if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)), projectIcons: await projectIconsMap(),
       hiddenProjects: [...hiddenProjects], drafts, chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
@@ -1134,6 +1151,20 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       // Project HTML preview for the side panel: /preview?project=...&file=... serves a
       // workspace .html/.htm inline. Only visible projects and paths inside them resolve,
       // and the response skips the app CSP so scripts and styles in the file run.
+      if (req.method === 'GET' && req.url.startsWith('/project-icon?')) {
+        const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
+        const sRoot = oQuery.get('project') ?? '';
+        const bKnown = aProjects.includes(sRoot) || [...oChats.values()].some(o => o.project === sRoot) || drafts.some(o => o.project === sRoot);
+        if (!bKnown) { res.writeHead(404).end(); return; }
+        try {
+          const oIcon = await getProjectIcon(sRoot);
+          if (!oIcon) { res.writeHead(404).end(); return; }
+          const oBytes = await readFile(oIcon.path);
+          res.setHeader('Cache-Control', 'private, max-age=60');
+          res.writeHead(200, { 'Content-Type': oIcon.mime }).end(oBytes);
+        } catch { res.writeHead(404).end(); }
+        return;
+      }
       if (req.method === 'GET' && req.url.startsWith('/preview?')) {
         const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
         const sRoot = oQuery.get('project') ?? '';
