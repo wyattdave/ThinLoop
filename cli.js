@@ -32,11 +32,13 @@ async function main() {
     continue: { type: 'boolean', short: 'c' },
     resume: { type: 'string' },
     effort: { type: 'string' },
+    project: { type: 'string' },
+    'on-conflict': { type: 'string' },
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
     console.log('thinloop web --lan  # enable private Wi-Fi pairing for this run');
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh|max]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop skills\n${sHelp}`);
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh|max]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop export [file.json]\nthinloop import <file.json|.jsonl> [--project DIR] [--on-conflict skip|duplicate|overwrite]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -89,6 +91,48 @@ async function main() {
       }
     });
     if (!oResult.cancelled) console.log('Uninstall complete: sign-ins, conversations and settings are gone.');
+    return;
+  }
+  if (sAction === 'export' && positionals.length <= 2) {
+    const { exportConversationsBundle } = await import('./core/portability.js');
+    const { writeFile } = await import('node:fs/promises');
+    const oBundle = await exportConversationsBundle(harnessHome, { includeArchived: true });
+    const sOut = positionals[1] || `thinloop-conversations-${new Date().toISOString().slice(0, 10)}.json`;
+    await writeFile(sOut, JSON.stringify(oBundle, null, 2), 'utf8');
+    console.log(`Exported ${oBundle.conversations.length} conversation(s) and ${oBundle.drafts.length} draft(s) to ${path.resolve(sOut)}`);
+    return;
+  }
+  if (sAction === 'import' && positionals.length === 2) {
+    const { importConversationsBundle, parseUploadedExternalFile } = await import('./core/portability.js');
+    const { readFile } = await import('node:fs/promises');
+    const { randomUUID } = await import('node:crypto');
+    const sFile = positionals[1];
+    const sContent = await readFile(sFile, 'utf8');
+    const oParsed = parseUploadedExternalFile(path.basename(sFile), sContent);
+    const oBundle = oParsed.kind === 'bundle'
+      ? oParsed.bundle
+      : {
+          format: 'thinloop-conversations',
+          version: 1,
+          conversations: oParsed.sessions.map(o => ({
+            id: randomUUID(),
+            workspace: o.workspace,
+            started: o.started,
+            updated: o.updated,
+            selection: o.selection,
+            title: o.title,
+            messages: o.messages,
+            turns: o.turns
+          }))
+        };
+    const sConflict = ['skip', 'duplicate', 'overwrite'].includes(values['on-conflict'])
+      ? values['on-conflict']
+      : (oParsed.kind === 'bundle' ? 'skip' : 'duplicate');
+    const oRes = await importConversationsBundle(harnessHome, oBundle, {
+      targetProject: values.project || process.cwd(),
+      onConflict: sConflict
+    });
+    console.log(`Imported ${oRes.imported}, skipped ${oRes.skipped}, failed ${oRes.failed}${oRes.draftsImported ? `, ${oRes.draftsImported} draft(s)` : ''}.`);
     return;
   }
   if (positionals.length && !(['skills', 'web', 'setup-gitbash', 'uninstall'].includes(sAction) && positionals.length === 1)) throw new Error('Unknown arguments; see --help.');
@@ -167,7 +211,12 @@ async function main() {
           if (sArg && !['dark', 'light', 'system'].includes(sArg)) throw new Error('Choose dark, light or system.');
           sTheme = sArg || sTheme;
           console.log(`Terminal prompt theme: ${sTheme}`); return;
-        case '/context': console.log(JSON.stringify(await oSession.read(), null, 2)); return;
+        case '/context': {
+          const aCtx = await oSession.read();
+          const sExtra = await instructions();
+          if (sExtra && aCtx[0]?.role === 'system') aCtx[0].content += `\n\n${sExtra}`;
+          console.log(JSON.stringify(aCtx, null, 2)); return;
+        }
         case '/undo': await oSession.undo(); console.log('Previous conversation context restored.'); return;
         default: {
           const oSkill = oDiscovery.skills.get(sCommand.slice(1));

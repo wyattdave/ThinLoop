@@ -25,6 +25,7 @@ import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../
 import { selectFolder } from './select-folder.js';
 import { createLan } from './lan.js';
 import { sendWindowsNotification } from './notify.js';
+import { exportConversationsBundle, importConversationsBundle, discoverExternalSessions, importExternalSessions, parseUploadedExternalFile } from '../core/portability.js';
 
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
@@ -35,7 +36,7 @@ for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
 }
 oAssets.set('/xterm.css', [new URL(import.meta.resolve('@xterm/xterm/css/xterm.css')), 'text/css']);
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart, externalRoots = null }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -665,6 +666,111 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         turns: oChat.turns, currentTurn: oChat.currentTurn, canRollback: bCanRollback,
         error: oChat.error, uncertain: oChat.uncertain };
     }
+    if (oBody.action === 'context' && oChat) {
+      const aMessages = structuredClone(oChat.base ?? await oChat.session.read());
+      const sExtra = await instructions(home, oBody.setup === true);
+      if (sExtra && aMessages[0]?.role === 'system') aMessages[0].content += `\n\n${sExtra}`;
+      return { messages: aMessages };
+    }
+    if (oBody.action === 'export-conversations') {
+      return exportConversationsBundle(home, {
+        ids: Array.isArray(oBody.ids) ? oBody.ids : null,
+        includeArchived: oBody.includeArchived !== false
+      });
+    }
+    if (oBody.action === 'import-conversations') {
+      return serializeMutation(async () => {
+        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || aProjects[0] || '';
+        const oResult = await importConversationsBundle(home, oBody.bundle, {
+          targetProject: sTargetProject,
+          projectMap: oBody.projectMap && typeof oBody.projectMap === 'object' ? oBody.projectMap : {},
+          onConflict: ['skip', 'duplicate', 'overwrite'].includes(oBody.onConflict) ? oBody.onConflict : 'skip',
+          includeDrafts: oBody.includeDrafts !== false
+        });
+        const oFresh = await readConfig(home);
+        for (const sProj of oResult.projects ?? []) {
+          if (!aProjects.some(s => !path.relative(s, sProj))) aProjects.push(sProj);
+          hiddenProjects.delete(sProj);
+        }
+        archived.clear();
+        for (const sAid of oFresh.archived ?? []) archived.add(sAid);
+        drafts = oFresh.drafts ?? [];
+        for (const oRow of oResult.results ?? []) {
+          if (oRow.status === 'imported' || oRow.status === 'overwritten') {
+            oChats.delete(oRow.id);
+            await restoreSession(oRow.id);
+          }
+        }
+        publish({ type: 'index' });
+        return oResult;
+      });
+    }
+    if (oBody.action === 'import-external-file') {
+      return serializeMutation(async () => {
+        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || aProjects[0] || '';
+        const oParsed = parseUploadedExternalFile(oBody.filename || '', oBody.content || '');
+        const oBundle = oParsed.kind === 'bundle'
+          ? oParsed.bundle
+          : {
+              format: 'thinloop-conversations',
+              version: 1,
+              conversations: oParsed.sessions.map(o => ({
+                id: randomUUID(),
+                workspace: o.workspace,
+                started: o.started,
+                updated: o.updated,
+                selection: o.selection,
+                title: o.title,
+                messages: o.messages,
+                turns: o.turns
+              }))
+            };
+        const oResult = await importConversationsBundle(home, oBundle, {
+          targetProject: sTargetProject,
+          onConflict: ['skip', 'duplicate', 'overwrite'].includes(oBody.onConflict) ? oBody.onConflict : 'duplicate',
+          includeDrafts: oBody.includeDrafts !== false
+        });
+        const oFresh = await readConfig(home);
+        for (const sProj of oResult.projects ?? []) {
+          if (!aProjects.some(s => !path.relative(s, sProj))) aProjects.push(sProj);
+          hiddenProjects.delete(sProj);
+        }
+        archived.clear();
+        for (const sAid of oFresh.archived ?? []) archived.add(sAid);
+        drafts = oFresh.drafts ?? [];
+        for (const oRow of oResult.results ?? []) {
+          if (oRow.status === 'imported' || oRow.status === 'overwritten') {
+            oChats.delete(oRow.id);
+            await restoreSession(oRow.id);
+          }
+        }
+        publish({ type: 'index' });
+        return { ...oResult, detected: oParsed.kind === 'bundle' ? 'ThinLoop' : (oParsed.sessions[0]?.sourceLabel || 'External') };
+      });
+    }
+    if (oBody.action === 'external-sessions-scan') {
+      const sSource = ['all', 'vscode', 'copilot', 'codex', 'opencode'].includes(oBody.source) ? oBody.source : 'all';
+      const iLimit = Math.min(200, Math.max(1, Number(oBody.limit) || 60));
+      return discoverExternalSessions({ source: sSource, limit: iLimit, roots: externalRoots });
+    }
+    if (oBody.action === 'external-sessions-import') {
+      return serializeMutation(async () => {
+        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || aProjects[0] || '';
+        const oResult = await importExternalSessions(home, oBody.keys, { targetProject: sTargetProject, roots: externalRoots });
+        for (const sProj of oResult.projects ?? []) {
+          if (!aProjects.some(s => !path.relative(s, sProj))) aProjects.push(sProj);
+          hiddenProjects.delete(sProj);
+        }
+        for (const oRow of oResult.results ?? []) {
+          if (oRow.status === 'imported') {
+            oChats.delete(oRow.id);
+            await restoreSession(oRow.id);
+          }
+        }
+        publish({ type: 'index' });
+        return oResult;
+      });
+    }
     if (oBody.action === 'file-stats') {
       const sTarget = oChat?.session.workspace ?? oBody.project;
       if (!aProjects.includes(sTarget)) throw new Error('Choose an available project.');
@@ -994,7 +1100,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       let iSize = 0;
       for await (const oChunk of req) {
         iSize += oChunk.length;
-        if (iSize > 20 * 1024 * 1024) throw new Error('Request too large.'); // One image can exceed 1 MB.
+        if (iSize > 100 * 1024 * 1024) throw new Error('Request too large.'); // Conversation exports and images can be large.
         aChunks.push(oChunk);
       }
       if (!bLocal && !oLan.device(req)) { res.writeHead(401).end(); return; }

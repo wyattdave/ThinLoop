@@ -2586,6 +2586,200 @@ function splitSkillBody(sContent) {
   const aMatch = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(sContent);
   return sContent.slice(aMatch ? aMatch[0].length : 0).replace(/^\s*\n/, '');
 }
+function portabilityCard() {
+  const eTarget = element('select');
+  eTarget.setAttribute('aria-label', 'Fallback project for imported conversations');
+  const aProjects = oState.projects ?? [];
+  for (const sProj of aProjects) eTarget.add(new Option(`${basename(sProj)} (${sProj})`, sProj));
+  if (sProject && aProjects.includes(sProject)) eTarget.value = sProject;
+
+  const eConflict = element('select');
+  eConflict.setAttribute('aria-label', 'Duplicate conversation handling');
+  eConflict.add(new Option('Skip existing IDs', 'skip'));
+  eConflict.add(new Option('Keep both (new ID)', 'duplicate'));
+  eConflict.add(new Option('Overwrite existing IDs', 'overwrite'));
+
+  const eExportStatus = element('small', '');
+  const eExportAll = button('Export all conversations (.json)', async () => {
+    eExportAll.disabled = true;
+    eExportStatus.textContent = 'Building export…';
+    try {
+      const oBundle = await api('export-conversations', { includeArchived: true });
+      const sJson = JSON.stringify(oBundle, null, 2);
+      const sDate = new Date().toISOString().slice(0, 10);
+      const eLink = element('a');
+      eLink.href = URL.createObjectURL(new Blob([sJson], { type: 'application/json' }));
+      eLink.download = `thinloop-conversations-${sDate}.json`;
+      eLink.click();
+      setTimeout(() => URL.revokeObjectURL(eLink.href), 1500);
+      const iCount = oBundle.conversations?.length ?? 0;
+      const iDrafts = oBundle.drafts?.length ?? 0;
+      eExportStatus.textContent = `Exported ${iCount} conversation${iCount === 1 ? '' : 's'}${iDrafts ? ` and ${iDrafts} draft${iDrafts === 1 ? '' : 's'}` : ''}.`;
+      notice(eExportStatus.textContent);
+    } finally { eExportAll.disabled = false; }
+  });
+
+  const eFileInput = input('file');
+  eFileInput.accept = '.json,.jsonl,application/json';
+  eFileInput.hidden = true;
+  const eImportFileBtn = button('Import from file…', () => { eFileInput.value = ''; eFileInput.click(); });
+  eFileInput.onchange = async () => {
+    const oFile = eFileInput.files?.[0];
+    if (!oFile) return;
+    eImportFileBtn.disabled = true;
+    eExportStatus.textContent = `Importing ${oFile.name}…`;
+    try {
+      const sText = await oFile.text();
+      const oRes = await api('import-external-file', {
+        filename: oFile.name,
+        content: sText,
+        targetProject: eTarget.value || sProject,
+        onConflict: eConflict.value
+      });
+      await index();
+      const sSummary = `Imported ${oRes.imported}${oRes.skipped ? `, skipped ${oRes.skipped}` : ''}${oRes.failed ? `, failed ${oRes.failed}` : ''}${oRes.draftsImported ? `, ${oRes.draftsImported} draft(s)` : ''} (${oRes.detected || 'JSON'}).`;
+      eExportStatus.textContent = sSummary;
+      notice(sSummary);
+    } catch (oError) {
+      eExportStatus.textContent = oError.message;
+      showError(oError.message);
+    } finally { eImportFileBtn.disabled = false; }
+  };
+
+  const eTransferRow = element('div');
+  eTransferRow.className = 'row';
+  eTransferRow.append(eExportAll, eImportFileBtn, eFileInput);
+
+  // External harness scanner (VS Code, GitHub Copilot, Codex, OpenCode)
+  const eSource = element('select');
+  eSource.setAttribute('aria-label', 'External harness source');
+  eSource.add(new Option('All harnesses', 'all'));
+  eSource.add(new Option('VS Code (Copilot Chat)', 'vscode'));
+  eSource.add(new Option('GitHub Copilot CLI / App', 'copilot'));
+  eSource.add(new Option('Codex', 'codex'));
+  eSource.add(new Option('OpenCode', 'opencode'));
+
+  const eFilter = input('search', '');
+  eFilter.placeholder = 'Filter by title, workspace or model…';
+  eFilter.setAttribute('aria-label', 'Filter detected external sessions');
+
+  const eScanStatus = element('small', 'Scan this PC to import conversations from VS Code, GitHub Copilot, Codex, or OpenCode.');
+  const eList = element('div');
+  eList.className = 'importList';
+  const aSelected = new Set();
+  let aScanned = [];
+
+  const eImportSelected = button('Import selected (0)', async () => {
+    if (!aSelected.size) return;
+    eImportSelected.disabled = true;
+    eScanStatus.textContent = `Importing ${aSelected.size} session${aSelected.size === 1 ? '' : 's'}…`;
+    try {
+      const oRes = await api('external-sessions-import', {
+        keys: [...aSelected],
+        targetProject: eTarget.value || sProject
+      });
+      await index();
+      aSelected.clear();
+      renderScanned();
+      const sMsg = `Imported ${oRes.imported} conversation${oRes.imported === 1 ? '' : 's'}${oRes.failed ? ` (${oRes.failed} failed)` : ''}.`;
+      eScanStatus.textContent = sMsg;
+      notice(sMsg);
+    } catch (oError) {
+      eScanStatus.textContent = oError.message;
+      showError(oError.message);
+    } finally { updateImportButton(); }
+  });
+  eImportSelected.disabled = true;
+
+  function updateImportButton() {
+    eImportSelected.textContent = `Import selected (${aSelected.size})`;
+    eImportSelected.disabled = aSelected.size === 0;
+  }
+
+  function renderScanned() {
+    const sQ = eFilter.value.trim().toLowerCase();
+    const aVisible = aScanned.filter(o => {
+      if (!sQ) return true;
+      return (o.title || '').toLowerCase().includes(sQ) ||
+        (o.workspace || '').toLowerCase().includes(sQ) ||
+        (o.sourceLabel || '').toLowerCase().includes(sQ) ||
+        (o.model || '').toLowerCase().includes(sQ);
+    });
+    if (!aVisible.length) {
+      eList.replaceChildren(element('p', aScanned.length ? 'No sessions match that filter.' : 'No external sessions loaded yet.'));
+      updateImportButton();
+      return;
+    }
+    eList.replaceChildren(...aVisible.map(oItem => {
+      const eRow = element('label');
+      eRow.className = 'importRow';
+      const eBox = input('checkbox');
+      eBox.checked = aSelected.has(oItem.key);
+      eBox.onchange = () => {
+        if (eBox.checked) aSelected.add(oItem.key);
+        else aSelected.delete(oItem.key);
+        updateImportButton();
+      };
+      const eBody = element('div');
+      eBody.className = 'importRowBody';
+      const eTop = element('div');
+      eTop.className = 'importRowHead';
+      const eBadge = element('span', oItem.sourceLabel);
+      eBadge.className = 'badge';
+      const eTitle = element('strong', oItem.title || 'Untitled session');
+      eTop.append(eTitle, eBadge);
+      const sWhen = oItem.updated ? new Date(oItem.updated).toLocaleString() : '';
+      const aMeta = [
+        `${oItem.turnCount || 0} turn${oItem.turnCount === 1 ? '' : 's'}`,
+        oItem.model || '',
+        oItem.workspace ? basename(oItem.workspace) : 'Uses fallback project',
+        sWhen
+      ].filter(Boolean);
+      const eMeta = element('small', aMeta.join(' · '));
+      eMeta.title = oItem.workspace || oItem.file || '';
+      eBody.append(eTop, eMeta);
+      eRow.append(eBox, eBody);
+      return eRow;
+    }));
+    updateImportButton();
+  }
+
+  const eScan = button('Scan this PC', async () => {
+    eScan.disabled = true;
+    eScanStatus.textContent = 'Scanning local harness folders…';
+    try {
+      const oData = await api('external-sessions-scan', { source: eSource.value, limit: 80 });
+      aScanned = oData.sessions ?? [];
+      aSelected.clear();
+      const oC = oData.counts ?? {};
+      eScanStatus.textContent = `Found ${aScanned.length} session${aScanned.length === 1 ? '' : 's'} (VS Code: ${oC.vscode || 0} · Copilot: ${oC.copilot || 0} · Codex: ${oC.codex || 0} · OpenCode: ${oC.opencode || 0}).`;
+      renderScanned();
+    } catch (oError) {
+      eScanStatus.textContent = oError.message;
+      showError(oError.message);
+    } finally { eScan.disabled = false; }
+  });
+
+  eFilter.oninput = renderScanned;
+
+  const eScanControls = element('div');
+  eScanControls.className = 'row';
+  eScanControls.append(eSource, eScan, eImportSelected);
+
+  return section('Backup & Import',
+    element('p', 'Export all ThinLoop conversations and drafts to a single JSON file to move between devices, or import a ThinLoop backup or external session file (.json / .jsonl).'),
+    field('Fallback project (used when an imported folder does not exist on this PC)', eTarget),
+    field('When importing an existing ThinLoop conversation ID', eConflict),
+    eTransferRow,
+    eExportStatus,
+    element('hr'),
+    element('p', 'Import directly from other harnesses installed on this PC (VS Code Copilot Chat, GitHub Copilot CLI/App, Codex, OpenCode):'),
+    eScanControls,
+    eFilter,
+    eScanStatus,
+    eList);
+}
+
 function instructionsCard() {
   const eStandards = element('textarea');
   eStandards.id = 'instStandards';
@@ -2888,7 +3082,7 @@ async function renderSettings() {
     element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),
     eWinNotify);
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, remoteCard(), eConversation, eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, portabilityCard(), remoteCard(), eConversation, eAbout].filter(Boolean));
   const [oInst, oData] = await Promise.all([
     api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
     api('skills-list').catch(oError => ({ skills: [], projectTrusted: false, error: oError.message }))
@@ -2922,7 +3116,7 @@ async function localCommand(sTask) {
       localStorage.setItem('thinloop.theme', sArg); theme(); break;
     case '/context':
       if (!sId) throw new Error('Start a conversation first.');
-      dialog('Session context', element('pre', JSON.stringify((await api('detail')).messages, null, 2))); break;
+      dialog('Session context', element('pre', JSON.stringify((await api('context')).messages, null, 2))); break;
     case '/undo':
       if (!sId) throw new Error('No conversation to undo.');
       notice((await api('undo')).notice); await detail(); break;
@@ -3050,7 +3244,7 @@ async function showPanel(sName, refresh = false) {
       const sJson = JSON.stringify(oData.messages, null, 2);
       eBody.replaceChildren();
       for (const [sLabel, fn] of [
-        ['View context', () => dialog('Session context', element('pre', sJson))],
+        ['View context', async () => dialog('Session context', element('pre', JSON.stringify((await api('context')).messages, null, 2)))],
         ['Copy transcript', async () => { await copyText(sJson); notice('Transcript copied.'); }],
         ['Export JSON', () => {
           const eLink = element('a'); eLink.href = URL.createObjectURL(new Blob([sJson], { type: 'application/json' }));

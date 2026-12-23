@@ -141,6 +141,25 @@
   .versus{display:flex;gap:16px;align-items:center;margin-top:26px;color:var(--muted);font-size:15px}
   .versus s{text-decoration-color:var(--danger)}
 
+  .tryBadge{font:600 10px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--bg);background:var(--accent);padding:3px 7px;border-radius:4px}
+  .ctaNote{margin:12px 0 0;font:12px var(--mono);color:var(--muted);opacity:0;animation:fadeUp .9s .85s forwards}
+
+  /* install */
+  .installGrid{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+  .installCard{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:28px;display:grid;gap:14px}
+  .installCard h3{font:700 24px/1.15 var(--display);margin:0}
+  .installCard p{margin:0;color:var(--muted);font-size:15px}
+  .codeBlock{position:relative;background:var(--rail);border:1px solid var(--line);border-radius:10px;padding:14px 16px;font:13px/1.7 var(--mono);color:var(--text);margin:0;overflow:auto}
+  .codeBlock .codeCopy{position:absolute;top:10px;right:10px;font:11px var(--mono);letter-spacing:.08em;text-transform:uppercase;background:var(--surface);color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:4px 9px;cursor:pointer;transition:color .2s,border-color .2s}
+  .codeBlock .codeCopy:hover{color:var(--accent);border-color:var(--accent)}
+  .browserTabs{display:flex;gap:8px}
+  .browserTab{font:12px var(--mono);padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--rail);color:var(--muted);cursor:pointer;transition:color .2s,border-color .2s,background .2s}
+  .browserTab[aria-pressed='true']{color:var(--bg);background:var(--accent);border-color:var(--accent);font-weight:600}
+  .harnessGuide{margin-top:20px;background:var(--surface);border:1px solid color-mix(in srgb,var(--accent) 40%,var(--line));border-radius:16px;padding:28px;display:grid;gap:14px}
+  .harnessHead{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap}
+  .harnessHead h3{font:700 24px/1.15 var(--display);margin:0}
+  .harnessPrompt{white-space:pre-wrap;padding-right:76px;color:var(--text)}
+
   /* cta */
   .finale{padding:150px 0;text-align:center;position:relative;overflow:hidden}
   .finale h2{font:700 clamp(50px,8vw,116px)/.92 var(--display);letter-spacing:-.03em;text-transform:uppercase;margin:14px 0 34px}
@@ -154,14 +173,14 @@
   .toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,120px);background:var(--text);color:var(--bg);font:13px var(--mono);padding:10px 16px;border-radius:8px;transition:transform .4s cubic-bezier(.2,.8,.2,1.2);z-index:50}
   .toast.isShown{transform:translate(-50%,0)}
 
-  @media (max-width:900px){.hero,.babysitGrid,.promptPeek,.splitDemo,.statGrid,.providerGrid{grid-template-columns:1fr}.statCell{border-right:0;border-bottom:1px solid var(--line)}.statCell:last-child{border-bottom:0}.sectionHead{grid-template-columns:1fr}.topLinks{display:none}.themeToggle{margin-left:auto}}
+  @media (max-width:900px){.hero,.babysitGrid,.promptPeek,.splitDemo,.statGrid,.providerGrid,.installGrid{grid-template-columns:1fr}.statCell{border-right:0;border-bottom:1px solid var(--line)}.statCell:last-child{border-bottom:0}.sectionHead{grid-template-columns:1fr}.topLinks{display:none}.themeToggle{margin-left:auto}}
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
 <nav class="topBar"><div class="wrap">
   <a class="brand" href="#top"><span class="mark">∞</span>thinloop</a>
-  <div class="topLinks"><a href="#thin">Thin by design</a><a href="#providers">Providers</a><a href="#babysit">Babysit</a><a href="#split">Two columns</a></div>
+  <div class="topLinks"><a href="#thin">Thin by design</a><a href="#providers">Providers</a><a href="#babysit">Babysit</a><a href="#split">Two columns</a><a href="#install">Install</a></div>
   <button class="themeToggle" id="themeToggle" type="button" aria-label="Toggle light and dark mode">◐</button>
 </div></nav>
 
@@ -172,9 +191,10 @@
       <h1><span class="line"><span>Make a small</span></span><span class="line"><span>plan go</span></span><span class="line"><span><em>the distance.</em></span></span></h1>
       <p class="lede">thinloop is a lightweight Windows agent harness: a <strong>241-word system prompt</strong>, <strong>one shell tool</strong> and <strong>no MCP schemas</strong>. More of your Copilot, Codex or OpenCode Go allowance goes on actual work.</p>
       <div class="ctaRow">
-        <button class="commandButton" type="button" data-copy="npx @wyattdave/thinloop web"><span><span class="prompt">&gt;</span> npx @wyattdave/thinloop web</span><span class="copyLabel">Copy</span></button>
-        <a class="ghostButton" href="#thin">See how it stays thin →</a>
+        <button class="commandButton" type="button" data-copy="npx @wyattdave/thinloop web"><span class="tryBadge">Try</span><span><span class="prompt">&gt;</span> npx @wyattdave/thinloop web</span><span class="copyLabel">Copy</span></button>
+        <a class="ghostButton" href="#install">Full install →</a>
       </div>
+      <p class="ctaNote">Requires <a class="inlineLink" href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">Node.js 24+ and npm</a> installed first.</p>
     </div>
     <div class="loopStage" aria-hidden="true">
       <svg viewBox="0 0 600 320">
@@ -311,12 +331,54 @@
     <p class="versus reveal">Not <s>a wall of chat history</s>, just your prompts, totals and progress.</p>
   </div></section>
 
+  <section class="block" id="install"><div class="wrap">
+    <div class="sectionHead reveal"><span class="sectionNumber">05</span><div>
+      <span class="eyebrow">Windows 10/11 · Node.js 24+ &amp; npm</span>
+      <h2>Full install &amp; shortcuts.</h2>
+      <p>Try it straight from npm with <code>npx</code>, or install it globally so one-click updates and Windows shortcuts work reliably. Requires <a class="inlineLink" href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">Node.js 24+ (with npm)</a> installed first.</p>
+    </div></div>
+    <div class="installGrid">
+      <article class="installCard reveal">
+        <span class="eyebrow">Global install</span>
+        <h3>Install once with npm</h3>
+        <p>Installs the <code>thinloop</code> command globally so it survives <code>npx</code> cache cleanup and can update itself from Settings.</p>
+        <pre class="codeBlock"><button class="codeCopy" type="button" data-copy="npm install --global @wyattdave/thinloop&#10;thinloop web">Copy</button>npm install --global @wyattdave/thinloop
+thinloop web</pre>
+        <p>Always use the scoped package <code>@wyattdave/thinloop</code>. Launches a standalone app window on <code>127.0.0.1:4321</code>.</p>
+      </article>
+      <article class="installCard reveal">
+        <span class="eyebrow">Optional · Start Menu &amp; Desktop</span>
+        <h3>Pin an Edge or Chrome shortcut</h3>
+        <p>Runs one persistent local server without a console window — closing the window keeps scheduled prompts and Babysit running.</p>
+        <div class="browserTabs" role="group" aria-label="Choose browser for shortcut">
+          <button class="browserTab" type="button" data-browser="edge" aria-pressed="true">Edge</button>
+          <button class="browserTab" type="button" data-browser="chrome" aria-pressed="false">Chrome</button>
+        </div>
+        <pre class="codeBlock"><button class="codeCopy" id="shortcutCopy" type="button" data-copy="npm install --global @wyattdave/thinloop&#10;thinloop shortcut --browser=edge --desktop">Copy</button><span id="shortcutCode">npm install --global @wyattdave/thinloop
+thinloop shortcut --browser=edge --desktop</span></pre>
+        <p>Drop <code>--desktop</code> for a Start Menu entry only. Run <code>thinloop shortcut remove</code> any time to clean up.</p>
+      </article>
+    </div>
+    <article class="harnessGuide reveal">
+      <div class="harnessHead">
+        <div>
+          <span class="eyebrow">Quick guide</span>
+          <h3>Get your current harness to install it</h3>
+        </div>
+        <a class="inlineLink" href="https://www.npmjs.com/package/@wyattdave/thinloop" target="_blank" rel="noopener noreferrer">npmjs.com/package/@wyattdave/thinloop ↗</a>
+      </div>
+      <p style="margin:0;color:var(--muted)">Already using Copilot, Codex or another coding agent? Paste this prompt into it — it will check the npm page for the latest instructions, ask which browser you prefer and install ThinLoop for you.</p>
+      <pre class="codeBlock harnessPrompt"><button class="codeCopy" type="button" data-copy="Check https://www.npmjs.com/package/@wyattdave/thinloop for the latest install and shortcut instructions for ThinLoop on Windows. Verify Node.js 24+ and npm are installed, ask me whether I want an Edge or Chrome shortcut (and whether I want a Desktop icon as well as Start Menu), then run the global npm install and set up my chosen shortcut.">Copy</button>Check https://www.npmjs.com/package/@wyattdave/thinloop for the latest install and shortcut instructions for ThinLoop on Windows. Verify Node.js 24+ and npm are installed, ask me whether I want an Edge or Chrome shortcut (and whether I want a Desktop icon as well as Start Menu), then run the global npm install and set up my chosen shortcut.</pre>
+    </article>
+  </div></section>
+
   <section class="finale">
     <div class="finaleGlyph" aria-hidden="true">∞</div>
     <div class="wrap reveal" style="position:relative">
       <span class="eyebrow">Windows 10/11 · Node 24+</span>
       <h2>Thin harness.<br><em>Full loop.</em></h2>
-      <button class="commandButton" type="button" data-copy="npx @wyattdave/thinloop web"><span><span class="prompt">&gt;</span> npx @wyattdave/thinloop web</span><span class="copyLabel">Copy</span></button>
+      <button class="commandButton" type="button" data-copy="npx @wyattdave/thinloop web"><span class="tryBadge">Try</span><span><span class="prompt">&gt;</span> npx @wyattdave/thinloop web</span><span class="copyLabel">Copy</span></button>
+      <p class="ctaNote" style="opacity:1;animation:none">Requires Node.js 24+ &amp; npm · <a class="inlineLink" href="#install">Full install &amp; shortcuts</a></p>
     </div>
   </section>
 </main>
@@ -333,6 +395,17 @@
   const eToast = document.getElementById('toast');
   const eLoopTrail = document.getElementById('loopTrail');
   let iToastTimer = 0;
+
+  const eShortcutCode = document.getElementById('shortcutCode');
+  const eShortcutCopy = document.getElementById('shortcutCopy');
+  const aBrowserTabs = Array.from(document.querySelectorAll('.browserTab'));
+
+  const selectBrowser = (sBrowser) => {
+    const sCommand = `npm install --global @wyattdave/thinloop\nthinloop shortcut --browser=${sBrowser} --desktop`;
+    eShortcutCode.textContent = sCommand;
+    eShortcutCopy.dataset.copy = sCommand;
+    aBrowserTabs.forEach((eTab) => eTab.setAttribute('aria-pressed', String(eTab.dataset.browser === sBrowser)));
+  };
 
   const saveTheme = (sTheme) => {
     try { localStorage.setItem(sThemeKey, sTheme); } catch (oError) { showToast('Theme changed, but this browser could not save it.'); }
@@ -404,6 +477,7 @@
   document.querySelectorAll('.reveal').forEach((eElement) => oRevealObserver.observe(eElement));
   document.querySelectorAll('[data-copy]').forEach((eButton) => eButton.addEventListener('click', () => copyCommand(eButton)));
   document.querySelectorAll('.providerCard').forEach((eCard) => eCard.addEventListener('pointermove', trackPointer));
+  aBrowserTabs.forEach((eTab) => eTab.addEventListener('click', () => selectBrowser(eTab.dataset.browser)));
   eThemeToggle.addEventListener('click', toggleTheme);
   buildLoopTrail(8);
 </script>

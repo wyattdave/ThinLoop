@@ -1,6 +1,13 @@
 # thinloop
 
-A lightweight CLI focused harness for Windows. One `shell` tool, your workspace, and a web UI served from `127.0.0.1` by default, with optional paired LAN access. The shell runs with your Windows account's permissions.
+A lightweight CLI-focused agent harness for Windows, designed for developers on smaller subscriptions. One `shell` tool, your workspace, and a web UI served from `127.0.0.1` by default, with optional paired LAN access. The shell runs with your Windows account's permissions.
+
+## Why thinloop
+
+- **Built for smaller subscriptions** — sign in directly with **GitHub Copilot**, **ChatGPT / Codex**, or **OpenCode Go** (no per-token API billing). Claude and Gemini subscriptions are not offered because their terms do not allow third-party harnesses.
+- **Thin by design (inspired by [Microsoft FreeHand](https://microsoft.github.io/FreeHand/))** — a 241-word system prompt, one `shell` tool, and no MCP schemas inflating every turn. The model uses the CLIs already on your PATH (`gh`, `az`, `git`, `npm`, …) directly.
+- **Schedule prompts & Babysit** — queue drafts to dispatch while you are away; if your allowance runs out mid-turn, **Babysit** checkpoints the turn and re-queues it automatically when your allowance resets.
+- **Two-column split view** — an optional workbench layout that keeps your prompts on the left and live file totals, work-in-progress feed and response on the right, instead of a long chat transcript.
 
 ## Requirements
 
@@ -39,6 +46,14 @@ thinloop web
 ```
 
 Both bind to `127.0.0.1:4321` (falling back to later ports if busy) and print a private, token-bearing URL. `Ctrl+C` stops the server.
+
+### Or let your current harness install it
+
+Already using Copilot, Codex or another coding agent? Paste this prompt into it:
+
+```text
+Check https://www.npmjs.com/package/@wyattdave/thinloop for the latest install and shortcut instructions for ThinLoop on Windows. Verify Node.js 24+ and npm are installed, ask me whether I want an Edge or Chrome shortcut (and whether I want a Desktop icon as well as Start Menu), then run the global npm install and set up my chosen shortcut.
+```
 
 ### Choose Your Browser (Install & Shortcut)
 

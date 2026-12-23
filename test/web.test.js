@@ -1064,3 +1064,37 @@ test('file-stats counts nested untracked files in git repos and falls back to co
   assert.equal(oNonGitStats.rowsAdded, 5);
   assert.equal(oNonGitStats.rowsDeleted, 0);
 });
+
+test('context action appends code standards from instruction.md without mutating transcript.json', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-context-'));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  await writeFile(path.join(sHome, 'instruction.md'), '## Code standards\n\n- Use camelCase everywhere.\n\n## Setup\n\n- Run npm ci.\n', 'utf8');
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+
+  const provider = { async *stream() { yield { textDelta: 'Ready.' }; } };
+  const { server, url } = await startWeb({ home: sHome, cwd: sProject, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const oUrl = new URL(url);
+  async function call(action, fields = {}) {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProject, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  }
+
+  const { id } = await call('send', { task: 'Hello' });
+  for (let i = 0; i < 100; i++) {
+    if (!(await call('detail', { id })).busy) break;
+    await delay(20);
+  }
+  const oDetail = await call('detail', { id });
+  assert.doesNotMatch(oDetail.messages[0].content, /Use camelCase everywhere/);
+  const oContext = await call('context', { id });
+  assert.match(oContext.messages[0].content, /Use camelCase everywhere/);
+  assert.doesNotMatch(oContext.messages[0].content, /Run npm ci/);
+});
