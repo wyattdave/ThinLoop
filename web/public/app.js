@@ -122,6 +122,31 @@ const oPickerCache = new Map();
 let iPickerRequest = 0;
 let aAttachments = [];
 const aPins = new Set(JSON.parse(localStorage.getItem('thinloop.pins') || '[]'));
+const aProjectPins = new Set(JSON.parse(localStorage.getItem('thinloop.projectPins') || '[]'));
+function savePins() {
+  localStorage.setItem('thinloop.pins', JSON.stringify([...aPins]));
+  localStorage.setItem('thinloop.projectPins', JSON.stringify([...aProjectPins]));
+}
+// Pin/unpin a conversation: removes any project pin that would duplicate it.
+function toggleChatPin(sId) {
+  const bPinned = aPins.has(sId);
+  if (bPinned) aPins.delete(sId); else aPins.add(sId);
+  savePins();
+  renderIndex();
+  return !bPinned;
+}
+// Pin/unpin a whole project: pins every non-archived conversation in it.
+function toggleProjectPin(sProject) {
+  const bPinned = aProjectPins.has(sProject);
+  if (bPinned) aProjectPins.delete(sProject);
+  else {
+    aProjectPins.add(sProject);
+    for (const oChat of oState.chats.filter(o => o.project === sProject && !o.archived)) aPins.add(oChat.id);
+  }
+  savePins();
+  renderIndex();
+  return !bPinned;
+}
 // Composer prompt history: the last ten sent prompts, cycled with ArrowUp/Down when the input is blank.
 const aPromptHistory = JSON.parse(localStorage.getItem('thinloop.prompts') || '[]');
 let iHistoryIndex = -1; // -1 = not browsing; otherwise an index into aPromptHistory.
@@ -438,11 +463,26 @@ byId('effort').onchange = () => {
 };
 
 // ---- Conversation index ----
+function pinIconButton(bPinned, sLabel, fn) {
+  const ePin = button(bPinned ? '📌' : '📍', fn);
+  ePin.className = `mailAction pinIcon${bPinned ? ' pinned' : ''}`;
+  ePin.title = bPinned ? `Unpin ${sLabel}` : `Pin ${sLabel}`;
+  ePin.setAttribute('aria-label', ePin.title);
+  ePin.setAttribute('aria-pressed', String(bPinned));
+  return ePin;
+}
 function chatButton(oChat) {
   const eButton = button(oChat.title, () => selectChat(oChat.id));
   eButton.title = `${oChat.project} · ${oChat.title}`;
   eButton.setAttribute('aria-current', String(oChat.id === sId));
   eButton.className = statusFlag(oChat);
+  return eButton;
+}
+function favouriteButton(sProject) {
+  const eButton = button(`📌 ${basename(sProject)} · ${sProject}`, () => { sFolder = ''; return showPanel('Files'); });
+  eButton.className = 'favouriteProject';
+  eButton.title = `Pinned project · ${sProject}`;
+  eButton.setAttribute('aria-label', eButton.title);
   return eButton;
 }
 function chatRow(oChat) {
@@ -452,7 +492,10 @@ function chatRow(oChat) {
   eArchive.className = 'mailAction';
   eArchive.title = 'Archive conversation';
   eArchive.setAttribute('aria-label', 'Archive conversation');
-  eRow.append(chatButton(oChat), eArchive);
+  eRow.append(chatButton(oChat), pinIconButton(aPins.has(oChat.id), 'conversation', () => {
+    toggleChatPin(oChat.id);
+    notice(aPins.has(oChat.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
+  }), eArchive);
   return eRow;
 }
 function confirmHideProject(sFolder) {
@@ -481,6 +524,9 @@ function renderIndex() {
       eList.append(eNote);
     }
   }
+  byId('favourites').replaceChildren(...oState.projects.filter(s => aProjectPins.has(s)).map(s => favouriteButton(s)));
+  const eFavourites = byId('favourites').closest('details');
+  if (eFavourites) eFavourites.hidden = ![...aProjectPins].some(s => oState.projects.includes(s));
   byId('projects').replaceChildren(...oState.projects.map(s => {
     const group = element('details');
     group.open = !closedProjects.has(s);
@@ -494,7 +540,13 @@ function renderIndex() {
     add.title = `New conversation in ${basename(s)}`;
     add.setAttribute('aria-label', `New conversation in ${basename(s)}`);
     add.addEventListener('click', oEvent => { oEvent.preventDefault(); oEvent.stopPropagation(); });
-    title.append(name, add);
+    const bProjectPinned = aProjectPins.has(s);
+    const pin = pinIconButton(bProjectPinned, `project ${basename(s)}`, () => {
+      toggleProjectPin(s);
+      notice(aProjectPins.has(s) ? `Pinned ${basename(s)} and its conversations.` : `Unpinned ${basename(s)}.`);
+    });
+    pin.addEventListener('click', oEvent => { oEvent.preventDefault(); oEvent.stopPropagation(); });
+    title.append(name, pin, add);
     group.ontoggle = () => { if (group.isConnected) group.open ? closedProjects.delete(s) : closedProjects.add(s); };
     const list = element('div');
     list.className = 'projectChats';
@@ -1591,7 +1643,8 @@ async function selectChat(id, save = true) {
   sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear();
   markChatSeen(oChat);
   restoreSelection(oChat.selection);
-  closeSettings();
+  // Picking a conversation from the sidebar means leaving Settings: auto-hide it.
+  if (bSettings) closeSettings();
   renderIndex();
   checkSelectedProvider();
   byId('canvas').scrollTop = 0;
@@ -1941,9 +1994,24 @@ byId('task').onkeydown = oEvent => {
   if (interceptKeys(oEvent)) return;
   if (browsePromptHistory(oEvent)) return;
   if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
-    oEvent.preventDefault(); send(oEvent.ctrlKey).catch(o => showError(o.message));
+    oEvent.preventDefault();
+    // The first prompt has no conversation to queue into: Ctrl+Enter saves it as a draft instead.
+    if (oEvent.ctrlKey && !sId) queueFirstPromptDraft();
+    else send(oEvent.ctrlKey).catch(o => showError(o.message));
   }
 };
+
+// Ctrl+Enter on the first prompt behaves like the Draft button: save and clear the composer.
+async function queueFirstPromptDraft() {
+  const sText = byId('task').value;
+  if (!sText.trim()) return;
+  if (!sProject) throw new Error('Choose a project folder first.');
+  await saveDraft(draftRunAt);
+  clearChatInput(sId);
+  await reset(sProject, false);
+  notice('Saved to Drafts.');
+}
+
 document.addEventListener('pointerdown', event => {
   if (!event.target.closest('#popup, #task')) closePicker();
 });
@@ -2165,7 +2233,9 @@ function mailbox(folder) {
   const isDraft = folder === 'Drafts';
   const rows = isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project)) :
     oState.chats.filter(o => folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project));
-  rows.sort((a, b) => (b.updated || b.created || 0) - (a.updated || a.created || 0));
+  // Pinned conversations stay above the rest; each group keeps its recency order.
+  rows.sort((a, b) => (Number(aPins.has(b.id ?? b.key)) - Number(aPins.has(a.id ?? a.key))) ||
+    (b.updated || b.created || 0) - (a.updated || a.created || 0));
   list.setAttribute('aria-label', folder);
   list.replaceChildren(...rows.map(row => {
     const sender = basename(row.project);
@@ -2214,6 +2284,10 @@ function mailbox(folder) {
         action.title = 'Start a new conversation in this project before restoring';
       }
       action.setAttribute('aria-label', action.title);
+      const pin = pinIconButton(aPins.has(row.id), 'conversation', () => {
+        toggleChatPin(row.id);
+        notice(aPins.has(row.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
+      });
       if (bRestore) {
         const actions = element('div');
         actions.className = 'mailActions';
@@ -2221,9 +2295,9 @@ function mailbox(folder) {
         remove.className = 'mailAction danger';
         remove.title = 'Delete archived conversation';
         remove.setAttribute('aria-label', remove.title);
-        actions.append(action, remove);
+        actions.append(action, pin, remove);
         item.append(actions);
-      } else item.append(action);
+      } else item.append(pin, action);
     }
     return item;
   }));
@@ -2238,7 +2312,7 @@ function confirmDeleteConversation(row) {
     try { await api('delete-conversation', { id: row.id }); }
     finally { remove.disabled = false; }
     clearChatInput(row.id);
-    if (aPins.delete(row.id)) localStorage.setItem('thinloop.pins', JSON.stringify([...aPins]));
+    if (aPins.delete(row.id)) savePins();
     closeDialog();
     await index();
     notice('Conversation deleted.');
@@ -2306,13 +2380,15 @@ byId('back').onclick = closeSettings;
 function goAccountCard(oProfile) {
   const eCard = element('div');
   eCard.className = 'account';
-  const ePill = element('span', oState.opencodeGoConnected ? 'Connected' : 'Not connected');
-  ePill.className = `statusPill${oState.opencodeGoConnected ? ' on' : ''}`;
   const eStatus = element('strong', connectionStatus(oProfile));
   eStatus.dataset.connection = oProfile.id;
+  const eLogin = element('div');
+  eLogin.id = `login-${oProfile.id}`;
+  eLogin.className = 'loginStatus';
   const eRow = element('div');
   eRow.className = 'row';
-  eRow.append(button('Connect', () => goSignIn().catch(oError => showError(oError.message))));
+  eRow.append(button('Sign in with OpenCode', () => pollLogin(oProfile.id).catch(oError => showError(oError.message))));
+  eRow.append(button('Use API key', () => goApiKeyDialog(false)));
   if (oState.opencodeGoConnected) eRow.append(button('Disconnect', async () => {
     await api('opencode-go-disconnect');
     oConnections.delete('opencode-go');
@@ -2321,62 +2397,12 @@ function goAccountCard(oProfile) {
     if (bSettings) renderSettings();
   }));
   eRow.append(button('Check connection', async () => { await discoverModels(oProfile); renderSettings(); }));
-  eCard.append(element('h3', oProfile.label), ePill, eStatus, element('p', oProfile.endpoint), eRow);
+  eCard.append(element('h3', oProfile.label), eStatus, element('p', oProfile.endpoint), eRow, eLogin);
   return eCard;
-}
-// Option A: Console device-code PIN flow. The modal shows the PIN immediately
-// and polls in the background; closing it or switching to the key form cancels.
-async function goSignIn() {
-  if (oRuns.has('login-opencode-go')) return;
-  const ePin = element('div', '····-····');
-  ePin.className = 'pinCode';
-  const eWait = element('p');
-  const eSpinner = element('span');
-  eSpinner.className = 'spin';
-  eSpinner.setAttribute('aria-hidden', 'true');
-  eWait.append(eSpinner, document.createTextNode(' Requesting a device code…'));
-  let sPin = '';
-  let sUrl = '';
-  const eCopy = button('Copy PIN & Open Browser', async () => {
-    if (!sPin) return;
-    await copyText(sPin);
-    window.open(sUrl, '_blank', 'noopener,noreferrer');
-  });
-  eCopy.disabled = true;
-  dialog('Sign in to OpenCode Go', ePin, eWait, eCopy, button('Use an API key instead', () => goApiKeyDialog(true)));
-  const oRun = (async () => {
-    let oLogin = await api('login', { provider: 'opencode-go' });
-    while (oLogin.status === 'starting' || oLogin.status === 'pending') {
-      if (!ePin.isConnected) return; // Cancelled or switched to the key form.
-      if (oLogin.status === 'pending' && oLogin.code && sPin !== oLogin.code) {
-        sPin = oLogin.code;
-        sUrl = oLogin.url;
-        ePin.replaceChildren(document.createTextNode(sPin), copyIconButton(sPin, 'Copy PIN'));
-        eCopy.disabled = false;
-        eWait.replaceChildren(eSpinner, document.createTextNode(await copyText(sPin) ?
-          ` Waiting for you to approve sign-in · PIN ${sPin} is in your clipboard.` :
-          ` Waiting for you to approve sign-in · copy PIN ${sPin} with the icon.`));
-      }
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      oLogin = await api('login-status', { provider: 'opencode-go' });
-    }
-    if (oLogin.status === 'failed') {
-      if (ePin.isConnected) eWait.textContent = oLogin.error;
-      throw new Error(oLogin.error);
-    }
-    closeDialog();
-    notice('Signed in to OpenCode Go.');
-    oPicker.provider = 'opencode-go'; savePicker();
-    await index();
-    await discoverModels(currentProfile());
-    if (bSettings) renderSettings();
-  })();
-  oRuns.set('login-opencode-go', oRun);
-  try { await oRun; } finally { oRuns.delete('login-opencode-go'); }
 }
 // Option B: paste an OpenCode Go API key; the server validates it first.
 function goApiKeyDialog(bOpenKeysPage = false) {
-  if (bOpenKeysPage) window.open(oState.opencodeGoKeysUrl, '_blank', 'noopener,noreferrer');
+  if (bOpenKeysPage) window.open(oState.opencodeGoKeysUrl, '_blank', 'noopener,noreferrer'); // Kept for future callers.
   const eNote = element('p', 'OpenCode Go keys are created in the OpenCode Console under Settings → Account → Create.');
   const eKey = input('password');
   eKey.autocomplete = 'off';
@@ -2500,10 +2526,13 @@ function accountControls(oProfile) {
   eCard.append(element('h3', oProfile.label), eStatus, element('p', oProfile.endpoint), eRow, eLogin);
   return eCard;
 }
+// Shared device-code sign-in flow for GitHub, ChatGPT and OpenCode: the code and
+// its device page render inline in the account card, exactly the same everywhere.
+const oServiceNames = { copilot: 'GitHub', 'openai-responses': 'OpenAI', 'opencode-go': 'OpenCode' };
 async function pollLogin(provider) {
   if (oRuns.has(`login-${provider}`)) return;
   const oRun = (async () => {
-    const sService = provider === 'copilot' ? 'GitHub' : 'OpenAI';
+    const sService = oServiceNames[provider] ?? provider;
     const eLogin = () => byId(`login-${provider}`);
     let oLogin = await api('login', { provider });
     let sCopied = '';
@@ -3340,10 +3369,8 @@ function sessionActions() {
     const id = sId;
     const label = () => aPins.has(id) ? 'Unpin conversation' : 'Pin conversation';
     const pin = button(label(), () => {
-      if (aPins.has(id)) aPins.delete(id); else aPins.add(id);
-      localStorage.setItem('thinloop.pins', JSON.stringify([...aPins]));
+      toggleChatPin(id);
       pin.textContent = label();
-      renderIndex();
     });
     aItems.push(pin);
   }
@@ -3380,6 +3407,19 @@ byId('workspaceMenu').onclick = () => dialog('Workspace overview',
     if (!sFile) { await showPanel('Files'); notice('Select a file or folder, then Open Folder.'); return; }
     notice(await api('open-folder', { file: sFile })); closeDialog();
   }));
+// Show a project HTML file in the side panel's Preview browser (sandboxed iframe on the same origin).
+function previewBrowserButton(sFile) {
+  const eOpen = button('Open in Preview browser', () => {
+    sPreview = previewUrl(sFile);
+    closeDialog();
+    showPanel('Preview');
+  });
+  eOpen.title = 'Preview this file in the side panel';
+  return eOpen;
+}
+function previewUrl(sFile) {
+  return `/preview?project=${encodeURIComponent(sProject)}&file=${encodeURIComponent(sFile)}`;
+}
 function preview(eBody) {
   const eUrl = element('input'); eUrl.placeholder = 'http://localhost:3000'; eUrl.value = sPreview;
   eUrl.setAttribute('aria-label', 'Local preview URL');
@@ -3387,6 +3427,8 @@ function preview(eBody) {
   eFrame.title = 'Local workspace preview'; eFrame.setAttribute('sandbox', 'allow-scripts allow-forms');
   eFrame.classList.toggle('phone', bPhone);
   function url() {
+    // Workspace HTML previews travel the app's own origin through /preview.
+    if (eUrl.value.startsWith('/preview?')) return new URL(eUrl.value, location.href).href;
     const oUrl = new URL(eUrl.value);
     if (oUrl.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(oUrl.hostname) || oUrl.port === location.port) {
       throw new Error('Enter an HTTP localhost URL on a different port.');
@@ -3500,9 +3542,11 @@ async function showPanel(sName, refresh = false) {
           sFile = oEntry.file;
           const sContent = await api('file', { file: sFile });
           if (iVersion !== iPanelVersion) return;
+          const aPreview = /\.(?:html?|svg)$/i.test(oEntry.name) ? [previewBrowserButton(oEntry.file)] : [];
           dialog(oEntry.name,
             button('Open in Editor', async () => notice(await api('editor', { file: oEntry.file }))),
             button('Open Folder', async () => notice(await api('open-folder', { file: oEntry.file }))),
+            ...aPreview,
             element('pre', sContent));
         })); eBody.append(eRow);
       }

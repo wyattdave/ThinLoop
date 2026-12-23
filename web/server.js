@@ -15,7 +15,7 @@ import { installGitBash } from '../tools/setup-gitbash.js';
 import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.js';
 import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
-import { harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
+import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { executeTurn } from '../core/loop.js';
 import { workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
@@ -1113,7 +1113,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; frame-src http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; frame-src 'self' http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
     try {
       let deviceId;
       if (!bLocal) {
@@ -1129,6 +1129,21 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         const [sFile, sType] = oAssets.get(req.url);
         const oBytes = await readFile(sFile instanceof URL ? sFile : new URL(`./public/${sFile}`, import.meta.url));
         res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(oBytes); return;
+      }
+      // Project HTML preview for the side panel: /preview?project=...&file=... serves a
+      // workspace .html/.htm inline. Only visible projects and paths inside them resolve,
+      // and the response skips the app CSP so scripts and styles in the file run.
+      if (req.method === 'GET' && req.url.startsWith('/preview?')) {
+        const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
+        const sRoot = oQuery.get('project') ?? '';
+        if (!aProjects.includes(sRoot)) { res.writeHead(404).end(); return; }
+        try {
+          const sPath = await realpath(path.resolve(sRoot, oQuery.get('file') ?? ''));
+          if (!containsPath(sRoot, sPath) || !/\.(?:html?|svg)$/i.test(sPath)) { res.writeHead(404).end(); return; }
+          res.setHeader('Content-Security-Policy', "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src * data: blob:; font-src * data:; media-src *; connect-src *; frame-ancestors 'self'; object-src 'none'; base-uri 'none'");
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(await readFile(sPath));
+        } catch { res.writeHead(404).end(); }
+        return;
       }
       // Reject browser-form and cross-origin API calls even on trusted loopback.
       if (req.headers['sec-fetch-site'] === 'cross-site' || (req.method === 'POST' &&

@@ -216,6 +216,11 @@ progress{width:100%;accent-color:var(--accent)}
 .draftRow .mailMain{flex:1;min-width:0;display:grid;gap:2px;overflow:hidden;text-align:left}
 .draftRow .mailAction{grid-row:auto;width:auto;flex:none;font-size:13px;padding:4px 7px}
 .mailAction:hover{color:var(--text)}
+/* Pin icons: muted when unpinned, accent-coloured once pinned */
+.pinIcon.pinned{color:var(--accent)}
+.pinIcon{opacity:.55}
+.pinIcon:hover,.pinIcon.pinned{opacity:1}
+.favouriteProject{color:var(--accent)}
 .chatRow{display:flex;align-items:center;gap:2px;min-width:0}
 .projectSummary{display:flex;align-items:center;gap:6px}
 .projectSummary::before{content:"▸";flex:none;font-size:10px;line-height:1}
@@ -288,9 +293,7 @@ details[open]>.projectSummary::before{content:"▾"}
 .markdown hr{border:0;border-top:1px solid var(--line);margin:12px 0}
 .markdown a{color:var(--accent)}
 
-/* OpenCode Go sign-in modal */
-.pinCode{font:30px Consolas,monospace;letter-spacing:.18em;text-align:center;border:1px dashed var(--line);border-radius:8px;padding:14px;margin:6px 0}
-#dialogBody .pinCode+p{display:flex;align-items:center;gap:8px;margin:0}
+/* Device-code sign-in spinner and API-key errors */
 .spin{display:inline-block;width:12px;height:12px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .inlineError{color:#e06c60;margin:0}
