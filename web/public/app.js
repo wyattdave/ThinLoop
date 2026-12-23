@@ -2586,6 +2586,213 @@ function splitSkillBody(sContent) {
   const aMatch = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(sContent);
   return sContent.slice(aMatch ? aMatch[0].length : 0).replace(/^\s*\n/, '');
 }
+function highlightTextNode(eTarget, sText, aTerms) {
+  eTarget.replaceChildren();
+  if (!aTerms.length || !sText) { eTarget.textContent = sText || ''; return; }
+  const sPattern = aTerms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\function portabilityCard() {')).join('|');
+  const oRe = new RegExp(`(${sPattern})`, 'gi');
+  let iLast = 0;
+  for (const oMatch of sText.matchAll(oRe)) {
+    const iAt = oMatch.index ?? 0;
+    if (iAt > iLast) eTarget.append(document.createTextNode(sText.slice(iLast, iAt)));
+    eTarget.append(element('mark', oMatch[0]));
+    iLast = iAt + oMatch[0].length;
+  }
+  if (iLast < sText.length) eTarget.append(document.createTextNode(sText.slice(iLast)));
+}
+function conversationSearchCard() {
+  const eQuery = input('search', '');
+  eQuery.placeholder = 'Search keywords across prompts and responses…';
+  eQuery.setAttribute('aria-label', 'Search conversation keywords');
+
+  const eProject = element('select');
+  eProject.setAttribute('aria-label', 'Filter search by project');
+  eProject.add(new Option('All projects', ''));
+  for (const sProj of oState.projects ?? []) eProject.add(new Option(basename(sProj), sProj));
+
+  const eScope = element('select');
+  eScope.setAttribute('aria-label', 'Search scope');
+  eScope.add(new Option('Prompts & responses', 'all'));
+  eScope.add(new Option('Prompts only', 'prompts'));
+  eScope.add(new Option('Responses only', 'responses'));
+
+  const eTimeline = element('select');
+  eTimeline.setAttribute('aria-label', 'Timeline filter');
+  eTimeline.add(new Option('Any time', 'any'));
+  eTimeline.add(new Option('Today', 'today'));
+  eTimeline.add(new Option('Last 7 days', '7d'));
+  eTimeline.add(new Option('Last 30 days', '30d'));
+  eTimeline.add(new Option('Last 90 days', '90d'));
+  eTimeline.add(new Option('Custom range', 'custom'));
+
+  const eFrom = input('date', '');
+  eFrom.setAttribute('aria-label', 'From date');
+  const eTo = input('date', '');
+  eTo.setAttribute('aria-label', 'To date');
+  const eCustomRange = element('div');
+  eCustomRange.className = 'row searchDateRow';
+  eCustomRange.hidden = true;
+  eCustomRange.append(field('From', eFrom), field('To', eTo));
+
+  const eArchived = input('checkbox');
+  eArchived.checked = true;
+  eArchived.setAttribute('aria-label', 'Include archived conversations');
+  const eArchivedLabel = element('label');
+  eArchivedLabel.className = 'inlineCheck';
+  eArchivedLabel.append(eArchived, 'Include archived');
+
+  const eStatus = element('small', 'Enter keywords or pick a project/timeline filter to search prompts and responses.');
+  const eResults = element('div');
+  eResults.className = 'importList searchCardResults';
+
+  let iSearchReq = 0;
+  let iDebounce = 0;
+
+  function timelineBounds() {
+    const sVal = eTimeline.value;
+    const oNow = new Date();
+    if (sVal === 'today') {
+      const oStart = new Date(oNow.getFullYear(), oNow.getMonth(), oNow.getDate());
+      return { from: oStart.getTime(), to: null };
+    }
+    if (sVal === '7d') return { from: Date.now() - 7 * 86400_000, to: null };
+    if (sVal === '30d') return { from: Date.now() - 30 * 86400_000, to: null };
+    if (sVal === '90d') return { from: Date.now() - 90 * 86400_000, to: null };
+    if (sVal === 'custom') {
+      const iFrom = eFrom.value ? new Date(`${eFrom.value}T00:00:00`).getTime() : null;
+      const iTo = eTo.value ? new Date(`${eTo.value}T23:59:59.999`).getTime() : null;
+      return {
+        from: Number.isFinite(iFrom) ? iFrom : null,
+        to: Number.isFinite(iTo) ? iTo : null
+      };
+    }
+    return { from: null, to: null };
+  }
+
+  async function executeSearch() {
+    const iReq = ++iSearchReq;
+    const sQuery = eQuery.value.trim();
+    const { from, to } = timelineBounds();
+    const bAnyFilter = Boolean(sQuery || eProject.value || from || to);
+    if (!bAnyFilter) {
+      eStatus.textContent = 'Enter keywords or pick a project/timeline filter to search prompts and responses.';
+      eResults.replaceChildren();
+      return;
+    }
+    eStatus.textContent = 'Searching conversations…';
+    try {
+      const { matches } = await api('search', {
+        query: sQuery,
+        project: eProject.value,
+        scope: eScope.value,
+        includeResponses: eScope.value !== 'prompts',
+        includeArchived: eArchived.checked,
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+        limit: 100
+      });
+      if (iReq !== iSearchReq) return;
+      const aTerms = sQuery ? sQuery.split(/\s+/).filter(Boolean) : [];
+      eStatus.textContent = `Found ${matches.length} conversation${matches.length === 1 ? '' : 's'}.`;
+      if (!matches.length) {
+        eResults.replaceChildren(element('p', 'No matching conversations.'));
+        return;
+      }
+      eResults.replaceChildren(...matches.map(oMatch => {
+        const eRow = button('', async () => {
+          closeSettings();
+          await selectChat(oMatch.id);
+        });
+        eRow.className = 'searchCardRow';
+        eRow.title = `Open conversation in ${oMatch.project}`;
+        const eHead = element('div');
+        eHead.className = 'importRowHead';
+        const eTitle = element('strong', oMatch.title || 'Untitled conversation');
+        const eProjBadge = element('span', basename(oMatch.project));
+        eProjBadge.className = 'badge';
+        eHead.append(eTitle, eProjBadge);
+        if (oMatch.archived) {
+          const eArchBadge = element('span', 'Archived');
+          eArchBadge.className = 'badge';
+          eHead.append(eArchBadge);
+        }
+        const sWhen = oMatch.updated ? new Date(oMatch.updated).toLocaleString() : '';
+        const aMeta = [sWhen, oMatch.hits ? `${oMatch.hits} match${oMatch.hits === 1 ? '' : 'es'}` : ''].filter(Boolean);
+        const eMeta = element('small', aMeta.join(' · '));
+        const aParts = [eHead, eMeta];
+        const aSnips = Array.isArray(oMatch.snippets) && oMatch.snippets.length
+          ? oMatch.snippets
+          : (oMatch.snippet ? [{ role: 'prompt', text: oMatch.snippet }] : []);
+        for (const oSnip of aSnips) {
+          const eSnip = element('div');
+          eSnip.className = 'searchCardSnippet';
+          const eTag = element('span', oSnip.role === 'response' ? 'RESPONSE' : 'PROMPT');
+          eTag.className = `searchRoleTag ${oSnip.role === 'response' ? 'roleResponse' : 'rolePrompt'}`;
+          const eText = element('span');
+          highlightTextNode(eText, oSnip.text, aTerms);
+          eSnip.append(eTag, eText);
+          aParts.push(eSnip);
+        }
+        eRow.append(...aParts);
+        return eRow;
+      }));
+    } catch (oError) {
+      if (iReq === iSearchReq) {
+        eStatus.textContent = oError.message;
+        showError(oError.message);
+      }
+    }
+  }
+
+  function scheduleSearch() {
+    clearTimeout(iDebounce);
+    iDebounce = setTimeout(() => { void executeSearch(); }, 220);
+  }
+
+  eTimeline.onchange = () => {
+    eCustomRange.hidden = eTimeline.value !== 'custom';
+    void executeSearch();
+  };
+  eQuery.oninput = scheduleSearch;
+  eQuery.onkeydown = oEvent => {
+    if (oEvent.key === 'Enter') { oEvent.preventDefault(); clearTimeout(iDebounce); void executeSearch(); }
+  };
+  eProject.onchange = () => { void executeSearch(); };
+  eScope.onchange = () => { void executeSearch(); };
+  eFrom.onchange = () => { void executeSearch(); };
+  eTo.onchange = () => { void executeSearch(); };
+  eArchived.onchange = () => { void executeSearch(); };
+
+  const eSearchBtn = button('Search', () => { clearTimeout(iDebounce); void executeSearch(); });
+  const eClearBtn = button('Clear', () => {
+    eQuery.value = '';
+    eProject.value = '';
+    eScope.value = 'all';
+    eTimeline.value = 'any';
+    eFrom.value = '';
+    eTo.value = '';
+    eCustomRange.hidden = true;
+    eArchived.checked = true;
+    void executeSearch();
+  });
+
+  const eQueryRow = element('div');
+  eQueryRow.className = 'row searchQueryRow';
+  eQueryRow.append(eQuery, eSearchBtn, eClearBtn);
+
+  const eFilters = element('div');
+  eFilters.className = 'row searchFilterRow';
+  eFilters.append(eProject, eTimeline, eScope, eArchivedLabel);
+
+  return section('Search conversations',
+    element('p', 'Find conversations by keywords across both prompts and model responses, filtered by project and date range. Space-separated words all match within a conversation.'),
+    eQueryRow,
+    eFilters,
+    eCustomRange,
+    eStatus,
+    eResults);
+}
+
 function portabilityCard() {
   const eTarget = element('select');
   eTarget.setAttribute('aria-label', 'Fallback project for imported conversations');
@@ -3082,7 +3289,7 @@ async function renderSettings() {
     element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),
     eWinNotify);
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, portabilityCard(), remoteCard(), eConversation, eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, conversationSearchCard(), portabilityCard(), remoteCard(), eConversation, eAbout].filter(Boolean));
   const [oInst, oData] = await Promise.all([
     api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
     api('skills-list').catch(oError => ({ skills: [], projectTrusted: false, error: oError.message }))

@@ -785,24 +785,74 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     if (oBody.action === 'search') {
       const sQuery = String(oBody.query ?? '').toLowerCase().trim();
+      const aTerms = sQuery ? sQuery.split(/\s+/).filter(Boolean) : [];
+      const bIncludeResponses = oBody.includeResponses === true || oBody.scope === 'all' || oBody.scope === 'responses';
+      const bIncludePrompts = oBody.scope !== 'responses';
+      const bIncludeArchived = oBody.includeArchived === true;
+      const iFrom = Number.isFinite(Number(oBody.from)) && Number(oBody.from) > 0 ? Number(oBody.from) : null;
+      const iTo = Number.isFinite(Number(oBody.to)) && Number(oBody.to) > 0 ? Number(oBody.to) : null;
+      const iLimit = Math.min(200, Math.max(1, Number(oBody.limit) || 100));
       const aMatches = [];
-      if (sQuery) {
+      const bHasFilters = Boolean(aTerms.length || iFrom || iTo || oBody.project || oBody.scope || oBody.includeArchived);
+      if (bHasFilters) {
+        const excerpt = (sText, sTerm) => {
+          const sClean = sText.replace(/\s+/g, ' ').trim();
+          const iPos = sTerm ? sClean.toLowerCase().indexOf(sTerm) : 0;
+          if (iPos <= 0) return sClean.slice(0, 180);
+          const iStart = Math.max(0, iPos - 55);
+          const sSlice = sClean.slice(iStart, iStart + 180);
+          return `${iStart > 0 ? '…' : ''}${sSlice}${iStart + 180 < sClean.length ? '…' : ''}`;
+        };
         for (const oChat of [...oChats.values()].sort((a, b) => b.updated - a.updated)) {
-          if (archived.has(oChat.id) || hiddenProjects.has(oChat.session.workspace) ||
+          if ((!bIncludeArchived && archived.has(oChat.id)) || hiddenProjects.has(oChat.session.workspace) ||
               (oBody.project && oChat.session.workspace !== oBody.project)) continue;
-          let sSnippet = '';
+          const iChatTime = oChat.updated || oChat.started || 0;
+          if (iFrom && iChatTime < iFrom) continue;
+          if (iTo && iChatTime > iTo) continue;
+          let aSnippets = [];
+          let iHits = 0;
+          const oFoundTerms = new Set();
           try {
-            for (const oMessage of await oChat.session.read()) {
-              if (oMessage.role !== 'user' || typeof oMessage.content !== 'string') continue;
-              const iIndex = oMessage.content.toLowerCase().indexOf(sQuery);
-              if (iIndex === -1) continue;
-              const sLine = oMessage.content.split(/\r?\n/).find(sLine => sLine.toLowerCase().includes(sQuery)) ?? oMessage.content;
-              sSnippet = sLine.trim().slice(0, 160);
-              break;
+            const aMessages = await oChat.session.read();
+            for (let iIdx = 0; iIdx < aMessages.length; iIdx++) {
+              const oMessage = aMessages[iIdx];
+              if (typeof oMessage.content !== 'string' || !oMessage.content.trim()) continue;
+              const bIsUser = oMessage.role === 'user' && !isInitialContextMessage(oMessage, iIdx);
+              const bIsAssistant = oMessage.role === 'assistant';
+              if (bIsUser && !bIncludePrompts) continue;
+              if (bIsAssistant && !bIncludeResponses) continue;
+              if (!bIsUser && !bIsAssistant) continue;
+              if (!aTerms.length) {
+                if (!aSnippets.length) aSnippets.push({ role: bIsUser ? 'prompt' : 'response', text: excerpt(oMessage.content, '') });
+                continue;
+              }
+              const sLower = oMessage.content.toLowerCase();
+              let sMatchedTerm = '';
+              for (const sTerm of aTerms) {
+                if (sLower.includes(sTerm)) {
+                  oFoundTerms.add(sTerm);
+                  if (!sMatchedTerm) sMatchedTerm = sTerm;
+                }
+              }
+              if (sMatchedTerm) {
+                iHits++;
+                if (aSnippets.length < 3) {
+                  aSnippets.push({ role: bIsUser ? 'prompt' : 'response', text: excerpt(oMessage.content, sMatchedTerm) });
+                }
+              }
             }
           } catch (oError) { if (oError.code !== 'ENOENT') console.error(`Search skipped ${oChat.id}: ${oError.message}`); }
-          if (sSnippet) aMatches.push({ ...summary(oChat), snippet: sSnippet });
-          if (aMatches.length >= 100) break;
+          const bMatched = aTerms.length ? oFoundTerms.size === aTerms.length : true;
+          if (bMatched && (aSnippets.length || !aTerms.length)) {
+            aMatches.push({
+              ...summary(oChat),
+              started: oChat.started,
+              snippet: aSnippets[0]?.text || oChat.title,
+              snippets: aSnippets,
+              hits: iHits
+            });
+          }
+          if (aMatches.length >= iLimit) break;
         }
       }
       return { matches: aMatches };

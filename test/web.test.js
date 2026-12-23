@@ -1098,3 +1098,68 @@ test('context action appends code standards from instruction.md without mutating
   assert.match(oContext.messages[0].content, /Use camelCase everywhere/);
   assert.doesNotMatch(oContext.messages[0].content, /Run npm ci/);
 });
+
+test('search matches keywords across prompts and responses with project, timeline and archived filters', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-search-'));
+  const sProjA = path.join(sHome, 'alpha');
+  const sProjB = path.join(sHome, 'beta');
+  await mkdir(sProjA, { recursive: true });
+  await mkdir(sProjB, { recursive: true });
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+
+  const aReplies = ['Configured Power Automate exception handling with retry policy.', 'Added SQLite index for blog search.'];
+  let iCall = 0;
+  const provider = { async *stream() { yield { textDelta: aReplies[iCall++] ?? 'Done.' }; } };
+  const { server, url } = await startWeb({ home: sHome, cwd: sProjA, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const oUrl = new URL(url);
+  async function call(action, fields = {}) {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProjA, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  }
+
+  // Register second project via config / pickFolder isn't needed if we import or pass project after updating config
+  await call('trust', { project: sProjB, value: true }).catch(() => {});
+  const { id: idA } = await call('send', { project: sProjA, task: 'Build cloud flow for invoice alerts' });
+  for (let i = 0; i < 100 && (await call('detail', { id: idA })).busy; i++) await delay(20);
+  const { id: idB } = await call('send', { project: sProjA, task: 'Create local blog CLI' });
+  for (let i = 0; i < 100 && (await call('detail', { id: idB })).busy; i++) await delay(20);
+
+  // Keyword only in assistant response should match when scope='all' / includeResponses=true
+  const oRespOnly = await call('search', { query: 'retry policy', scope: 'all', includeResponses: true, project: '' });
+  assert.equal(oRespOnly.matches.length, 1);
+  assert.equal(oRespOnly.matches[0].id, idA);
+  assert.equal(oRespOnly.matches[0].snippets[0].role, 'response');
+
+  // Multi-keyword spanning prompt AND response in the same conversation
+  const oCross = await call('search', { query: 'invoice exception', scope: 'all', includeResponses: true, project: '' });
+  assert.equal(oCross.matches.length, 1);
+  assert.equal(oCross.matches[0].id, idA);
+  assert.ok(oCross.matches[0].snippets.some(s => s.role === 'prompt'));
+  assert.ok(oCross.matches[0].snippets.some(s => s.role === 'response'));
+
+  // Prompts-only scope should not match response-only keyword
+  const oPromptsOnly = await call('search', { query: 'retry policy', scope: 'prompts', includeResponses: false, project: '' });
+  assert.equal(oPromptsOnly.matches.length, 0);
+
+  // Timeline filter: future 'from' excludes current conversations, past 'from' includes them
+  const oFuture = await call('search', { query: 'blog', scope: 'all', includeResponses: true, project: '', from: Date.now() + 60_000 });
+  assert.equal(oFuture.matches.length, 0);
+  const oRecent = await call('search', { query: 'blog', scope: 'all', includeResponses: true, project: '', from: Date.now() - 60_000, to: Date.now() + 60_000 });
+  assert.equal(oRecent.matches.length, 1);
+  assert.equal(oRecent.matches[0].id, idB);
+
+  // Archived filter: excluded by default, returned when includeArchived=true
+  await call('archive', { id: idB });
+  const oDefaultArch = await call('search', { query: 'SQLite', scope: 'all', includeResponses: true, project: '' });
+  assert.equal(oDefaultArch.matches.length, 0);
+  const oWithArch = await call('search', { query: 'SQLite', scope: 'all', includeResponses: true, includeArchived: true, project: '' });
+  assert.equal(oWithArch.matches.length, 1);
+  assert.equal(oWithArch.matches[0].id, idB);
+});
