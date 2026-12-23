@@ -2618,7 +2618,7 @@ function splitSkillBody(sContent) {
 function highlightTextNode(eTarget, sText, aTerms) {
   eTarget.replaceChildren();
   if (!aTerms.length || !sText) { eTarget.textContent = sText || ''; return; }
-  const sPattern = aTerms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\function portabilityCard() {')).join('|');
+  const sPattern = aTerms.map(s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   const oRe = new RegExp(`(${sPattern})`, 'gi');
   let iLast = 0;
   for (const oMatch of sText.matchAll(oRe)) {
@@ -2821,40 +2821,56 @@ function conversationSearchCard() {
     eStatus,
     eResults);
 }
-
 function portabilityCard() {
-  const eTarget = element('select');
-  eTarget.setAttribute('aria-label', 'Fallback project for imported conversations');
   const aProjects = oState.projects ?? [];
-  for (const sProj of aProjects) eTarget.add(new Option(`${basename(sProj)} (${sProj})`, sProj));
-  if (sProject && aProjects.includes(sProject)) eTarget.value = sProject;
+  const slugify = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project';
 
-  const eConflict = element('select');
-  eConflict.setAttribute('aria-label', 'Duplicate conversation handling');
-  eConflict.add(new Option('Skip existing IDs', 'skip'));
-  eConflict.add(new Option('Keep both (new ID)', 'duplicate'));
-  eConflict.add(new Option('Overwrite existing IDs', 'overwrite'));
+  // ---- Export section ----
+  const eExportScope = element('select');
+  eExportScope.setAttribute('aria-label', 'Project to export');
+  eExportScope.add(new Option('All projects (export everything)', ''));
+  for (const sProj of aProjects) eExportScope.add(new Option(`${basename(sProj)} (${sProj})`, sProj));
+
+  const eIncludeArchived = input('checkbox');
+  eIncludeArchived.checked = true;
+  eIncludeArchived.setAttribute('aria-label', 'Include archived conversations in export');
+  const eArchivedWrap = element('label');
+  eArchivedWrap.className = 'inlineCheck';
+  eArchivedWrap.append(eIncludeArchived, 'Include archived conversations');
 
   const eExportStatus = element('small', '');
-  const eExportAll = button('Export all conversations (.json)', async () => {
-    eExportAll.disabled = true;
+  const eExportBtn = button('Export conversations (.json)', async () => {
+    eExportBtn.disabled = true;
     eExportStatus.textContent = 'Building export…';
     try {
-      const oBundle = await api('export-conversations', { includeArchived: true });
+      const sChosenProject = eExportScope.value;
+      const bArchived = eIncludeArchived.checked;
+      const oBundle = await api('export-conversations', {
+        exportProject: sChosenProject,
+        includeArchived: bArchived
+      });
       const sJson = JSON.stringify(oBundle, null, 2);
       const sDate = new Date().toISOString().slice(0, 10);
+      const sFileSuffix = sChosenProject ? slugify(basename(sChosenProject)) : 'all';
       const eLink = element('a');
       eLink.href = URL.createObjectURL(new Blob([sJson], { type: 'application/json' }));
-      eLink.download = `thinloop-conversations-${sDate}.json`;
+      eLink.download = `thinloop-${sFileSuffix}-${sDate}.json`;
       eLink.click();
       setTimeout(() => URL.revokeObjectURL(eLink.href), 1500);
       const iCount = oBundle.conversations?.length ?? 0;
       const iDrafts = oBundle.drafts?.length ?? 0;
-      eExportStatus.textContent = `Exported ${iCount} conversation${iCount === 1 ? '' : 's'}${iDrafts ? ` and ${iDrafts} draft${iDrafts === 1 ? '' : 's'}` : ''}.`;
+      const sScopeLabel = sChosenProject ? ` from ${basename(sChosenProject)}` : ' across all projects';
+      eExportStatus.textContent = `Exported ${iCount} conversation${iCount === 1 ? '' : 's'}${iDrafts ? ` and ${iDrafts} draft${iDrafts === 1 ? '' : 's'}` : ''}${sScopeLabel}.`;
       notice(eExportStatus.textContent);
-    } finally { eExportAll.disabled = false; }
+    } finally { eExportBtn.disabled = false; }
   });
 
+  const eExportRow = element('div');
+  eExportRow.className = 'row';
+  eExportRow.append(eExportScope, eExportBtn);
+
+  // ---- Import section (append-only, never overwrites existing conversations) ----
+  const eImportStatus = element('small', 'Imports always append — existing conversations are never overwritten (already-imported IDs are skipped).');
   const eFileInput = input('file');
   eFileInput.accept = '.json,.jsonl,application/json';
   eFileInput.hidden = true;
@@ -2863,30 +2879,30 @@ function portabilityCard() {
     const oFile = eFileInput.files?.[0];
     if (!oFile) return;
     eImportFileBtn.disabled = true;
-    eExportStatus.textContent = `Importing ${oFile.name}…`;
+    eImportStatus.textContent = `Importing ${oFile.name}…`;
     try {
       const sText = await oFile.text();
       const oRes = await api('import-external-file', {
         filename: oFile.name,
         content: sText,
-        targetProject: eTarget.value || sProject,
-        onConflict: eConflict.value
+        targetProject: sProject || aProjects[0] || '',
+        onConflict: 'skip'
       });
       await index();
-      const sSummary = `Imported ${oRes.imported}${oRes.skipped ? `, skipped ${oRes.skipped}` : ''}${oRes.failed ? `, failed ${oRes.failed}` : ''}${oRes.draftsImported ? `, ${oRes.draftsImported} draft(s)` : ''} (${oRes.detected || 'JSON'}).`;
-      eExportStatus.textContent = sSummary;
+      const sSummary = `Appended ${oRes.imported} conversation${oRes.imported === 1 ? '' : 's'}${oRes.skipped ? `, skipped ${oRes.skipped} already present` : ''}${oRes.failed ? `, ${oRes.failed} failed` : ''}${oRes.draftsImported ? `, ${oRes.draftsImported} draft(s)` : ''} (${oRes.detected || 'JSON'}).`;
+      eImportStatus.textContent = sSummary;
       notice(sSummary);
     } catch (oError) {
-      eExportStatus.textContent = oError.message;
+      eImportStatus.textContent = oError.message;
       showError(oError.message);
     } finally { eImportFileBtn.disabled = false; }
   };
 
-  const eTransferRow = element('div');
-  eTransferRow.className = 'row';
-  eTransferRow.append(eExportAll, eImportFileBtn, eFileInput);
+  const eImportRow = element('div');
+  eImportRow.className = 'row';
+  eImportRow.append(eImportFileBtn, eFileInput);
 
-  // External harness scanner (VS Code, GitHub Copilot, Codex, OpenCode)
+  // ---- External harness scanner (VS Code, GitHub Copilot, Codex, OpenCode) ----
   const eSource = element('select');
   eSource.setAttribute('aria-label', 'External harness source');
   eSource.add(new Option('All harnesses', 'all'));
@@ -2912,12 +2928,12 @@ function portabilityCard() {
     try {
       const oRes = await api('external-sessions-import', {
         keys: [...aSelected],
-        targetProject: eTarget.value || sProject
+        targetProject: sProject || aProjects[0] || ''
       });
       await index();
       aSelected.clear();
       renderScanned();
-      const sMsg = `Imported ${oRes.imported} conversation${oRes.imported === 1 ? '' : 's'}${oRes.failed ? ` (${oRes.failed} failed)` : ''}.`;
+      const sMsg = `Appended ${oRes.imported} conversation${oRes.imported === 1 ? '' : 's'}${oRes.failed ? ` (${oRes.failed} failed)` : ''}.`;
       eScanStatus.textContent = sMsg;
       notice(sMsg);
     } catch (oError) {
@@ -2968,7 +2984,7 @@ function portabilityCard() {
       const aMeta = [
         `${oItem.turnCount || 0} turn${oItem.turnCount === 1 ? '' : 's'}`,
         oItem.model || '',
-        oItem.workspace ? basename(oItem.workspace) : 'Uses fallback project',
+        oItem.workspace ? basename(oItem.workspace) : 'Current project',
         sWhen
       ].filter(Boolean);
       const eMeta = element('small', aMeta.join(' · '));
@@ -3003,11 +3019,14 @@ function portabilityCard() {
   eScanControls.append(eSource, eScan, eImportSelected);
 
   return section('Backup & Import',
-    element('p', 'Export all ThinLoop conversations and drafts to a single JSON file to move between devices, or import a ThinLoop backup or external session file (.json / .jsonl).'),
-    field('Fallback project (used when an imported folder does not exist on this PC)', eTarget),
-    field('When importing an existing ThinLoop conversation ID', eConflict),
-    eTransferRow,
+    element('p', 'Export everything or a single project to a JSON file to move between devices.'),
+    eExportRow,
+    eArchivedWrap,
     eExportStatus,
+    element('hr'),
+    element('p', 'Import a ThinLoop backup or external session file (.json / .jsonl). Imported conversations are appended to your existing history.'),
+    eImportRow,
+    eImportStatus,
     element('hr'),
     element('p', 'Import directly from other harnesses installed on this PC (VS Code Copilot Chat, GitHub Copilot CLI/App, Codex, OpenCode):'),
     eScanControls,
@@ -3015,7 +3034,6 @@ function portabilityCard() {
     eScanStatus,
     eList);
 }
-
 function instructionsCard() {
   const eStandards = element('textarea');
   eStandards.id = 'instStandards';

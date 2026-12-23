@@ -34,11 +34,12 @@ async function main() {
     effort: { type: 'string' },
     project: { type: 'string' },
     'on-conflict': { type: 'string' },
+    'no-archived': { type: 'boolean' },
     help: { type: 'boolean', short: 'h' }
   } });
   if (values.help) {
     console.log('thinloop web --lan  # enable private Wi-Fi pairing for this run');
-    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh|max]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop export [file.json]\nthinloop import <file.json|.jsonl> [--project DIR] [--on-conflict skip|duplicate|overwrite]\nthinloop skills\n${sHelp}`);
+    console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh|max]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop export [file.json] [--project DIR] [--no-archived]\nthinloop import <file.json|.jsonl> [--project DIR] [--on-conflict skip|duplicate]\nthinloop skills\n${sHelp}`);
     return;
   }
   if (process.platform !== 'win32') throw new Error('Thinloop requires Windows.');
@@ -96,7 +97,7 @@ async function main() {
   if (sAction === 'export' && positionals.length <= 2) {
     const { exportConversationsBundle } = await import('./core/portability.js');
     const { writeFile } = await import('node:fs/promises');
-    const oBundle = await exportConversationsBundle(harnessHome, { includeArchived: true });
+    const oBundle = await exportConversationsBundle(harnessHome, { project: values.project || '', includeArchived: !values['no-archived'] });
     const sOut = positionals[1] || `thinloop-conversations-${new Date().toISOString().slice(0, 10)}.json`;
     await writeFile(sOut, JSON.stringify(oBundle, null, 2), 'utf8');
     console.log(`Exported ${oBundle.conversations.length} conversation(s) and ${oBundle.drafts.length} draft(s) to ${path.resolve(sOut)}`);
@@ -125,7 +126,7 @@ async function main() {
             turns: o.turns
           }))
         };
-    const sConflict = ['skip', 'duplicate', 'overwrite'].includes(values['on-conflict'])
+    const sConflict = ['skip', 'duplicate'].includes(values['on-conflict'])
       ? values['on-conflict']
       : (oParsed.kind === 'bundle' ? 'skip' : 'duplicate');
     const oRes = await importConversationsBundle(harnessHome, oBundle, {

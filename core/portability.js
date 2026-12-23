@@ -110,12 +110,20 @@ function buildSyntheticTurns(aMessages, iStarted, oSelection = null) {
 
 // ---- ThinLoop full bundle export / import ----
 
-export async function exportConversationsBundle(sHome = harnessHome, { ids = null, includeArchived = true } = {}) {
+function sameWorkspace(sA, sB) {
+  const sNormA = normalizeWorkspacePath(sA);
+  const sNormB = normalizeWorkspacePath(sB);
+  if (!sNormA || !sNormB) return false;
+  return path.relative(sNormA, sNormB) === '';
+}
+
+export async function exportConversationsBundle(sHome = harnessHome, { ids = null, project = '', includeArchived = true } = {}) {
   const sSessionsRoot = path.join(sHome, 'sessions');
   const oConfig = await readConfig(sHome);
   const oArchived = new Set(oConfig.archived ?? []);
   const oBabysit = oConfig.babysit ?? {};
   const aFilterIds = Array.isArray(ids) && ids.length ? new Set(ids) : null;
+  const sFilterProject = normalizeWorkspacePath(project);
   const aEntries = await readdir(sSessionsRoot).catch(oError => {
     if (oError.code === 'ENOENT') return [];
     throw oError;
@@ -128,6 +136,7 @@ export async function exportConversationsBundle(sHome = harnessHome, { ids = nul
     const sDir = path.join(sSessionsRoot, sId);
     try {
       const oInfo = await sessionInfo(sDir);
+      if (sFilterProject && !sameWorkspace(oInfo.workspace, sFilterProject)) continue;
       const aMessages = JSON.parse(await readFile(path.join(sDir, 'transcript.json'), 'utf8'));
       if (!Array.isArray(aMessages)) continue;
       const aMeters = parseJsonLines(await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => ''));
@@ -148,12 +157,18 @@ export async function exportConversationsBundle(sHome = harnessHome, { ids = nul
     } catch { /* skip unreadable session */ }
   }
 
+  const aDrafts = aFilterIds
+    ? []
+    : (oConfig.drafts ?? []).filter(oDraft => !sFilterProject || sameWorkspace(oDraft?.project, sFilterProject));
+
   return {
     format: sBundleFormat,
     version: iBundleVersion,
     exportedAt: new Date().toISOString(),
+    ...(sFilterProject && { project: sFilterProject }),
+    includeArchived: Boolean(includeArchived),
     conversations: aConversations,
-    drafts: aFilterIds ? [] : (oConfig.drafts ?? []),
+    drafts: aDrafts,
     projects: [...new Set(aConversations.map(o => o.workspace).filter(Boolean))]
   };
 }
@@ -190,10 +205,11 @@ async function writeImportedSession(sHome, oRecord, { targetProject = '', projec
   let sDir = path.join(sSessionsRoot, sId);
   const bExists = await stat(sDir).then(() => true, () => false);
   if (bExists) {
-    if (onConflict === 'skip') return { status: 'skipped', id: sId, title: oRecord.title || deriveTitle(oRecord.messages), workspace: sWorkspace };
     if (onConflict === 'duplicate') {
       sId = randomUUID();
       sDir = path.join(sSessionsRoot, sId);
+    } else {
+      return { status: 'skipped', id: sId, title: oRecord.title || deriveTitle(oRecord.messages), workspace: sWorkspace };
     }
   }
 
@@ -232,7 +248,7 @@ async function writeImportedSession(sHome, oRecord, { targetProject = '', projec
   }
 
   return {
-    status: bExists && onConflict === 'overwrite' ? 'overwritten' : 'imported',
+    status: 'imported',
     id: sId,
     title: oRecord.title || deriveTitle(aFinalMessages),
     workspace: sWorkspace,

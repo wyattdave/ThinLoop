@@ -675,6 +675,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'export-conversations') {
       return exportConversationsBundle(home, {
         ids: Array.isArray(oBody.ids) ? oBody.ids : null,
+        project: typeof oBody.exportProject === 'string' ? oBody.exportProject : '',
         includeArchived: oBody.includeArchived !== false
       });
     }
@@ -684,7 +685,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         const oResult = await importConversationsBundle(home, oBody.bundle, {
           targetProject: sTargetProject,
           projectMap: oBody.projectMap && typeof oBody.projectMap === 'object' ? oBody.projectMap : {},
-          onConflict: ['skip', 'duplicate', 'overwrite'].includes(oBody.onConflict) ? oBody.onConflict : 'skip',
+          onConflict: oBody.onConflict === 'duplicate' ? 'duplicate' : 'skip',
           includeDrafts: oBody.includeDrafts !== false
         });
         const oFresh = await readConfig(home);
@@ -727,7 +728,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             };
         const oResult = await importConversationsBundle(home, oBundle, {
           targetProject: sTargetProject,
-          onConflict: ['skip', 'duplicate', 'overwrite'].includes(oBody.onConflict) ? oBody.onConflict : 'duplicate',
+          onConflict: oBody.onConflict === 'duplicate' ? 'duplicate' : 'skip',
           includeDrafts: oBody.includeDrafts !== false
         });
         const oFresh = await readConfig(home);
