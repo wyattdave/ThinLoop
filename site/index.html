@@ -2,21 +2,23 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>thinloop · The Loop</title>
+<title>thinloop · Lightweight Windows Agent Harness</title>
 <script>
   try { document.documentElement.dataset.theme = localStorage.getItem('thinloopTheme') || 'dark'; } catch (oError) { document.documentElement.dataset.theme = 'dark'; }
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Instrument+Sans:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
   :root{--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;--info:#6cb2ff;--warn:#f0a243;--danger:#ff6b62;
-    --serif:'Instrument Serif',Georgia,serif;--sans:'Instrument Sans','Segoe UI Variable','Segoe UI',sans-serif;--mono:'Geist Mono',Consolas,monospace;color-scheme:dark}
+    --display:'Manrope','Segoe UI Variable','Segoe UI',sans-serif;--sans:'Manrope','Segoe UI Variable','Segoe UI',sans-serif;--mono:'Geist Mono',Consolas,monospace;color-scheme:dark}
   :root[data-theme=light]{--bg:rgb(250,249,241);--rail:rgb(240,237,226);--surface:#fff;--line:rgb(211,204,189);--text:rgb(67,66,65);--muted:rgb(118,114,108);--accent:rgb(155,12,35);--info:rgb(229,0,109);--warn:#b4630a;--danger:rgb(155,12,35);color-scheme:light}
   *{box-sizing:border-box}
   html{scroll-behavior:smooth}
   body{margin:0;background:var(--bg);color:var(--text);font:17px/1.6 var(--sans);overflow-x:hidden;transition:background .4s,color .4s}
   body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:100;opacity:.05;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
   a{color:inherit}
+  .inlineLink{color:var(--accent);text-decoration:none;border-bottom:1px solid color-mix(in srgb,var(--accent) 45%,transparent);transition:border-color .2s}
+  .inlineLink:hover{border-bottom-color:var(--accent)}
   .mark{font-family:Georgia,serif;color:var(--accent)}
   .eyebrow{font:500 11px/1 var(--mono);letter-spacing:.18em;text-transform:uppercase;color:var(--muted)}
   .wrap{width:min(1180px,100% - 48px);margin-inline:auto}
@@ -24,21 +26,21 @@
   /* nav */
   .topBar{position:sticky;top:0;z-index:20;backdrop-filter:blur(12px);background:color-mix(in srgb,var(--bg) 78%,transparent);border-bottom:1px solid var(--line)}
   .topBar .wrap{display:flex;align-items:center;gap:28px;height:64px}
-  .brand{font:600 22px/1 var(--sans);letter-spacing:-.05em;display:flex;gap:8px;align-items:center;text-decoration:none}
+  .brand{font:700 22px/1 var(--display);letter-spacing:-.02em;display:flex;gap:8px;align-items:center;text-decoration:none}
   .topLinks{display:flex;gap:22px;margin-left:auto;font-size:14px;color:var(--muted)}
   .topLinks a{text-decoration:none;transition:color .2s}.topLinks a:hover{color:var(--text)}
   .themeToggle{width:38px;height:38px;border-radius:50%;border:1px solid var(--line);background:var(--surface);color:var(--text);cursor:pointer;font-size:16px;display:grid;place-items:center;transition:transform .5s cubic-bezier(.6,-0.4,.3,1.6)}
   .themeToggle:hover{transform:rotate(180deg)}
 
   /* hero */
-  .hero{min-height:calc(100vh - 64px);display:grid;grid-template-columns:1.05fr 1fr;align-items:center;gap:40px;padding-block:60px}
-  .hero h1{font:400 clamp(54px,7.4vw,112px)/.92 var(--serif);letter-spacing:-.035em;margin:22px 0 26px}
-  .hero h1 em{color:var(--accent);font-style:italic}
+  .hero{min-height:calc(100vh - 64px);display:grid;grid-template-columns:1.05fr 1fr;align-items:center;gap:40px;padding-block:60px;border-bottom:1px solid var(--line)}
+  .hero h1{font:700 clamp(46px,6.4vw,92px)/.95 var(--display);letter-spacing:-.03em;margin:22px 0 26px;text-transform:uppercase}
+  .hero h1 em{color:var(--accent);font-style:normal}
   .hero h1 .line{display:block;overflow:hidden}
   .hero h1 .line span{display:inline-block;transform:translateY(105%);animation:riseIn 1s cubic-bezier(.2,.8,.2,1) forwards}
   .hero h1 .line:nth-child(2) span{animation-delay:.12s}.hero h1 .line:nth-child(3) span{animation-delay:.24s}
   @keyframes riseIn{to{transform:none}}
-  .lede{font-size:20px;color:var(--muted);max-width:33ch;margin:0 0 34px;opacity:0;animation:fadeUp .9s .5s forwards}
+  .lede{font-size:20px;color:var(--muted);max-width:34ch;margin:0 0 34px;opacity:0;animation:fadeUp .9s .5s forwards}
   .lede strong{color:var(--text);font-weight:500}
   @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
   .ctaRow{display:flex;gap:14px;flex-wrap:wrap;opacity:0;animation:fadeUp .9s .7s forwards}
@@ -57,38 +59,30 @@
   .loopDot{fill:var(--accent)}
   .loopStation{font:500 12px var(--mono);fill:var(--muted);letter-spacing:.12em;text-transform:uppercase}
   .loopStationDot{fill:var(--bg);stroke:var(--accent);stroke-width:1.5}
-  .loopCenter{font:italic 400 26px var(--serif);fill:var(--text)}
+  .loopCenter{font:600 16px var(--display);letter-spacing:.16em;text-transform:uppercase;fill:var(--text)}
   .orbitRing{fill:none;stroke:var(--line);stroke-dasharray:2 6;transform-origin:300px 160px;animation:spin 60s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
 
-  /* marquee */
-  .marquee{border-block:1px solid var(--line);overflow:hidden;padding:18px 0;background:var(--rail)}
-  .marqueeTrack{display:flex;gap:56px;width:max-content;animation:slide 32s linear infinite;font:400 30px/1 var(--serif)}
-  .marqueeTrack span{display:flex;align-items:center;gap:56px;white-space:nowrap}
-  .marqueeTrack span::after{content:"∞";font-family:Georgia,serif;color:var(--accent);font-size:22px}
-  .marqueeTrack .isStruck{color:var(--muted);text-decoration:line-through;text-decoration-color:var(--danger)}
-  @keyframes slide{to{transform:translateX(-50%)}}
-
   /* sections */
-  section.block{padding:130px 0;border-bottom:1px solid var(--line)}
+  section.block{padding:120px 0;border-bottom:1px solid var(--line)}
   .sectionHead{display:grid;grid-template-columns:120px 1fr;gap:24px;margin-bottom:56px}
-  .sectionNumber{font:400 64px/1 var(--serif);color:var(--accent)}
-  .sectionHead h2{font:400 clamp(38px,4.6vw,64px)/1 var(--serif);letter-spacing:-.025em;margin:10px 0 14px}
+  .sectionNumber{font:700 54px/1 var(--display);color:var(--accent);letter-spacing:-.02em}
+  .sectionHead h2{font:700 clamp(32px,4.2vw,54px)/1.02 var(--display);letter-spacing:-.02em;margin:10px 0 14px;text-transform:uppercase}
   .sectionHead p{color:var(--muted);max-width:58ch;margin:0;font-size:18px}
   .reveal{opacity:0;transform:translateY(34px);transition:opacity .9s cubic-bezier(.2,.8,.2,1),transform .9s cubic-bezier(.2,.8,.2,1)}
   .reveal.isVisible{opacity:1;transform:none}
 
   /* stats */
-  .statGrid{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+  .statGrid{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--line);border-radius:16px;overflow:hidden}
   .statCell{padding:34px 28px;border-right:1px solid var(--line);position:relative}
   .statCell:last-child{border-right:0}
-  .statCell strong{display:block;font:400 76px/1 var(--serif);letter-spacing:-.03em}
+  .statCell strong{display:block;font:700 68px/1 var(--display);letter-spacing:-.02em}
   .statCell span{font-size:14px;color:var(--muted)}
   .statCell::after{content:"";position:absolute;left:0;bottom:0;height:2px;width:0;background:var(--accent);transition:width 1.4s cubic-bezier(.2,.8,.2,1)}
   .isVisible .statCell::after{width:100%}
 
   .promptPeek{margin-top:40px;display:grid;grid-template-columns:1fr 1.3fr;gap:40px;align-items:start}
-  .promptPeek blockquote{margin:0;font:italic 400 34px/1.15 var(--serif)}
+  .promptPeek blockquote{margin:0;font:600 30px/1.15 var(--display);letter-spacing:-.01em}
   .promptPeek blockquote cite{display:block;margin-top:14px;font:12px var(--mono);font-style:normal;color:var(--muted);letter-spacing:.08em}
   .promptFile{background:var(--rail);border:1px solid var(--line);border-radius:12px;font:12.5px/1.75 var(--mono);color:var(--muted);overflow:hidden}
   .promptFile header{display:flex;justify-content:space-between;padding:10px 16px;border-bottom:1px solid var(--line);color:var(--text)}
@@ -101,14 +95,15 @@
   .providerCard::before{content:"";position:absolute;inset:-1px;background:radial-gradient(400px circle at var(--pointerX,50%) var(--pointerY,0%),color-mix(in srgb,var(--accent) 18%,transparent),transparent 45%);opacity:0;transition:opacity .3s;pointer-events:none}
   .providerCard:hover{transform:translateY(-6px);border-color:color-mix(in srgb,var(--accent) 50%,var(--line))}
   .providerCard:hover::before{opacity:1}
-  .providerMonogram{width:46px;height:46px;border-radius:12px;display:grid;place-items:center;font:600 16px var(--mono);background:var(--rail);border:1px solid var(--line);margin-bottom:22px}
-  .providerCard h3{font:400 30px/1.1 var(--serif);margin:0 0 8px}
+  .providerIcon{width:46px;height:46px;border-radius:12px;display:grid;place-items:center;background:var(--rail);border:1px solid var(--line);margin-bottom:22px;color:var(--text)}
+  .providerIcon svg{width:24px;height:24px;display:block}
+  .providerCard h3{font:700 24px/1.15 var(--display);margin:0 0 8px;letter-spacing:-.01em}
   .providerCard p{margin:0;color:var(--muted);font-size:15px}
   .providerStatus{position:absolute;top:28px;right:28px;font:11px var(--mono);letter-spacing:.1em;color:var(--accent);display:flex;gap:6px;align-items:center}
   .providerStatus::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 0 0 currentColor;animation:ping 2s infinite}
   @keyframes ping{70%{box-shadow:0 0 0 8px transparent}100%{box-shadow:0 0 0 0 transparent}}
   .blockedRow{margin-top:18px;display:grid;grid-template-columns:auto 1fr;gap:24px;align-items:center;padding:22px 28px;border:1px dashed var(--line);border-radius:16px;color:var(--muted)}
-  .blockedNames{font:400 28px var(--serif);display:flex;gap:22px}
+  .blockedNames{font:700 22px var(--display);letter-spacing:.02em;text-transform:uppercase;display:flex;gap:22px}
   .blockedNames s{text-decoration-color:var(--danger);text-decoration-thickness:2px}
 
   /* babysit */
@@ -125,7 +120,7 @@
   .meterSteps i{font-style:normal;width:18px;text-align:center}
   @keyframes stepGlow{0%,22%{opacity:1}30%,100%{opacity:.35}}
   .featureList{display:grid;gap:26px;margin:0;padding:0;list-style:none}
-  .featureList h3{font:400 30px/1.1 var(--serif);margin:0 0 6px}
+  .featureList h3{font:700 24px/1.15 var(--display);margin:0 0 6px}
   .featureList p{margin:0;color:var(--muted)}
   .featureList kbd{font:12px var(--mono);padding:2px 7px;border:1px solid var(--line);border-radius:5px;background:var(--surface);color:var(--text)}
 
@@ -137,7 +132,7 @@
   .uiCard.isPrimary{border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
   .uiTag{font:10px var(--mono);letter-spacing:.12em;color:var(--accent);margin-bottom:6px;display:block}
   .uiStats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}
-  .uiStats strong{display:block;font:400 34px/1 var(--serif)}
+  .uiStats strong{display:block;font:700 32px/1 var(--display)}
   .uiStats small{font:10px var(--mono);color:var(--muted);letter-spacing:.1em}
   .uiFeed{font:12px/1.9 var(--mono);color:var(--muted);height:150px;overflow:hidden;mask-image:linear-gradient(transparent,#000 30%)}
   .uiFeedInner{animation:feedScroll 12s steps(8) infinite}
@@ -147,17 +142,19 @@
   .versus s{text-decoration-color:var(--danger)}
 
   /* cta */
-  .finale{padding:160px 0;text-align:center;position:relative;overflow:hidden}
-  .finale h2{font:400 clamp(60px,9vw,140px)/.9 var(--serif);letter-spacing:-.04em;margin:0 0 34px}
-  .finale h2 em{color:var(--accent)}
+  .finale{padding:150px 0;text-align:center;position:relative;overflow:hidden}
+  .finale h2{font:700 clamp(50px,8vw,116px)/.92 var(--display);letter-spacing:-.03em;text-transform:uppercase;margin:14px 0 34px}
+  .finale h2 em{color:var(--accent);font-style:normal}
   .finaleGlyph{position:absolute;inset:auto 0 -36% 0;font:400 46vw/1 Georgia,serif;color:var(--accent);opacity:.05;pointer-events:none;animation:breathe 8s ease-in-out infinite}
   @keyframes breathe{50%{opacity:.09;transform:scale(1.03)}}
   footer{padding:28px 0;border-top:1px solid var(--line);font:12px var(--mono);color:var(--muted)}
-  footer .wrap{display:flex;justify-content:space-between}
+  footer .wrap{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+  footer a{text-decoration:none;border-bottom:1px solid transparent;transition:color .2s,border-color .2s}
+  footer a:hover{color:var(--accent);border-bottom-color:var(--accent)}
   .toast{position:fixed;bottom:24px;left:50%;transform:translate(-50%,120px);background:var(--text);color:var(--bg);font:13px var(--mono);padding:10px 16px;border-radius:8px;transition:transform .4s cubic-bezier(.2,.8,.2,1.2);z-index:50}
   .toast.isShown{transform:translate(-50%,0)}
 
-  @media (max-width:900px){.hero,.babysitGrid,.promptPeek,.splitDemo{grid-template-columns:1fr}.statGrid{grid-template-columns:1fr 1fr}.statCell:nth-child(2){border-right:0}.providerGrid{grid-template-columns:1fr}.sectionHead{grid-template-columns:1fr}.topLinks{display:none}.themeToggle{margin-left:auto}}
+  @media (max-width:900px){.hero,.babysitGrid,.promptPeek,.splitDemo,.statGrid,.providerGrid{grid-template-columns:1fr}.statCell{border-right:0;border-bottom:1px solid var(--line)}.statCell:last-child{border-bottom:0}.sectionHead{grid-template-columns:1fr}.topLinks{display:none}.themeToggle{margin-left:auto}}
   @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
@@ -194,24 +191,19 @@
     </div>
   </div>
 
-  <div class="marquee" aria-label="Supported subscriptions"><div class="marqueeTrack" id="marqueeTrack">
-    <span>GitHub Copilot</span><span>ChatGPT · Codex</span><span>OpenCode Go</span><span>Git Bash</span><span>One shell tool</span><span class="isStruck">MCP schemas</span><span>Scheduled prompts</span><span>Babysit</span>
-  </div></div>
-
   <section class="block" id="thin"><div class="wrap">
     <div class="sectionHead reveal"><span class="sectionNumber">01</span><div>
-      <span class="eyebrow">Inspired by Microsoft FreeHand</span>
+      <span class="eyebrow">Inspired by <a class="inlineLink" href="https://microsoft.github.io/FreeHand/" target="_blank" rel="noopener noreferrer">Microsoft FreeHand</a></span>
       <h2>The harness gets out of the model’s way.</h2>
-      <p>Big harnesses send thousands of tokens of instructions and tool schemas with every request. thinloop sends a short runtime description and one tool. The model uses the CLIs already on your machine, such as <code>gh</code>, <code>az</code>, <code>git</code> and <code>npm</code>, instead of MCP servers.</p>
+      <p>Big harnesses send thousands of tokens of instructions and tool schemas with every request. Inspired by <a class="inlineLink" href="https://microsoft.github.io/FreeHand/" target="_blank" rel="noopener noreferrer">FreeHand</a>, thinloop sends a short runtime description and one tool. The model uses the CLIs already on your machine, such as <code>gh</code>, <code>az</code>, <code>git</code> and <code>npm</code>, instead of MCP servers.</p>
     </div></div>
     <div class="statGrid reveal">
       <div class="statCell"><strong data-count="241">0</strong><span>words in the system prompt</span></div>
       <div class="statCell"><strong data-count="1">0</strong><span>tool: <code>shell</code></span></div>
       <div class="statCell"><strong data-count="0">0</strong><span>MCP schemas in context</span></div>
-      <div class="statCell"><strong data-count="0">0</strong><span>words added by a blank instruction.md</span></div>
     </div>
     <div class="promptPeek reveal">
-      <blockquote>“Give the model a freehand.”<cite>FROM MICROSOFT/FREEHAND, THE IDEA BEHIND THINLOOP</cite></blockquote>
+      <blockquote>“Give the model a freehand.”<cite>FROM <a class="inlineLink" href="https://microsoft.github.io/FreeHand/" target="_blank" rel="noopener noreferrer">MICROSOFT.GITHUB.IO/FREEHAND</a>, THE IDEA BEHIND THINLOOP</cite></blockquote>
       <div class="promptFile"><header><span>prompt.md</span><span>241 words</span></header><ol>
         <li>Thinloop is a local Windows agent runtime with a conversational interface, a streaming inference provider, and one tool named shell.</li>
         <li>The current workspace is {{workspace}}, the starting directory for each shell invocation…</li>
@@ -229,9 +221,43 @@
       <p>No API keys or per-token billing. Sign in with your existing subscription. The Usage tab shows the allowance that matters for each provider.</p>
     </div></div>
     <div class="providerGrid">
-      <article class="providerCard reveal"><span class="providerStatus">LIVE</span><div class="providerMonogram">GH</div><h3>GitHub Copilot</h3><p>Sign in with the GitHub CLI. If <code>gh</code> is missing, thinloop installs it per-user. The header shows your coding allowance.</p></article>
-      <article class="providerCard reveal"><span class="providerStatus">LIVE</span><div class="providerMonogram">CX</div><h3>ChatGPT · Codex</h3><p>Use your ChatGPT subscription through Codex sign-in. The header shows weekly usage.</p></article>
-      <article class="providerCard reveal"><span class="providerStatus">LIVE</span><div class="providerMonogram">OC</div><h3>OpenCode Go</h3><p>Use the low-cost OpenCode Go plan. The header shows your rolling window.</p></article>
+      <article class="providerCard reveal">
+        <span class="providerStatus">LIVE</span>
+        <div class="providerIcon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 10V7c0-3 3-5 9-5s9 2 9 5v3l2 2v5l-3 2c-5 4-11 4-16 0l-3-2v-5z"/>
+            <path d="M4 5q-1 7 4 6 4 0 4-7 0 7 4 7 5 1 4-6M8 15v2m8-2v2"/>
+          </svg>
+        </div>
+        <h3>GitHub Copilot</h3>
+        <p>Sign in with the GitHub CLI. If <code>gh</code> is missing, thinloop installs it per-user. The header shows your coding allowance.</p>
+      </article>
+      <article class="providerCard reveal">
+        <span class="providerStatus">LIVE</span>
+        <div class="providerIcon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path transform="rotate(0 12 12)" d="M8.5 13.98V6.7a5.3 5.3 0 0 1 10-2.45"/>
+            <path transform="rotate(60 12 12)" d="M8.5 13.98V6.7a5.3 5.3 0 0 1 10-2.45"/>
+            <path transform="rotate(120 12 12)" d="M8.5 13.98V6.7a5.3 5.3 0 0 1 10-2.45"/>
+            <path transform="rotate(180 12 12)" d="M8.5 13.98V6.7a5.3 5.3 0 0 1 10-2.45"/>
+            <path transform="rotate(240 12 12)" d="M8.5 13.98V6.7a5.3 5.3 0 0 1 10-2.45"/>
+            <path transform="rotate(300 12 12)" d="M8.5 13.98V6.7a5.3 5.3 0 0 1 10-2.45"/>
+          </svg>
+        </div>
+        <h3>ChatGPT · Codex</h3>
+        <p>Use your ChatGPT subscription through Codex sign-in. The header shows weekly usage.</p>
+      </article>
+      <article class="providerCard reveal">
+        <span class="providerStatus">LIVE</span>
+        <div class="providerIcon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path fill="currentColor" fill-rule="evenodd" stroke="none" d="M3 2h18v20H3zM7 6v12h10V6z"/>
+            <path fill="currentColor" opacity=".45" stroke="none" d="M7 10h10v8H7z"/>
+          </svg>
+        </div>
+        <h3>OpenCode Go</h3>
+        <p>Use the low-cost OpenCode Go plan. The header shows your rolling window.</p>
+      </article>
     </div>
     <div class="blockedRow reveal"><div class="blockedNames"><s>Claude</s><s>Gemini</s></div><p style="margin:0">These subscriptions don’t allow third-party harnesses, so thinloop doesn’t offer them.</p></div>
   </div></section>
@@ -294,7 +320,10 @@
     </div>
   </section>
 </main>
-<footer><div class="wrap"><span>∞ thinloop · MIT</span><span>Mockup 01 · The Loop</span></div></footer>
+<footer><div class="wrap">
+  <span>∞ thinloop · MIT</span>
+  <span><a href="https://wyattdave.com" target="_blank" rel="noopener noreferrer">WyattDave</a> · <a href="https://powerdevbox.com" target="_blank" rel="noopener noreferrer">Power Devbox</a></span>
+</div></footer>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -303,7 +332,6 @@
   const eThemeToggle = document.getElementById('themeToggle');
   const eToast = document.getElementById('toast');
   const eLoopTrail = document.getElementById('loopTrail');
-  const eMarqueeTrack = document.getElementById('marqueeTrack');
   let iToastTimer = 0;
 
   const saveTheme = (sTheme) => {
@@ -346,7 +374,6 @@
       eLoopTrail.appendChild(eDot);
     });
   };
-  const duplicateMarquee = () => { eMarqueeTrack.innerHTML += eMarqueeTrack.innerHTML; };
   const animateCount = (eNumber) => {
     const iTarget = Number(eNumber.dataset.count);
     const iDuration = 1400;
@@ -379,7 +406,6 @@
   document.querySelectorAll('.providerCard').forEach((eCard) => eCard.addEventListener('pointermove', trackPointer));
   eThemeToggle.addEventListener('click', toggleTheme);
   buildLoopTrail(8);
-  duplicateMarquee();
 </script>
 </body>
 </html>
