@@ -249,3 +249,66 @@ test('discoverExternalSessions and external-sessions-import scan and import VS C
   const aTitles = oState.chats.map(o => o.title).sort();
   assert.deepEqual(aTitles, ['Hello from Codex', 'Hello from Copilot CLI', 'Hello from OpenCode', 'Hello from VS Code']);
 });
+
+test('export filters by specific project and includeArchived, and import appends without overwriting', async t => {
+  const sRoot = await mkdtemp(path.join(os.tmpdir(), 'thinloop-export-filter-'));
+  const sHome = path.join(sRoot, 'home');
+  const sProjA = path.join(sRoot, 'proj-alpha');
+  const sProjB = path.join(sRoot, 'proj-beta');
+  await mkdir(sProjA, { recursive: true });
+  await mkdir(sProjB, { recursive: true });
+  t.after(() => rm(sRoot, { recursive: true, force: true, maxRetries: 5 }));
+
+  const provider = { async *stream() { yield { textDelta: 'Original reply.' }; } };
+  const oWeb = await startWeb({ home: sHome, cwd: sProjA, port: 0, model: 'fixture', provider, updateStatus: async () => null, pickFolder: async () => sProjB });
+  t.after(async () => { oWeb.server.closeAllConnections(); await new Promise(r => oWeb.server.close(r)); });
+
+  const call = async (action, fields = {}) => {
+    const oUrl = new URL(oWeb.url);
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProjA, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+
+  await call('choose-folder');
+  const { id: idA1 } = await call('send', { project: sProjA, task: 'Alpha active' });
+  for (let i = 0; i < 100 && (await call('detail', { id: idA1 })).busy; i++) await delay(20);
+  const { id: idA2 } = await call('send', { project: sProjA, task: 'Alpha archived' });
+  for (let i = 0; i < 100 && (await call('detail', { id: idA2 })).busy; i++) await delay(20);
+  await call('archive', { id: idA2 });
+  const { id: idB1 } = await call('send', { project: sProjB, task: 'Beta active' });
+  for (let i = 0; i < 100 && (await call('detail', { id: idB1 })).busy; i++) await delay(20);
+
+  // Export everything including archived -> 3 conversations
+  const oAll = await call('export-conversations', { exportProject: '', includeArchived: true });
+  assert.equal(oAll.conversations.length, 3);
+
+  // Export everything excluding archived -> 2 conversations
+  const oNoArch = await call('export-conversations', { exportProject: '', includeArchived: false });
+  assert.equal(oNoArch.conversations.length, 2);
+  assert.ok(!oNoArch.conversations.some(c => c.id === idA2));
+
+  // Export specific project (Alpha) including archived -> 2 conversations, no Beta
+  const oAlphaAll = await call('export-conversations', { exportProject: sProjA, includeArchived: true });
+  assert.equal(oAlphaAll.conversations.length, 2);
+  assert.ok(oAlphaAll.conversations.every(c => c.workspace === sProjA));
+
+  // Export specific project (Alpha) excluding archived -> 1 conversation
+  const oAlphaActive = await call('export-conversations', { exportProject: sProjA, includeArchived: false });
+  assert.equal(oAlphaActive.conversations.length, 1);
+  assert.equal(oAlphaActive.conversations[0].id, idA1);
+
+  // Import must append and never overwrite existing conversation content even if onConflict='overwrite' is passed
+  const oModified = structuredClone(oAlphaActive);
+  oModified.conversations[0].messages.at(-1).content = 'TAMPERED OVERWRITE';
+  const oImp = await call('import-conversations', { bundle: oModified, onConflict: 'overwrite' });
+  assert.equal(oImp.imported, 0);
+  assert.equal(oImp.skipped, 1);
+  const oDetail = await call('detail', { id: idA1 });
+  assert.equal(oDetail.messages.at(-1).content, 'Original reply.');
+});
