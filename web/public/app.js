@@ -585,6 +585,8 @@ async function index() {
     if (oCurrent?.status === 'Completed') markChatSeen(oCurrent);
   }
   byId('settings').disabled = false;
+  const eSearchBtn = byId('searchConversations');
+  if (eSearchBtn) eSearchBtn.disabled = false;
   byId('shutdown').hidden = !canManageServer();
   sProject ||= oState.projects[0] ?? '';
   renderIndex();
@@ -945,6 +947,12 @@ function isContextBootstrap(oMessage, iIndex) {
   return iIndex === 1 && oMessage.role === 'user' &&
     /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(oMessage.content ?? '');
 }
+function cleanPromptText(sText) {
+  const sRaw = String(sText ?? '');
+  // Legacy transcripts may have an expanded SKILL.md frontmatter block appended after the typed prompt.
+  const oSkillBlock = /\r?\n\r?\n---[ \t]*\r?\nname:[ \t]*[a-z0-9-]+\r?\ndescription:/i.exec(sRaw);
+  return oSkillBlock ? sRaw.slice(0, oSkillBlock.index).trimEnd() : sRaw;
+}
 function formatShortTime(iMs) {
   if (!Number.isFinite(iMs)) return '';
   const oDate = new Date(iMs);
@@ -1048,7 +1056,7 @@ function buildSplitExchanges(oData) {
       if (bIsSteer) {
         const iSteerIdx = oCurrent.steers.length;
         const oSteerMeta = oCurrent.turnSteers?.[iSteerIdx] ?? null;
-        const sSteerPrompt = oSteerMeta?.prompt ?? oMsg.content ?? '';
+        const sSteerPrompt = oSteerMeta?.prompt ?? cleanPromptText(oMsg.content ?? '');
         oCurrent.steers.push({
           prompt: sSteerPrompt,
           startedAt: oSteerMeta?.startedAt ?? null,
@@ -1062,7 +1070,7 @@ function buildSplitExchanges(oData) {
       oCurrent = {
         index: aExchanges.length,
         userIndex: i,
-        prompt: oMeta?.prompt ?? oMsg.content ?? '',
+        prompt: oMeta?.prompt ?? cleanPromptText(oMsg.content ?? ''),
         fullPrompt: oMsg.content ?? '',
         images: oMsg.images ?? [],
         startedAt: oMeta?.startedAt ?? null,
@@ -1145,7 +1153,7 @@ function buildSplitExchanges(oData) {
         oCurrent = {
           index: aExchanges.length,
           userIndex: oCurMeta?.userIndex ?? aMessages.length,
-          prompt: oCurMeta?.prompt ?? oEv.text ?? '',
+          prompt: oCurMeta?.prompt ?? oEv.prompt ?? cleanPromptText(oEv.text ?? ''),
           fullPrompt: oEv.text ?? '',
           images: oEv.images ?? [],
           startedAt: oCurMeta?.startedAt ?? Date.now(),
@@ -1589,9 +1597,11 @@ async function detail() {
   oDetail = oNew;
   drawUsage(usageRows);
   byId('thread').replaceChildren();
+  const oTurnPromptByIdx = new Map((oDetail.turns ?? []).filter(oTurn => Number.isFinite(oTurn.userIndex) && oTurn.prompt).map(oTurn => [oTurn.userIndex, oTurn.prompt]));
   oDetail.messages.forEach((o, i) => {
     if (o.role === 'system' || (i === 1 && o.role === 'user' && /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(o.content))) return;
-    if (o.content || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', o.content ?? '', false, o.images, o.selection);
+    const sDisplayText = o.role === 'user' ? (oTurnPromptByIdx.get(i) ?? cleanPromptText(o.content ?? '')) : (o.content ?? '');
+    if (sDisplayText || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', sDisplayText, false, o.images, o.selection);
     for (const oCall of o.tool_calls ?? []) {
       let sArgs = oCall.function.arguments;
       try { sArgs = JSON.parse(sArgs).command ?? sArgs; } catch { /* Preserve the original tool input. */ }
@@ -1603,8 +1613,9 @@ async function detail() {
   byId('activitySummary').hidden = true;
   if (oDetail.busy) showActivity('user');
   oDetail.live.forEach(o => {
-    display(o.type, o.text, false, o.images, o.selection);
-    if (oDetail.busy) showActivity(o.type, o.text);
+    const sLiveText = o.type === 'user' ? (o.prompt ?? oDetail.currentTurn?.prompt ?? cleanPromptText(o.text ?? '')) : o.text;
+    display(o.type, sLiveText, false, o.images, o.selection);
+    if (oDetail.busy) showActivity(o.type, sLiveText);
   });
   if (oDetail.error && oDetail.error !== oDetail.messages.at(-1)?.turnError) display('error', oDetail.error);
   byId('thread').querySelectorAll('.shellGroup').forEach((group, i) => { group.open = Boolean(openGroups[i]); });
@@ -2435,6 +2446,7 @@ function closeSettings() {
   layout(); renderIndex();
 }
 byId('settings').onclick = openSettings;
+if (byId('searchConversations')) byId('searchConversations').onclick = openConversationSearchPopup;
 byId('shutdown').onclick = () => confirmLifecycle(false);
 function canManageServer() {
   return location.hostname === '127.0.0.1' && Boolean(sToken);
@@ -2710,7 +2722,7 @@ function highlightTextNode(eTarget, sText, aTerms) {
   }
   if (iLast < sText.length) eTarget.append(document.createTextNode(sText.slice(iLast)));
 }
-function conversationSearchCard() {
+function buildConversationSearchContent() {
   const eQuery = input('search', '');
   eQuery.placeholder = 'Search keywords across prompts and responses…';
   eQuery.setAttribute('aria-label', 'Search conversation keywords');
@@ -2810,7 +2822,8 @@ function conversationSearchCard() {
       }
       eResults.replaceChildren(...matches.map(oMatch => {
         const eRow = button('', async () => {
-          closeSettings();
+          closeDialog();
+          if (bSettings) closeSettings();
           await selectChat(oMatch.id);
         });
         eRow.className = 'searchCardRow';
@@ -2894,13 +2907,22 @@ function conversationSearchCard() {
   eFilters.className = 'row searchFilterRow';
   eFilters.append(eProject, eTimeline, eScope, eArchivedLabel);
 
-  return section('Search conversations',
+  const eWrap = element('div');
+  eWrap.className = 'searchDialogBody';
+  eWrap.append(
     element('p', 'Find conversations by keywords across both prompts and model responses, filtered by project and date range. Space-separated words all match within a conversation.'),
     eQueryRow,
     eFilters,
     eCustomRange,
     eStatus,
-    eResults);
+    eResults
+  );
+  return { element: eWrap, focus: () => eQuery.focus() };
+}
+function openConversationSearchPopup() {
+  const oSearch = buildConversationSearchContent();
+  dialog('Search conversations', oSearch.element);
+  oSearch.focus();
 }
 function portabilityCard() {
   const aProjects = oState.projects ?? [];
@@ -3416,7 +3438,7 @@ async function renderSettings() {
     element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),
     eWinNotify);
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, conversationSearchCard(), portabilityCard(), remoteCard(), eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, portabilityCard(), remoteCard(), eAbout].filter(Boolean));
   const [oInst, oData] = await Promise.all([
     api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
     api('skills-list').catch(oError => ({ skills: [], projectTrusted: false, error: oError.message }))
@@ -3488,7 +3510,10 @@ function terminalToggle() {
 listen(byId('terminalHide'), 'click', terminalToggle);
 document.addEventListener('keydown', oEvent => {
   if (byId('terminalViewport').contains(oEvent.target) && oEvent.key.toLowerCase() !== 'j') return;
-  if (oEvent.ctrlKey && ['k', 'j'].includes(oEvent.key.toLowerCase())) {
+  if (oEvent.ctrlKey && oEvent.shiftKey && oEvent.key.toLowerCase() === 'f') {
+    oEvent.preventDefault();
+    openConversationSearchPopup();
+  } else if (oEvent.ctrlKey && !oEvent.shiftKey && ['k', 'j'].includes(oEvent.key.toLowerCase())) {
     oEvent.preventDefault();
     if (oEvent.key.toLowerCase() === 'k') byId('searchInput').focus();
     else terminalToggle();
@@ -3762,13 +3787,14 @@ async function events() {
             if (oDetail.busy) showActivity(o.type, o.text);
             const oPrevLive = oDetail.live.at(-1);
             if ((o.type === 'text' || o.type === 'summary') && oPrevLive?.type === o.type) oPrevLive.text += o.text;
-            else oDetail.live.push({ type: o.type, text: o.text, ...(o.selection && { selection: o.selection }), ...(o.images?.length && { images: o.images }), ...(o.steer && { steer: true, prompt: o.prompt, startedAt: o.startedAt }) });
+            else oDetail.live.push({ type: o.type, text: o.text, ...(o.prompt && { prompt: o.prompt }), ...(o.selection && { selection: o.selection }), ...(o.images?.length && { images: o.images }), ...(o.steer && { steer: true, startedAt: o.startedAt }) });
             if (o.steer) {
               oDetail.steerPreview = (oDetail.steerPreview ?? []).slice(1);
               oDetail.steering = oDetail.steerPreview.length;
               renderQueue();
             }
-            display(o.type, o.text, o.type === 'text', o.images, o.selection); oDetail.sequence = o.sequence;
+            const sStreamText = o.type === 'user' ? (o.prompt ?? oDetail.currentTurn?.prompt ?? cleanPromptText(o.text ?? '')) : o.text;
+            display(o.type, sStreamText, o.type === 'text', o.images, o.selection); oDetail.sequence = o.sequence;
             if (isSplitView()) { renderSplitView(); if (o.type === 'result') void refreshSplitFileStats(); }
           }
         }

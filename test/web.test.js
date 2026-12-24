@@ -915,13 +915,17 @@ test('skill-index lists global skills and inline /skill-name expands when sent',
   assert.ok(aSkills.some(o => o.name === 'playwright'), 'starter playwright skill is listed');
   assert.ok(aSkills.some(o => o.name === 'windows-shell'), 'starter windows-shell skill is listed');
   const { id } = await call('send', { task: 'Please test this page with /playwright thanks' });
+  let oFinal;
   for (let i = 0; i < 100; i++) {
-    const oDet = await call('detail', { id });
-    if (!oDet.busy) break;
+    oFinal = await call('detail', { id });
+    if (!oFinal.busy) break;
     await delay(25);
   }
+  // Inference sees the expanded SKILL.md body, while the saved transcript prompt stays clean.
   assert.match(aSeen[0], /playwright/i);
   assert.match(aSeen[0], /---/);
+  const oUserMsg = oFinal.messages.find((o, i) => o.role === 'user' && i > 1);
+  assert.equal(oUserMsg.content, 'Please test this page with /playwright thanks');
 });
 
 test('steering marks transcript messages, records turn steers, clears steerPreview on consume and stays off the wire', async t => {

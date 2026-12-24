@@ -36,6 +36,20 @@ for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
 }
 oAssets.set('/xterm.css', [new URL(import.meta.resolve('@xterm/xterm/css/xterm.css')), 'text/css']);
 
+// Detect when an assistant reply asks the user a question or requests confirmation/input.
+export function replyNeedsInput(sReply) {
+  const sText = String(sReply ?? '').trim();
+  if (!sText) return false;
+  // Strip trailing markdown formatting / quotes / brackets around final punctuation.
+  const sTailClean = sText.replace(/[\s*_~`"'\)\]]+$/, '');
+  if (/\?$/.test(sTailClean)) return true;
+  // Inspect the last few non-empty lines (closing paragraph / checklist) for explicit confirmation or input prompts.
+  const aLines = sText.split(/\r?\n/).map(sLine => sLine.trim()).filter(Boolean);
+  const sClosing = aLines.slice(-6).join(' ').replace(/[*_~`]+/g, '');
+  if (/\?$/.test(sClosing.trim())) return true;
+  return /\b(?:please confirm|confirm (?:that )?(?:you|if|whether|before)|let me know (?:if|when|once|whether|how|which|what|before)|would you like|do you want|shall i|should i|can i proceed|may i proceed|ready (?:for me )?to proceed|awaiting your (?:confirmation|approval|input|reply|response)|waiting for your (?:confirmation|approval|input|reply|response)|before i (?:proceed|continue|run|apply|patch|delete|deploy|update|make|modify|execute)[^.?!]{0,120}:)/i.test(sClosing);
+}
+
 export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart, externalRoots = null }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
@@ -210,7 +224,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated, started);
       oChat.selection = selection;
       oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
-      oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && /\?\s*$/.test(aMessages.at(-1).content ?? '');
+      oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && replyNeedsInput(aMessages.at(-1).content);
       const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
       if (sMeters.trim()) {
         const meters = sMeters.trim().split('\n').map(line => JSON.parse(line));
@@ -286,7 +300,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             steers: []
           };
           if (recoveryId) appendLive(oChat, 'recovery', 'Resuming interrupted turn');
-          else appendLive(oChat, 'user', sTask, userContent?.images);
+          else appendLive(oChat, 'user', sTask, userContent?.images, { prompt: sPromptText ?? sTask });
           publish({ type: 'refresh', id: oChat.id });
           const bFixed = provider && selection.provider === registry.default.provider && selection.model === registry.default.model;
           const reply = await oChat.session.workbenchTurn(task, recoveryId, async ({ resume, beforeShell }) => {
@@ -353,7 +367,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             });
           });
           oChat.otherOwner = null;
-          oChat.needsInput = /\?\s*$/.test(reply ?? '');
+          oChat.needsInput = replyNeedsInput(reply);
         } catch (oError) {
           if (recoveryId && oError.code === 'TURN_BUSY') {
             oChat.otherOwner = recoveryId;
@@ -634,7 +648,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.stopped = aRestored.at(-1)?.content === 'Stopped by user.';
       oChat.rollback = null;
       oChat.error = ''; oChat.meter = null; oChat.reconnect = null; oChat.uncertain = false;
-      oChat.needsInput = aRestored.at(-1)?.role === 'assistant' && /\?\s*$/.test(aRestored.at(-1).content ?? '');
+      oChat.needsInput = aRestored.at(-1)?.role === 'assistant' && replyNeedsInput(aRestored.at(-1).content);
       publish({ type: 'refresh', id: oChat.id });
       return { rolledBack: true, removed: false, id: oChat.id, project: oChat.session.workspace, prompt: sPrompt, images: aImages };
     }
@@ -832,6 +846,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           const oFoundTerms = new Set();
           try {
             const aMessages = await oChat.session.read();
+            const oTurnPromptByIdx = new Map((oChat.turns ?? []).filter(o => Number.isFinite(o.userIndex) && o.prompt).map(o => [o.userIndex, o.prompt]));
             for (let iIdx = 0; iIdx < aMessages.length; iIdx++) {
               const oMessage = aMessages[iIdx];
               if (typeof oMessage.content !== 'string' || !oMessage.content.trim()) continue;
@@ -840,11 +855,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               if (bIsUser && !bIncludePrompts) continue;
               if (bIsAssistant && !bIncludeResponses) continue;
               if (!bIsUser && !bIsAssistant) continue;
+              const sSearchText = bIsUser ? (oTurnPromptByIdx.get(iIdx) ?? oMessage.content) : oMessage.content;
               if (!aTerms.length) {
-                if (!aSnippets.length) aSnippets.push({ role: bIsUser ? 'prompt' : 'response', text: excerpt(oMessage.content, '') });
+                if (!aSnippets.length) aSnippets.push({ role: bIsUser ? 'prompt' : 'response', text: excerpt(sSearchText, '') });
                 continue;
               }
-              const sLower = oMessage.content.toLowerCase();
+              const sLower = sSearchText.toLowerCase();
               let sMatchedTerm = '';
               for (const sTerm of aTerms) {
                 if (sLower.includes(sTerm)) {
@@ -855,7 +871,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               if (sMatchedTerm) {
                 iHits++;
                 if (aSnippets.length < 3) {
-                  aSnippets.push({ role: bIsUser ? 'prompt' : 'response', text: excerpt(oMessage.content, sMatchedTerm) });
+                  aSnippets.push({ role: bIsUser ? 'prompt' : 'response', text: excerpt(sSearchText, sMatchedTerm) });
                 }
               }
             }
@@ -973,8 +989,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const args = sTask.slice(sTask.split(/\s/, 1)[0].length).trim();
       const source = oSkill ? await loadSkill(oSkill) : custom;
       const template = source.replace(/\$ARGUMENTS\b|\$(\d+)\b/g, (_, n) => n ? args.split(/\s+/)[Number(n) - 1] ?? '' : args);
-      // One-shot skills attach to this turn's inference only, never to the transcript.
-      if (oSkill?.mode === 'once') sEphemeral = `${oSkill.file}\n\n${template}`;
+      // Attach skill bodies via ephemeral inference context so the chat transcript keeps only the user's prompt.
+      if (oSkill) sEphemeral = [sEphemeral, `${oSkill.file}\n\n${template}`].filter(Boolean).join('\n\n');
       else sTask += `\n\n${template}`;
     } else if (sTask.startsWith('#') && sTask.slice(1).trim()) {
       await editDrafts((rows, config) => {
@@ -993,8 +1009,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (!oSkill) continue;
         aInlineSkills.add(sSkillName);
         const sSource = await loadSkill(oSkill);
-        if (oSkill.mode === 'once') sEphemeral = [sEphemeral, `${oSkill.file}\n\n${sSource}`].filter(Boolean).join('\n\n');
-        else sTask += `\n\n${sSource}`;
+        sEphemeral = [sEphemeral, `${oSkill.file}\n\n${sSource}`].filter(Boolean).join('\n\n');
       }
     }
     if (!sPrompt.startsWith('!')) {

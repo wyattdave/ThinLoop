@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { startWeb } from '../web/server.js';
+import { startWeb, replyNeedsInput } from '../web/server.js';
 import { buildToastScript, escapeXml, notificationPayload, sendWindowsNotification, toastXml } from '../web/notify.js';
 
 function startSseReader(oUrl) {
@@ -186,4 +186,14 @@ test('status change toasts fire for complete, question, error, and schedule-star
   // Disable Windows notifications again
   const oDisabled = await call('windows-notifications', { enabled: false });
   assert.equal(oDisabled.windowsNotifications, false);
+});
+
+test('replyNeedsInput detects confirmation prompts without trailing question marks as well as questions', () => {
+  assert.equal(replyNeedsInput('Should I proceed?'), true);
+  assert.equal(replyNeedsInput('Should I proceed?**'), true);
+  assert.equal(replyNeedsInput('Before I PATCH all 39 records:\n1. **Please confirm** you want me to proceed.\n2. Let me know once you\'re ready to sign in and proceed.'), true);
+  assert.equal(replyNeedsInput('Please confirm you want me to deploy to production.'), true);
+  assert.equal(replyNeedsInput('Let me know if you want any changes.'), true);
+  assert.equal(replyNeedsInput('All 39 environment variable values have been updated successfully.'), false);
+  assert.equal(replyNeedsInput(''), false);
 });

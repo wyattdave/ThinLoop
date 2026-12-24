@@ -258,6 +258,8 @@ details[open]>.projectSummary::before{content:"▾"}
 .sidebarHead{justify-content:space-between}
 #new,#settings{display:flex;align-items:center;gap:8px}
 #settings{position:relative}
+#searchConversations{display:inline-flex;align-items:center;justify-content:center;padding:6px 8px}
+#searchConversations svg{display:block}
 .mobileOnly{display:none}
 @media (max-width:950px) {
   .mobileOnly{display:inline-grid;place-items:center}
@@ -710,7 +712,7 @@ article[data-type=error] strong{color:inherit}
   #sidebar.collapsed{width:54px;padding:14px 7px;align-items:center;gap:10px}
   #sidebar.collapsed :is(.brand,.menuLabel,#searchBox,#mailFolders,#mailRows,#searchResults,#projectTree,.railGrip){display:none}
   #sidebar.collapsed .sidebarFoot{margin-top:auto;flex-direction:column}
-  #sidebar.collapsed :is(#new,#settings,#shutdown){width:36px;height:36px;justify-content:center;text-align:center;font-size:19px;padding:0}
+  #sidebar.collapsed :is(#new,#settings,#searchConversations,#shutdown){width:36px;height:36px;justify-content:center;text-align:center;font-size:19px;padding:0}
   #sidebar.collapsed #updateDot{position:absolute;top:0;right:0;margin:0}
   #panel{flex-basis:var(--railWidth,min(36vw,530px))}
   .railGrip{display:block;position:absolute;inset:0 -5px 0 auto;width:9px;cursor:ew-resize;touch-action:none;z-index:5}
@@ -755,11 +757,14 @@ article[data-type=error] strong{color:inherit}
 .importRowBody small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .card hr{border:0;border-top:1px solid var(--line);margin:8px 0}
 
-/* Settings conversation search */
+/* Conversation search popup */
+.searchDialogBody{display:grid;gap:12px}
+.searchDialogBody>p{margin:0;color:var(--muted);font-size:13px}
+.searchDialogBody>small{color:var(--muted);font-size:12px}
 .searchQueryRow input[type="search"]{flex:1;min-width:14rem}
 .searchFilterRow{align-items:center}
 .searchDateRow{align-items:end}
-.searchCardResults{max-height:26rem}
+.searchCardResults{max-height:46vh}
 .searchCardRow{width:100%;display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--rail);text-align:left;color:var(--text)}
 .searchCardRow:hover{border-color:var(--muted);background:var(--surface)}
 .searchCardSnippet{display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:1.4;color:var(--muted);min-width:0}
