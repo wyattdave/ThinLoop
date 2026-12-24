@@ -773,7 +773,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     if (oBody.action === 'import-conversations') {
       return serializeMutation(async () => {
-        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || aProjects[0] || '';
+        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || '';
         const oResult = await importConversationsBundle(home, oBody.bundle, {
           targetProject: sTargetProject,
           projectMap: oBody.projectMap && typeof oBody.projectMap === 'object' ? oBody.projectMap : {},
@@ -786,7 +786,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     if (oBody.action === 'import-external-file') {
       return serializeMutation(async () => {
-        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || aProjects[0] || '';
+        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || '';
         const oParsed = parseUploadedExternalFile(oBody.filename || '', oBody.content || '');
         const oBundle = oParsed.kind === 'bundle'
           ? oParsed.bundle
@@ -820,7 +820,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     if (oBody.action === 'external-sessions-import') {
       return serializeMutation(async () => {
-        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || aProjects[0] || '';
+        const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || '';
         const oResult = await importExternalSessions(home, oBody.keys, { targetProject: sTargetProject, roots: externalRoots });
         await syncImportedState(oResult, false);
         return oResult;

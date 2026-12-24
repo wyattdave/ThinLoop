@@ -18,7 +18,7 @@ import {
 } from '../core/portability.js';
 import { startWeb } from '../web/server.js';
 
-test('export and import round-trip ThinLoop conversations across devices with fallback project mapping', async t => {
+test('export and import round-trip ThinLoop conversations across devices keeps the original workspace', async t => {
   const sRoot = await mkdtemp(path.join(os.tmpdir(), 'thinloop-port-'));
   const sHomeA = path.join(sRoot, 'home-a');
   const sHomeB = path.join(sRoot, 'home-b');
@@ -84,12 +84,70 @@ test('export and import round-trip ThinLoop conversations across devices with fa
   const oStateB = await callB('state');
   assert.equal(oStateB.chats.length, 1);
   assert.equal(oStateB.chats[0].id, id);
-  assert.equal(oStateB.chats[0].project, sProjB);
+  // The conversation keeps the workspace from the exporting device instead of
+  // silently collapsing onto the runtime's startup project.
+  const sOriginalWorkspace = path.join(sRoot, 'nonexistent-old-device-path');
+  assert.equal(oStateB.chats[0].project, sOriginalWorkspace);
   const oDetailB = await callB('detail', { id });
-  assert.match(oDetailB.messages[0].content, new RegExp(sProjB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(oDetailB.messages[0].content, new RegExp(sOriginalWorkspace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.equal(oDetailB.messages.at(-1).content, 'Portable reply.');
 });
 
+test('importing a bundle keeps each record workspace distinct instead of collapsing onto one project', async t => {
+  const sRoot = await mkdtemp(path.join(os.tmpdir(), 'thinloop-import-keep-'));
+  const sHome = path.join(sRoot, 'home');
+  const sProj = path.join(sRoot, 'startup-project');
+  await mkdir(sProj, { recursive: true });
+  t.after(() => rm(sRoot, { recursive: true, force: true, maxRetries: 5 }));
+
+  const provider = { async *stream() { yield { textDelta: 'ok' }; } };
+  const oWeb = await startWeb({ home: sHome, cwd: sProj, port: 0, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => { oWeb.server.closeAllConnections(); await new Promise(r => oWeb.server.close(r)); });
+  const oUrl = new URL(oWeb.url);
+  const call = async (action, fields = {}) => {
+    const oRes = await fetch(`${oUrl.origin}/api`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: sProj, ...fields })
+    });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+
+  // A bundle exported from another device: several projects whose folders do
+  // not exist on this machine (OneDrive paths, removed repos).
+  const aMissing = ['OneDrive \\ Documents \\ Flow-Diagram', 'OneDrive \\ Documents \\ ThinLoop', 'OneDrive \\ Documents \\ blogs']
+    .map(sSuffix => path.join(sRoot, sSuffix));
+  const oBundle = {
+    format: 'thinloop-conversations',
+    version: 1,
+    conversations: aMissing.map((sWorkspace, iIndex) => ({
+      id: `0${iIndex}000000-0000-4000-8000-00000000000${iIndex}`,
+      workspace: sWorkspace,
+      started: 1798000000000 + iIndex,
+      selection: { provider: 'fixture', model: 'fixture' },
+      title: `Missing workspace ${iIndex}`,
+      messages: [{ role: 'user', content: `Prompt ${iIndex}` }, { role: 'assistant', content: `Reply ${iIndex}` }]
+    }))
+  };
+
+  const oImp = await call('import-external-file', {
+    filename: 'thinloop-all.json',
+    content: JSON.stringify(oBundle),
+    targetProject: sProj,
+    onConflict: 'skip'
+  });
+  assert.equal(oImp.imported, 3);
+  assert.equal(oImp.failed, 0);
+  assert.equal(oImp.projects.length, 3);
+  for (const sWorkspace of aMissing) assert.ok(oImp.projects.includes(sWorkspace));
+
+  const oState = await call('state');
+  assert.equal(oState.chats.length, 3);
+  const aProjects = oState.chats.map(o => o.project).sort();
+  assert.deepEqual(aProjects, [...aMissing].sort());
+});
 test('external harness parsers handle VS Code (.json and .jsonl), GitHub Copilot, Codex, and OpenCode formats', () => {
   // 1. VS Code JSONL delta format
   const sVsJsonl = [

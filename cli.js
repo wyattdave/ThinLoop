@@ -130,7 +130,8 @@ async function main() {
       ? values['on-conflict']
       : (oParsed.kind === 'bundle' ? 'skip' : 'duplicate');
     const oRes = await importConversationsBundle(harnessHome, oBundle, {
-      targetProject: values.project || process.cwd(),
+      // Only used for records without their own workspace; keep others verbatim.
+      targetProject: values.project || '',
       onConflict: sConflict
     });
     console.log(`Imported ${oRes.imported}, skipped ${oRes.skipped}, failed ${oRes.failed}${oRes.draftsImported ? `, ${oRes.draftsImported} draft(s)` : ''}.`);

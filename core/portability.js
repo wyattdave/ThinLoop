@@ -173,6 +173,11 @@ export async function exportConversationsBundle(sHome = harnessHome, { ids = nul
   };
 }
 
+// Resolve the workspace for an imported conversation. When the record carries a
+// workspace path that no longer exists on this machine (another device, OneDrive
+// path, etc.) keep it verbatim instead of silently re-homing the conversation to
+// the runtime's startup folder; projectMap can remap paths and targetProject
+// remains the fallback for records without a workspace.
 async function resolveTargetWorkspace(sPreferred, sFallback, bEnsureExists = true) {
   const sCandidate = normalizeWorkspacePath(sPreferred);
   if (sCandidate && path.isAbsolute(sCandidate)) {
@@ -199,7 +204,12 @@ async function writeImportedSession(sHome, oRecord, { targetProject = '', projec
 
   const sOrigWorkspace = normalizeWorkspacePath(oRecord.workspace);
   const sMapped = (sOrigWorkspace && projectMap[sOrigWorkspace]) || '';
-  const sWorkspace = await resolveTargetWorkspace(sMapped || sOrigWorkspace, targetProject, true);
+  // Prefer the record's own workspace (remapped through projectMap when given).
+  // Only fall back to targetProject when the record has no workspace of its own;
+  // a workspace folder missing on this machine is preserved verbatim so imports
+  // from another device keep their original project instead of collapsing into
+  // the runtime's startup folder.
+  const sWorkspace = await resolveTargetWorkspace(sMapped || sOrigWorkspace, sOrigWorkspace ? '' : targetProject, false);
 
   let sId = isSessionId(oRecord.id) ? oRecord.id : randomUUID();
   let sDir = path.join(sSessionsRoot, sId);
