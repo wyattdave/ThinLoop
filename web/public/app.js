@@ -1725,76 +1725,7 @@ function removeFileAttachment(sName) {
   const oRemoved = aFileAttachments.find(o => o.name === sName);
   aFileAttachments = aFileAttachments.filter(o => o.name !== sName);
   if (oRemoved) {
-    const sEscaped = oRemoved.token.replace(/[.*+?^$()|[\]\\]/g, '\\// ---- Pasted images: thumbnail strip + @image-N tokens, as opencode does it ----
-const aImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-function addAttachment(sToken, sUrl, sName = '', iBytes = 0) {
-  aAttachments.push({ token: sToken, url: sUrl, name: sName, bytes: iBytes });
-  renderAttachments();
-}
-function removeAttachment(sToken) {
-  const iRemoved = Number(sToken.slice(7));
-  byId('task').value = byId('task').value.replace(/@image-(\d+)\b/g, (token, n) =>
-    Number(n) === iRemoved ? '' : Number(n) > iRemoved ? `@image-${Number(n) - 1}` : token);
-  aAttachments = aAttachments.filter(o => o.token !== sToken);
-  aAttachments.forEach((o, i) => { o.token = `@image-${i + 1}`; });
-  renderAttachments();
-}
-function renderAttachments() {
-  const eBox = byId('attachments');
-  eBox.replaceChildren(...aAttachments.map(o => {
-    const eItem = element('div');
-    eItem.className = 'attachment';
-    const eImg = element('img');
-    eImg.src = o.url;
-    eImg.alt = o.name || 'Pasted image';
-    const eMeta = element('small', o.name ? `${o.name.slice(0, 40)}${o.bytes ? ` · ${(o.bytes / 1024).toFixed(0)} KB` : ''}` : o.token);
-    eMeta.title = o.name || o.token;
-    const eRemove = button('×', () => { removeAttachment(o.token); focusComposer(); });
-    eRemove.type = 'button';
-    eRemove.title = 'Remove this image';
-    eRemove.setAttribute('aria-label', `Remove ${o.token}`);
-    eItem.append(eImg, eMeta, eRemove);
-    return eItem;
-  }));
-  eBox.hidden = !aAttachments.length;
-}
-function attachmentUrls() { return aAttachments.map(o => ({ url: o.url })); }
-async function acceptPaste(oEvent) {
-  const aFiles = [...(oEvent.clipboardData?.files ?? [])];
-  const aImages = aFiles.filter(oFile => aImageTypes.includes(oFile.type));
-  const bHtmlImage = oEvent.clipboardData?.getData?.('text/html')?.includes('<img');
-  if (!aImages.length && !bHtmlImage) return false;
-  oEvent.preventDefault();
-  for (const oFile of aImages) await attachImageFile(oFile);
-  if (!aImages.length && bHtmlImage) showError('The clipboard did not include image data. Copy the image itself or drag the image file here.');
-  return true;
-}
-async function attachImageFile(oFile) {
-  if (!aImageTypes.includes(oFile.type)) { showError(`Thinloop cannot send ${oFile.type || 'this file'} yet — only PNG, JPEG, WebP and GIF images.`); return; }
-  if (aAttachments.length >= 8) { showError('Up to eight images per message.'); return; }
-  let sName = oFile.name || '';
-  if (!sName) {
-    const sExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[oFile.type] || 'png';
-    sName = `pasted-image.${sExt}`;
-  }
-  const iBytes = oFile.size;
-  if (iBytes > 10 * 1024 * 1024) { showError(`${sName} is over 10 MB.`); return; }
-  const aCurrent = aAttachments;
-  let sUrl;
-  try { sUrl = await new Promise((resolve, reject) => {
-    const oReader = new FileReader();
-    oReader.onload = () => resolve(oReader.result);
-    oReader.onerror = () => reject(oReader.error || new Error('The image could not be read.'));
-    oReader.readAsDataURL(oFile);
-  }); }
-  catch (oError) { showError(oError.message); return; }
-  if (aAttachments !== aCurrent || aAttachments.length >= 8) return;
-  if (aAttachments.reduce((sum, o) => sum + o.bytes, iBytes) > 12 * 1024 * 1024) { showError('Attachments together must stay under 12 MB.'); return; }
-  const sToken = `@image-${aAttachments.length + 1}`;
-  addAttachment(sToken, sUrl, sName, iBytes);
-  insertTextAtCursor(` ${sToken} `);
-  focusComposer();
-}');
+    const sEscaped = oRemoved.token.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
     byId('task').value = byId('task').value.replace(new RegExp(`(?:^|(?<=\\s))${sEscaped}(?=$|\\s|[.,!?:;)])`, 'g'), '').replace(/ {2,}/g, ' ').trimStart();
   }
   renderAttachments();

@@ -79,7 +79,7 @@ For a Desktop icon as well as a Start Menu entry, run `thinloop shortcut --brows
 
 The shortcut runs one local server without a console. Closing the window leaves it running, including scheduled drafts. Reopening the shortcut connects a new window to that server, or starts one if it stopped. Browser suspension and PC sleep do not request shutdown. When a window wakes, it reconnects and refreshes the conversation. If the process was terminated, reopen the Windows shortcut. Your saved conversations and drafts survive a restart.
 
-To stop the server explicitly, use the power button beside **Settings** in the local workbench. **Restart Thinloop** in **Settings → About** or the **Update** card starts a fresh window. Global updates target the installation that launched the workbench, even when another npm prefix is first on PATH.
+To stop the server explicitly, use the power button beside the search icon and **Settings** in the local workbench. The search icon opens conversation search without replacing the shutdown control. **Restart Thinloop** in **Settings → About** or the **Update** card starts a fresh window. Global updates target the installation that launched the workbench, even when another npm prefix is first on PATH.
 
 **Other launch modes** (npx is fine for a try-out; install globally before creating a Start Menu shortcut):
 

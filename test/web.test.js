@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWeb } from '../web/server.js';
@@ -15,6 +16,13 @@ import { browserOverride, launchWorkbench, openAppWindow, preferredBrowser } fro
 import { startMenuShortcut } from '../web/startmenu.js';
 
 const exec = promisify(execFile);
+
+test('workbench browser modules parse before the UI initializes', async () => {
+  for (const sFile of ['app.js', 'terminal.js']) {
+    const sPath = fileURLToPath(new URL(`../web/public/${sFile}`, import.meta.url));
+    await exec(process.execPath, ['--check', sPath], { windowsHide: true });
+  }
+});
 
 for (const action of ['restart-app', 'shutdown-app']) {
   test(`${action} requires the launch token and releases the listener`, async t => {
