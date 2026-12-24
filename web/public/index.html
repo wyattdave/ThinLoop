@@ -16,7 +16,10 @@
     <button id="closeMenu" class="iconButton mobileOnly" type="button" aria-label="Back to chat" title="Back to chat">←</button>
   </div>
   <nav>
-    <button id="new" aria-label="New conversation" title="New conversation"><span aria-hidden="true">＋</span><span class="menuLabel">New conversation</span></button>
+    <div id="newRow">
+      <button id="new" aria-label="New conversation" title="New conversation"><span aria-hidden="true">＋</span><span class="menuLabel">New conversation</span></button>
+      <button id="unreadFilter" type="button" aria-pressed="false" aria-label="Filter by unread" title="Filter by unread"><span aria-hidden="true">●</span><span class="menuLabel">Unread</span></button>
+    </div>
   </nav>
   <div id="searchBox" role="search">
     <input id="searchInput" type="search" placeholder="Filter conversations…" aria-label="Search conversations by prompt text">

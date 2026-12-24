@@ -13,6 +13,8 @@ let draftKey = '';
 let draftRunAt = null;
 let usageRows = [];
 let mailboxFolder = 'Inbox';
+let bUnreadOnly = localStorage.getItem('thinloop.unreadOnly') === 'true';
+function unseenCount() { return (oState.chats ?? []).filter(o => !o.archived && !oState.hiddenProjects.includes(o.project) && isUnseenCompleted(o)).length; }
 const closedProjects = new Set();
 const commitMessages = new Map();
 const sChatNotesKey = 'thinloop.chatInputs';
@@ -509,7 +511,8 @@ function confirmHideProject(sFolder) {
     'This archives every conversation in this project. To bring it back, add its folder via Choose project… and send a message in a new conversation.'), eHide);
 }
 function renderIndex() {
-  const aChats = oState.chats.filter(o => !o.archived && !oState.hiddenProjects.includes(o.project)).sort((a, b) => b.updated - a.updated);
+  let aChats = oState.chats.filter(o => !o.archived && !oState.hiddenProjects.includes(o.project)).sort((a, b) => b.updated - a.updated);
+  if (bUnreadOnly) aChats = aChats.filter(o => isUnseenCompleted(o));
   const aPinnedChats = aChats.filter(o => aPins.has(o.id));
   const sPinnedKey = '__pinned__';
   const ePinnedGroup = element('details');
@@ -594,6 +597,7 @@ async function index() {
     if (oCurrent?.status === 'Completed') markChatSeen(oCurrent);
   }
   byId('settings').disabled = false;
+  applyUnreadOnly();
   const eSearchBtn = byId('searchConversations');
   if (eSearchBtn) eSearchBtn.disabled = false;
   byId('shutdown').hidden = !canManageServer();
@@ -1649,6 +1653,10 @@ async function selectChat(id, save = true) {
   closeDiff(); byId('setup').checked = false;
   sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear();
   markChatSeen(oChat);
+  if (bUnreadOnly && unseenCount() === 0) {
+    bUnreadOnly = false;
+    try { localStorage.setItem('thinloop.unreadOnly', 'false'); } catch { /* ignore */ }
+  }
   restoreSelection(oChat.selection);
   // Picking a conversation from the sidebar means leaving Settings: auto-hide it.
   if (bSettings) closeSettings();
@@ -2225,6 +2233,19 @@ byId('composer').addEventListener('click', oEvent => {
   if (oEvent.target === oEvent.currentTarget) byId('task').focus();
 });
 listen(byId('new'), 'click', () => reset());
+// Sidebar unread filter: show only completed conversations not seen yet; auto-clears
+// when every remaining conversation gets read so the list never empties silently.
+function applyUnreadOnly() {
+  const eBtn = byId('unreadFilter');
+  eBtn.setAttribute('aria-pressed', String(bUnreadOnly));
+  eBtn.dataset.badge = bUnreadOnly ? '' : String(unseenCount() || '');
+  if (mailboxFolder === 'Projects') renderIndex(); else mailbox(mailboxFolder);
+}
+byId('unreadFilter').onclick = () => {
+  bUnreadOnly = !bUnreadOnly;
+  try { localStorage.setItem('thinloop.unreadOnly', String(bUnreadOnly)); } catch { /* ignore */ }
+  applyUnreadOnly();
+};
 async function switchProjectPreservingDraft(project) {
   if (!project) return;
   const sDraft = byId('task').value;
@@ -2508,7 +2529,8 @@ function mailbox(folder) {
   if (list.hidden) return;
   const isDraft = folder === 'Drafts';
   const rows = isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project)) :
-    oState.chats.filter(o => folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project));
+    oState.chats.filter(o => folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project))
+      .filter(o => !bUnreadOnly || isUnseenCompleted(o));
   // Pinned conversations stay above the rest; each group keeps its recency order.
   rows.sort((a, b) => (Number(aPins.has(b.id ?? b.key)) - Number(aPins.has(a.id ?? a.key))) ||
     (b.updated || b.created || 0) - (a.updated || a.created || 0));
@@ -2585,6 +2607,7 @@ function mailbox(folder) {
   }));
   if (!rows.length) list.append(Object.assign(element('p', isDraft ? 'No saved drafts.' :
     folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.'), { className: 'empty' }));
+  if (!isDraft) applyUnreadOnly();
 }
 for (const tab of byId('mailFolders').children) tab.onclick = () => mailbox(tab.textContent);
 
