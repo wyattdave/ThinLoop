@@ -1198,3 +1198,62 @@ test('project icons are detected from project favicons and served safely via /pr
   const oUnknownRes = await fetch(`${oUrl.origin}/project-icon?project=${encodeURIComponent(sHome)}`);
   assert.equal(oUnknownRes.status, 404);
 });
+
+test('dropped non-image files attach into context via @filename and survive drafts and queue-drop', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-dropfiles-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  const aSeen = [];
+  const oGate = Promise.withResolvers();
+  let iCalls = 0;
+  const provider = { async *stream({ messages }) {
+    aSeen.push(messages);
+    if (++iCalls === 1) await oGate.promise;
+    yield { textDelta: 'Received.' };
+  } };
+  const { url, server } = await startWeb({ provider, port: 0, home: sHome, cwd: sProject, model: 'fixture', updateStatus: async () => null });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const oHeaders = { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' };
+  const call = async (oBody, iStatus = 200) => {
+    const oRes = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers: oHeaders, body: JSON.stringify(oBody) });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, iStatus, JSON.stringify(oData));
+    return oData;
+  };
+  const aFiles = [
+    { name: 'report.csv', content: 'col1,col2\n1,2', encoding: 'utf8', mime: 'text/csv', size: 13 },
+    { name: 'my spec.pdf', content: Buffer.from('%PDF-1.4\0binary').toString('base64'), encoding: 'base64', mime: 'application/pdf', size: 15 }
+  ];
+  // Draft round-trips dropped files.
+  const oDraft = await call({ action: 'draft', project: sProject, task: 'Review @report.csv and @"my spec.pdf"', files: aFiles });
+  assert.equal(oDraft.files.length, 2);
+  assert.equal(oDraft.files[0].name, 'report.csv');
+  assert.equal(oDraft.files[1].encoding, 'base64');
+
+  // Sending injects both text and binary dropped files into the model context without requiring them in the workspace.
+  const { id } = await call({ action: 'send', project: sProject, key: oDraft.key, task: oDraft.task, files: oDraft.files });
+  // Queue a second prompt with a dropped file, then pull it back via queue-drop to verify files survive.
+  const oQueuedFile = { name: 'notes.md', content: '# Heading', encoding: 'utf8', mime: 'text/markdown', size: 9 };
+  const oAfterQueue = await call({ action: 'send', id, queue: true, task: 'Also check @notes.md', files: [oQueuedFile] });
+  assert.equal(oAfterQueue.queuePreview.length, 1);
+  const oDropped = await call({ action: 'queue-drop', id, queueId: oAfterQueue.queuePreview[0].id });
+  assert.equal(oDropped.prompt, 'Also check @notes.md');
+  assert.equal(oDropped.files.length, 1);
+  assert.equal(oDropped.files[0].name, 'notes.md');
+  assert.equal(oDropped.files[0].content, '# Heading');
+
+  oGate.resolve();
+  for (let i = 0; i < 100; i++) {
+    if (!(await call({ action: 'detail', id })).busy) break;
+    await delay(20);
+  }
+  const oSentUser = aSeen[0].findLast(o => o.role === 'user');
+  assert.match(oSentUser.content, /Review @report\.csv and @"my spec\.pdf"/);
+  assert.match(oSentUser.content, /report\.csv:\ncol1,col2\n1,2/);
+  assert.match(oSentUser.content, /my spec\.pdf \(binary file, application\/pdf, 15 bytes\):\n\[base64\]/);
+
+  // Reject more than twelve attached files or invalid shapes.
+  await call({ action: 'send', id, task: 'too many', files: Array.from({ length: 13 }, (_, n) => ({ name: `f${n}.txt`, content: 'x', encoding: 'utf8', size: 1 })) }, 400);
+});

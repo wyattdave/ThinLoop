@@ -114,3 +114,57 @@ test('scheduled draft survives restart and resumes the same transcript once afte
   service = await startWeb(options);
   assert.deepEqual((await call('detail', { id: chat.id })).selection, next);
 });
+
+test('source control detects merge conflicts, lists unfetched PRs from remote, and fetches PR refs', async t => {
+  const sTemp = await mkdtemp(path.join(tmpdir(), 'thinloop-pr-'));
+  t.after(() => rm(sTemp, { recursive: true, force: true }));
+  const sOrigin = path.join(sTemp, 'origin.git');
+  const sOther = path.join(sTemp, 'other');
+  const sLocal = path.join(sTemp, 'local');
+  const git = (sCwd, ...aArgs) => execFileSync('git', aArgs, { cwd: sCwd, windowsHide: true });
+
+  await mkdir(sOrigin, { recursive: true });
+  git(sOrigin, 'init', '--bare', '--quiet', '-b', 'main');
+
+  git(sTemp, 'clone', '--quiet', sOrigin, sOther);
+  git(sOther, 'config', 'user.name', 'Author');
+  git(sOther, 'config', 'user.email', 'author@example.invalid');
+  await writeFile(path.join(sOther, 'app.txt'), 'line1\nshared\n');
+  git(sOther, 'add', 'app.txt');
+  git(sOther, 'commit', '--quiet', '-m', 'Initial commit');
+  git(sOther, 'push', '--quiet', '-u', 'origin', 'main');
+
+  git(sTemp, 'clone', '--quiet', sOrigin, sLocal);
+  git(sLocal, 'config', 'user.name', 'Local');
+  git(sLocal, 'config', 'user.email', 'local@example.invalid');
+
+  // Create a remote PR ref (refs/pull/42/head) on origin that local has not fetched yet.
+  git(sOther, 'checkout', '--quiet', '-b', 'feature-pr');
+  await writeFile(path.join(sOther, 'app.txt'), 'line1\nfrom-pr\n');
+  git(sOther, 'add', 'app.txt');
+  git(sOther, 'commit', '--quiet', '-m', 'PR change');
+  git(sOther, 'push', '--quiet', 'origin', 'HEAD:refs/pull/42/head');
+
+  const call = (action, oFields = {}) => workspaceAction(sLocal, { action, ...oFields });
+  const oBefore = await call('pull-requests');
+  assert.equal(oBefore.available, true);
+  assert.equal(oBefore.unfetchedCount, 1);
+  assert.equal(oBefore.pulls[0].number, 42);
+  assert.equal(oBefore.pulls[0].fetched, false);
+
+  // Fetch PR #42 and verify it is now marked fetched.
+  const oFetched = await call('fetch-pr', { number: 42 });
+  assert.deepEqual(oFetched.fetched, [42]);
+  const oAfter = await call('pull-requests');
+  assert.equal(oAfter.unfetchedCount, 0);
+  assert.equal(oAfter.pulls[0].fetched, true);
+
+  // Make a conflicting local commit and merge the fetched PR ref to produce a merge conflict.
+  await writeFile(path.join(sLocal, 'app.txt'), 'line1\nfrom-local\n');
+  git(sLocal, 'add', 'app.txt');
+  git(sLocal, 'commit', '--quiet', '-m', 'Local change');
+  assert.throws(() => git(sLocal, 'merge', 'refs/remotes/origin/pr/42'));
+
+  const oStatus = await call('source-control');
+  assert.deepEqual(oStatus.conflicts, ['app.txt']);
+});

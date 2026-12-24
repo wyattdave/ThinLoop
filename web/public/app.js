@@ -120,10 +120,19 @@ let oSkillDraft = null;
 let oPick = { open: false, items: [], index: 0, trigger: '', at: 0, word: '', reason: '' };
 const oPickerCache = new Map();
 let iPickerRequest = 0;
+function readStoredJson(sKey, vFallback) {
+  try {
+    const vParsed = JSON.parse(localStorage.getItem(sKey) || 'null');
+    if (Array.isArray(vFallback)) return Array.isArray(vParsed) ? vParsed : vFallback;
+    if (vFallback && typeof vFallback === 'object') return vParsed && typeof vParsed === 'object' && !Array.isArray(vParsed) ? vParsed : vFallback;
+    return vParsed ?? vFallback;
+  } catch { return vFallback; }
+}
 let aAttachments = [];
-const aPins = new Set(JSON.parse(localStorage.getItem('thinloop.pins') || '[]'));
+let aFileAttachments = [];
+const aPins = new Set(readStoredJson('thinloop.pins', []));
 function savePins() {
-  localStorage.setItem('thinloop.pins', JSON.stringify([...aPins]));
+  try { localStorage.setItem('thinloop.pins', JSON.stringify([...aPins])); } catch {}
 }
 // Pin/unpin a conversation.
 function toggleChatPin(sChatId) {
@@ -134,10 +143,10 @@ function toggleChatPin(sChatId) {
   return !bPinned;
 }
 // Composer prompt history: the last ten sent prompts, cycled with ArrowUp/Down when the input is blank.
-const aPromptHistory = JSON.parse(localStorage.getItem('thinloop.prompts') || '[]');
+const aPromptHistory = readStoredJson('thinloop.prompts', []);
 let iHistoryIndex = -1; // -1 = not browsing; otherwise an index into aPromptHistory.
 const oScheme = matchMedia('(prefers-color-scheme: light)');
-const oPicker = JSON.parse(localStorage.getItem('thinloop.picker') || '{}');
+const oPicker = readStoredJson('thinloop.picker', {});
 oPicker.models ??= {};
 oPicker.hidden ??= {};
 oPicker.selected ??= {};
@@ -653,9 +662,7 @@ function renderQueue() {
         const removed = await api('queue-drop', { queueId: o.id });
         byId('task').value = removed.prompt;
         rememberChatInput();
-        aAttachments = (removed.images ?? []).map((oImage, n) =>
-          ({ ...oImage, token: `@image-${n + 1}`, bytes: Math.ceil(oImage.url.split(',')[1].length * 3 / 4) }));
-        renderAttachments();
+        restoreAttachments(removed.images, removed.files);
         await detail();
         focusComposer();
         notice('Queued prompt is back in the composer.');
@@ -689,7 +696,7 @@ async function reset(sNew = sProject, save = true) {
   byId('meter').textContent = ''; byId('thread').replaceChildren();
   byId('canvas').scrollTop = 0;
   byId('task').value = '';
-  aAttachments = []; renderAttachments(); closePicker();
+  clearAttachments(); closePicker();
   closeDialog(); closeSettings(); layout(); renderIndex(); byId('task').focus();
   if (!byId('panel').hidden) return showPanel(sTab);
 }
@@ -1634,7 +1641,7 @@ async function selectChat(id, save = true) {
   if (!oChat) return;
   if (save) await autosave();
   showMobileChat();
-  draftKey = ''; draftRunAt = null; byId('task').value = oChatNotes[id] || ''; aAttachments = []; renderAttachments(); closePicker();
+  draftKey = ''; draftRunAt = null; byId('task').value = oChatNotes[id] || ''; clearAttachments(); closePicker();
   byId('babysit').checked = Boolean(oChat.babysit);
   closeDialog();
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
@@ -1651,7 +1658,74 @@ async function selectChat(id, save = true) {
   await detail();
   if (!byId('panel').hidden) await showPanel(sTab);
 }
-// ---- Pasted images: thumbnail strip + @image-N tokens, as opencode does it ----
+// ---- Attached images & dropped files: thumbnail/chip strip + @image-N / @filename tokens ----
+const oImageMimeByExt = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+const aImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+const iMaxFileReadBytes = 256 * 1024;
+function imageMimeForFile(oFile) {
+  if (aImageTypes.includes(oFile.type)) return oFile.type;
+  const sExt = String(oFile.name || '').split('.').pop()?.toLowerCase() ?? '';
+  return oImageMimeByExt[sExt] || '';
+}
+function dataUrlBytes(sUrl) {
+  return Math.ceil((String(sUrl || '').split(',')[1] || '').length * 3 / 4);
+}
+function formatMentionToken(sName) {
+  return /\s/.test(sName) ? `@"${sName}"` : `@${sName}`;
+}
+function formatFileSize(iBytes) {
+  if (!Number.isFinite(iBytes) || iBytes <= 0) return '';
+  if (iBytes < 1024) return `${iBytes} B`;
+  if (iBytes < 1024 * 1024) return `${(iBytes / 1024).toFixed(iBytes < 10240 ? 1 : 0)} KB`;
+  return `${(iBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+function uniqueFileAttachmentName(sRawName) {
+  const sClean = String(sRawName || 'file').replace(/[\r\n\0"]/g, '').trim() || 'file';
+  const oExisting = new Set(aFileAttachments.map(o => o.name.toLowerCase()));
+  if (!oExisting.has(sClean.toLowerCase())) return sClean;
+  const iDot = sClean.lastIndexOf('.');
+  const sBase = iDot > 0 ? sClean.slice(0, iDot) : sClean;
+  const sExt = iDot > 0 ? sClean.slice(iDot) : '';
+  for (let iNum = 2; ; iNum++) {
+    const sCandidate = `${sBase}-${iNum}${sExt}`;
+    if (!oExisting.has(sCandidate.toLowerCase())) return sCandidate;
+  }
+}
+function clearAttachments() {
+  aAttachments = [];
+  aFileAttachments = [];
+  renderAttachments();
+}
+function restoreAttachments(aImages = [], aFiles = []) {
+  aAttachments = (aImages ?? []).map((oImage, iIdx) => ({
+    ...oImage,
+    token: `@image-${iIdx + 1}`,
+    bytes: dataUrlBytes(oImage.url)
+  }));
+  aFileAttachments = (aFiles ?? []).map(oFile => ({
+    ...oFile,
+    token: formatMentionToken(oFile.name)
+  }));
+  renderAttachments();
+}
+function addAttachment(sToken, sUrl, sName = '', iBytes = 0) {
+  aAttachments.push({ token: sToken, url: sUrl, name: sName, bytes: iBytes });
+  renderAttachments();
+}
+function removeAttachment(sToken) {
+  const iRemoved = Number(sToken.slice(7));
+  byId('task').value = byId('task').value.replace(/@image-(\d+)\b/g, (token, n) =>
+    Number(n) === iRemoved ? '' : Number(n) > iRemoved ? `@image-${Number(n) - 1}` : token);
+  aAttachments = aAttachments.filter(o => o.token !== sToken);
+  aAttachments.forEach((o, i) => { o.token = `@image-${i + 1}`; });
+  renderAttachments();
+  rememberChatInput();
+}
+function removeFileAttachment(sName) {
+  const oRemoved = aFileAttachments.find(o => o.name === sName);
+  aFileAttachments = aFileAttachments.filter(o => o.name !== sName);
+  if (oRemoved) {
+    const sEscaped = oRemoved.token.replace(/[.*+?^$()|[\]\\]/g, '\\// ---- Pasted images: thumbnail strip + @image-N tokens, as opencode does it ----
 const aImageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 function addAttachment(sToken, sUrl, sName = '', iBytes = 0) {
   aAttachments.push({ token: sToken, url: sUrl, name: sName, bytes: iBytes });
@@ -1720,6 +1794,145 @@ async function attachImageFile(oFile) {
   addAttachment(sToken, sUrl, sName, iBytes);
   insertTextAtCursor(` ${sToken} `);
   focusComposer();
+}');
+    byId('task').value = byId('task').value.replace(new RegExp(`(?:^|(?<=\\s))${sEscaped}(?=$|\\s|[.,!?:;)])`, 'g'), '').replace(/ {2,}/g, ' ').trimStart();
+  }
+  renderAttachments();
+  rememberChatInput();
+}
+function renderAttachments() {
+  const eBox = byId('attachments');
+  const aImageNodes = aAttachments.map(o => {
+    const eItem = element('div');
+    eItem.className = 'attachment';
+    const eImg = element('img');
+    eImg.src = o.url;
+    eImg.alt = o.name || 'Attached image';
+    const sSize = formatFileSize(o.bytes);
+    const eMeta = element('small', o.name ? `${o.name.slice(0, 40)}${sSize ? ` · ${sSize}` : ''}` : o.token);
+    eMeta.title = o.name || o.token;
+    const eRemove = button('×', () => { removeAttachment(o.token); focusComposer(); });
+    eRemove.type = 'button';
+    eRemove.title = 'Remove this image';
+    eRemove.setAttribute('aria-label', `Remove ${o.token}`);
+    eItem.append(eImg, eMeta, eRemove);
+    return eItem;
+  });
+  const aFileNodes = aFileAttachments.map(o => {
+    const eItem = element('div');
+    eItem.className = 'attachment attachmentFile';
+    const eToken = element('span', o.token);
+    eToken.className = 'attachmentToken';
+    eToken.title = o.name;
+    const sSize = formatFileSize(o.size);
+    const eMeta = element('small', [sSize, o.encoding === 'base64' ? 'binary' : '', o.truncated ? 'truncated' : ''].filter(Boolean).join(' · '));
+    const eRemove = button('×', () => { removeFileAttachment(o.name); focusComposer(); });
+    eRemove.type = 'button';
+    eRemove.title = 'Remove this file';
+    eRemove.setAttribute('aria-label', `Remove ${o.token}`);
+    eItem.append(eToken, ...(eMeta.textContent ? [eMeta] : []), eRemove);
+    return eItem;
+  });
+  eBox.replaceChildren(...aImageNodes, ...aFileNodes);
+  eBox.hidden = !aAttachments.length && !aFileAttachments.length;
+}
+function attachmentUrls() { return aAttachments.map(o => ({ url: o.url, ...(o.name && { name: o.name }) })); }
+function attachmentFiles() {
+  return aFileAttachments.map(({ name, content, encoding, mime, size, truncated }) => ({
+    name, content, encoding, ...(mime && { mime }), size, ...(truncated && { truncated })
+  }));
+}
+function readBlobAsDataUrl(oBlob) {
+  return new Promise((resolve, reject) => {
+    const oReader = new FileReader();
+    oReader.onload = () => resolve(String(oReader.result || ''));
+    oReader.onerror = () => reject(oReader.error || new Error('The file could not be read.'));
+    oReader.readAsDataURL(oBlob);
+  });
+}
+function readBlobAsArrayBuffer(oBlob) {
+  return new Promise((resolve, reject) => {
+    const oReader = new FileReader();
+    oReader.onload = () => resolve(oReader.result);
+    oReader.onerror = () => reject(oReader.error || new Error('The file could not be read.'));
+    oReader.readAsArrayBuffer(oBlob);
+  });
+}
+function uint8ToBase64(aBytes) {
+  let sBinary = '';
+  const iChunk = 0x8000;
+  for (let i = 0; i < aBytes.length; i += iChunk) {
+    sBinary += String.fromCharCode(...aBytes.subarray(i, i + iChunk));
+  }
+  return btoa(sBinary);
+}
+async function acceptPaste(oEvent) {
+  const aFiles = [...(oEvent.clipboardData?.files ?? [])];
+  const aImages = aFiles.filter(oFile => Boolean(imageMimeForFile(oFile)));
+  const bHtmlImage = oEvent.clipboardData?.getData?.('text/html')?.includes('<img');
+  if (!aImages.length && !bHtmlImage) return false;
+  oEvent.preventDefault();
+  for (const oFile of aImages) await attachImageFile(oFile);
+  if (!aImages.length && bHtmlImage) showError('The clipboard did not include image data. Copy the image itself or drag the image file here.');
+  return true;
+}
+async function attachImageFile(oFile) {
+  const sMime = imageMimeForFile(oFile);
+  if (!sMime) return attachAnyFile(oFile);
+  if (aAttachments.length >= 8) { showError('Up to eight images per message.'); return; }
+  let sName = oFile.name || '';
+  if (!sName) {
+    const sExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }[sMime] || 'png';
+    sName = `pasted-image.${sExt}`;
+  }
+  const iBytes = oFile.size;
+  if (iBytes > 10 * 1024 * 1024) { showError(`${sName} is over 10 MB.`); return; }
+  const aCurrent = aAttachments;
+  let sUrl;
+  try {
+    const oTyped = oFile.type === sMime ? oFile : new Blob([await readBlobAsArrayBuffer(oFile)], { type: sMime });
+    sUrl = await readBlobAsDataUrl(oTyped);
+  } catch (oError) { showError(oError.message); return; }
+  if (aAttachments !== aCurrent || aAttachments.length >= 8) return;
+  if (aAttachments.reduce((sum, o) => sum + o.bytes, iBytes) > 12 * 1024 * 1024) { showError('Attachments together must stay under 12 MB.'); return; }
+  const sToken = `@image-${aAttachments.length + 1}`;
+  addAttachment(sToken, sUrl, sName, iBytes);
+  insertTextAtCursor(` ${sToken} `);
+  rememberChatInput();
+  focusComposer();
+}
+async function attachAnyFile(oFile) {
+  if (aFileAttachments.length >= 12) { showError('Attach up to twelve files per message.'); return; }
+  const sName = uniqueFileAttachmentName(oFile.name);
+  const iBytes = oFile.size;
+  const bTruncated = iBytes > iMaxFileReadBytes;
+  const oSlice = bTruncated ? oFile.slice(0, iMaxFileReadBytes) : oFile;
+  const aCurrent = aFileAttachments;
+  let oBuf;
+  try { oBuf = await readBlobAsArrayBuffer(oSlice); }
+  catch (oError) { showError(oError.message); return; }
+  if (aFileAttachments !== aCurrent || aFileAttachments.length >= 12) return;
+  const aBytes = new Uint8Array(oBuf);
+  // Treat files containing NUL bytes as binary (base64); otherwise decode as UTF-8 text.
+  let bBinary = false;
+  for (let i = 0; i < Math.min(aBytes.length, 8192); i++) {
+    if (aBytes[i] === 0) { bBinary = true; break; }
+  }
+  const sEncoding = bBinary ? 'base64' : 'utf8';
+  const sContent = bBinary ? uint8ToBase64(aBytes) : new TextDecoder('utf-8').decode(aBytes);
+  const sToken = formatMentionToken(sName);
+  aFileAttachments.push({
+    name: sName, token: sToken, content: sContent, encoding: sEncoding,
+    mime: oFile.type || '', size: iBytes, truncated: bTruncated
+  });
+  renderAttachments();
+  insertTextAtCursor(` ${sToken} `);
+  rememberChatInput();
+  focusComposer();
+}
+async function attachDroppedFile(oFile) {
+  if (imageMimeForFile(oFile)) return attachImageFile(oFile);
+  return attachAnyFile(oFile);
 }
 function insertTextAtCursor(sText) {
   const eTask = byId('task');
@@ -1749,7 +1962,9 @@ function pickerTrigger() {
   const oSlash = /(?:^|\s)\/([\w-]*)$/.exec(sUpToCursor);
   if (oSlash) return { trigger: '/', at: iCursor - oSlash[1].length - 1, word: oSlash[1] };
   const oAt = /(?:^|\s)@([^\s@"]*)$/.exec(sUpToCursor);
-  if (oAt && !/image-\d+$|attachment-\d+$|diff$/i.test(oAt[1])) return { trigger: '@', at: iCursor - oAt[1].length - 1, word: oAt[1] };
+  if (oAt && !/image-\d+$|attachment-\d+$|diff$/i.test(oAt[1]) && !aFileAttachments.some(o => o.name.toLowerCase() === oAt[1].toLowerCase())) {
+    return { trigger: '@', at: iCursor - oAt[1].length - 1, word: oAt[1] };
+  }
   return null;
 }
 async function applyPickerTrigger() {
@@ -1868,10 +2083,11 @@ function interceptKeys(oEvent) {
     }
     if (oEvent.key === 'Escape') { oEvent.preventDefault(); closePicker(); return true; }
   }
-  if (oEvent.key === 'Escape' && aAttachments.length) {
+  if (oEvent.key === 'Escape' && (aAttachments.length || aFileAttachments.length)) {
     oEvent.preventDefault();
     [...aAttachments].reverse().forEach(o => removeAttachment(o.token));
-    notice('Removed all pasted images.');
+    [...aFileAttachments].forEach(o => removeFileAttachment(o.name));
+    notice('Removed all attachments.');
     return true;
   }
   return false;
@@ -1882,9 +2098,10 @@ async function send(bQueue) {
   const eTask = byId('task');
   const sText = eTask.value;
   const aImages = attachmentUrls();
+  const aFiles = attachmentFiles();
   if (bSending) return;
-  if (!sText.trim() && !aImages.length) return;
-  if (aImages.length && !sText.trim()) throw new Error('Add a message describing the pasted images.');
+  if (!sText.trim() && !aImages.length && !aFiles.length) return;
+  if ((aImages.length || aFiles.length) && !sText.trim()) throw new Error('Add a message describing the attached items.');
   if (!sProject) throw new Error('Choose a project folder first.');
   closePicker();
   bSending = true;
@@ -1903,13 +2120,12 @@ async function send(bQueue) {
     const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
     const target = { id: sId, setup: !sId && byId('setup').checked, project: sProject, babysit: byId('babysit').checked };
     await savingSelection;
-    const oReply = await api('send', { ...target, task: sText, queue: bQueue, ...oSelection, key, ...(aImages.length && { images: aImages }) });
+    const oReply = await api('send', { ...target, task: sText, queue: bQueue, ...oSelection, key, ...(aImages.length && { images: aImages }), ...(aFiles.length && { files: aFiles }) });
     rememberPrompt(sText);
     clearChatInput(sId);
     draftKey = ''; draftRunAt = null; renderScheduleButton();
     if (eTask.value === sText) eTask.value = '';
-    aAttachments = [];
-    renderAttachments();
+    clearAttachments();
     if (oReply.notice) { dialog('Workbench', element('pre', oReply.notice)); return; }
     await index();
     if (key) mailbox('Inbox');
@@ -1930,11 +2146,6 @@ listen(byId('rollbackTurn'), 'click', async () => {
   eBtn.disabled = true;
   try {
     const oRes = await api('rollback');
-    const aRestoredImages = (oRes.images ?? []).map((oImage, iIdx) => ({
-      ...oImage,
-      token: `@image-${iIdx + 1}`,
-      bytes: Math.ceil((oImage.url.split(',')[1] || '').length * 3 / 4)
-    }));
     if (oRes.removed) {
       await index();
       await reset(oRes.project || sProject, false);
@@ -1944,8 +2155,7 @@ listen(byId('rollbackTurn'), 'click', async () => {
     }
     byId('task').value = oRes.prompt || '';
     rememberChatInput();
-    aAttachments = aRestoredImages;
-    renderAttachments();
+    restoreAttachments(oRes.images, oRes.files);
     focusComposer();
     notice('Turn rolled back and prompt returned to the composer.');
   } finally {
@@ -2023,13 +2233,62 @@ byId('task').addEventListener('keyup', oEvent => {
   }
 });
 byId('task').onpaste = oEvent => { void acceptPaste(oEvent).catch(o => showError(o.message)); };
-// Dragging image files onto the composer attaches them like a paste.
-byId('composer').addEventListener('dragover', oEvent => oEvent.preventDefault());
-byId('composer').addEventListener('drop', oEvent => {
-  const aFiles = [...(oEvent.dataTransfer?.files ?? [])];
+// Dragging images or any file onto the canvas/composer attaches them into context.
+function hasDraggedFiles(oEvent) {
+  const aTypes = [...(oEvent.dataTransfer?.types ?? [])];
+  return aTypes.includes('Files') || (oEvent.dataTransfer?.files?.length ?? 0) > 0;
+}
+function extractDroppedFiles(oDataTransfer) {
+  if (oDataTransfer?.files?.length) return [...oDataTransfer.files];
+  if (oDataTransfer?.items?.length) {
+    return [...oDataTransfer.items].filter(oItem => oItem.kind === 'file').map(oItem => oItem.getAsFile()).filter(Boolean);
+  }
+  return [];
+}
+let iDragDepth = 0;
+function setComposerDragOver(bActive) {
+  byId('composer').classList.toggle('dragOver', bActive);
+}
+// Prevent the browser from navigating away if a file is dropped anywhere in the window.
+window.addEventListener('dragover', oEvent => {
+  if (!hasDraggedFiles(oEvent)) return;
+  oEvent.preventDefault();
+  if (oEvent.dataTransfer) oEvent.dataTransfer.dropEffect = 'copy';
+});
+window.addEventListener('drop', oEvent => {
+  if (!hasDraggedFiles(oEvent)) return;
+  oEvent.preventDefault();
+  iDragDepth = 0;
+  setComposerDragOver(false);
+});
+const eDropTarget = byId('canvas');
+eDropTarget.addEventListener('dragenter', oEvent => {
+  if (!hasDraggedFiles(oEvent)) return;
+  oEvent.preventDefault();
+  iDragDepth++;
+  setComposerDragOver(true);
+});
+eDropTarget.addEventListener('dragover', oEvent => {
+  if (!hasDraggedFiles(oEvent)) return;
+  oEvent.preventDefault();
+  if (oEvent.dataTransfer) oEvent.dataTransfer.dropEffect = 'copy';
+  setComposerDragOver(true);
+});
+eDropTarget.addEventListener('dragleave', oEvent => {
+  if (!hasDraggedFiles(oEvent)) return;
+  iDragDepth = Math.max(0, iDragDepth - 1);
+  if (!iDragDepth) setComposerDragOver(false);
+});
+eDropTarget.addEventListener('drop', oEvent => {
+  const aFiles = extractDroppedFiles(oEvent.dataTransfer);
+  iDragDepth = 0;
+  setComposerDragOver(false);
   if (!aFiles.length) return;
   oEvent.preventDefault();
-  for (const oFile of aFiles) void attachImageFile(oFile).catch(o => showError(o.message));
+  oEvent.stopPropagation();
+  void (async () => {
+    for (const oFile of aFiles) await attachDroppedFile(oFile);
+  })().catch(o => showError(o.message));
 });
 byId('composer').addEventListener('click', oEvent => {
   if (oEvent.target === oEvent.currentTarget) byId('task').focus();
@@ -2039,11 +2298,11 @@ async function switchProjectPreservingDraft(project) {
   if (!project) return;
   const sDraft = byId('task').value;
   const setup = byId('setup').checked;
-  const key = draftKey, runAt = draftRunAt, images = aAttachments, babysit = byId('babysit').checked;
+  const key = draftKey, runAt = draftRunAt, images = aAttachments, files = aFileAttachments, babysit = byId('babysit').checked;
   await reset(project, false);
   byId('setup').checked = setup;
   byId('task').value = sDraft;
-  draftKey = key; draftRunAt = runAt; aAttachments = images; byId('babysit').checked = babysit;
+  draftKey = key; draftRunAt = runAt; aAttachments = images; aFileAttachments = files; byId('babysit').checked = babysit;
   renderScheduleButton(); renderAttachments();
 }
 async function chooseFolder(purpose, eTrigger = byId('project')) {
@@ -2088,8 +2347,9 @@ async function saveDraft(runAt = null) {
   try { await oSavingDraft; } finally { oSavingDraft = null; }
 }
 async function persistDraft(runAt) {
+  const aFiles = attachmentFiles();
   const result = await api('draft', { key: draftKey, task: byId('task').value, provider: byId('provider').value,
-    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, setup: !sId && byId('setup').checked, runAt, images: attachmentUrls() });
+    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, setup: !sId && byId('setup').checked, runAt, images: attachmentUrls(), ...(aFiles.length && { files: aFiles }) });
   draftKey = result.key;
   draftRunAt = result.runAt ?? null;
   renderScheduleButton();
@@ -2136,8 +2396,7 @@ function draftButton(draft) {
     restoreSelection(draft);
     renderPicker(); checkSelectedProvider();
     byId('task').value = draft.task; byId('babysit').checked = draft.babysit;
-    aAttachments = (draft.images ?? []).map((o, i) => ({ ...o, token: `@image-${i + 1}`, bytes: Math.ceil(o.url.split(',')[1].length * 3 / 4) }));
-    renderAttachments();
+    restoreAttachments(draft.images, draft.files);
     renderScheduleButton();
     if (mailboxFolder === 'Drafts') mailbox('Drafts');
     byId('task').focus();
@@ -2148,7 +2407,7 @@ function draftButton(draft) {
     if (draftKey === draft.key) {
       draftKey = ''; draftRunAt = null;
       byId('task').value = ''; byId('babysit').checked = false;
-      aAttachments = []; renderAttachments(); closePicker();
+      clearAttachments(); closePicker();
       renderScheduleButton();
       notice('Draft deleted.');
     }
@@ -3676,6 +3935,11 @@ async function showPanel(sName, refresh = false) {
       if (!oData.length) eBody.append(element('p', 'Empty folder.'));
     } else if (sName === 'Git') {
       const project = sProject;
+      async function startFixConflictsConversation(sPrompt) {
+        await reset(project, true);
+        byId('task').value = sPrompt;
+        await send(false);
+      }
       const branch = element('select');
       const branches = [...new Set([oData.current, ...oData.branches])];
       branch.replaceChildren(...branches.map(s => new Option(s || 'Detached HEAD', s)));
@@ -3689,6 +3953,85 @@ async function showPanel(sName, refresh = false) {
       eBody.append(field('Current branch', branch), field('Commit message', message),
         button('Commit staged changes', async () => { notice(await api('commit', { message: message.value })); commitMessages.delete(project); await showPanel('Git'); }),
         button('↻ Refresh', () => showPanel('Git')));
+      const aConflicts = oData.conflicts ?? [];
+      if (aConflicts.length) {
+        const eConflictCard = section(`Merge conflicts · ${aConflicts.length}`);
+        eConflictCard.classList.add('gitConflictCard');
+        const eFixBtn = button('Fix', async () => {
+          const sList = aConflicts.map(s => `- ${s}`).join('\n');
+          const sPrompt = `Resolve the git merge conflicts in this repository on branch "${oData.current || 'current'}":\n${sList}\n\nInspect each conflicted file, resolve all conflict markers cleanly preserving intended changes from both sides, verify tests/builds pass, and stage the resolved files.`;
+          await startFixConflictsConversation(sPrompt);
+        });
+        eFixBtn.className = 'gitActionBtn gitFixBtn';
+        eFixBtn.title = 'Start a new conversation to fix these merge conflicts';
+        eConflictCard.append(eFixBtn);
+        for (const sFile of aConflicts) {
+          eConflictCard.append(element('div', `!　${sFile}`));
+        }
+        eBody.append(eConflictCard);
+      }
+      const ePrSlot = section('Pull requests');
+      ePrSlot.append(element('small', 'Checking unfetched pull requests…'));
+      eBody.append(ePrSlot);
+      void api('pull-requests', { project }).then(oPrData => {
+        if (iVersion !== iPanelVersion || project !== sProject) return;
+        const aPulls = oPrData?.pulls ?? [];
+        const aUnfetched = aPulls.filter(o => !o.fetched);
+        const aConflictingPrs = aPulls.filter(o => o.hasConflicts);
+        if (!oPrData?.available || (!aUnfetched.length && !aConflictingPrs.length)) {
+          ePrSlot.remove();
+          return;
+        }
+        const aRows = [];
+        if (aUnfetched.length) {
+          const eFetchAll = button(`Fetch ${aUnfetched.length} PR${aUnfetched.length === 1 ? '' : 's'}`, async () => {
+            eFetchAll.disabled = true;
+            eFetchAll.textContent = 'Fetching…';
+            try {
+              const oRes = await api('fetch-pr', { project, remote: oPrData.remote, number: aUnfetched.map(o => o.number) });
+              notice(oRes.message || 'Fetched pull requests.');
+              await showPanel('Git');
+            } finally {
+              eFetchAll.disabled = false;
+            }
+          });
+          eFetchAll.className = 'gitActionBtn';
+          aRows.push(eFetchAll);
+        }
+        for (const oPr of aPulls.filter(o => !o.fetched || o.hasConflicts)) {
+          const eLine = element('div');
+          eLine.className = 'gitPrRow';
+          const eLabel = element('span', `#${oPr.number} ${oPr.title}`);
+          eLabel.className = 'gitPrTitle';
+          eLabel.title = `#${oPr.number} (${oPr.branch}) · ${oPr.title}`;
+          const eBtns = element('span');
+          eBtns.className = 'gitPrActions';
+          if (!oPr.fetched) {
+            const eFetchOne = button('Fetch', async () => {
+              eFetchOne.disabled = true;
+              try {
+                const oRes = await api('fetch-pr', { project, remote: oPrData.remote, number: oPr.number });
+                notice(oRes.message || `Fetched PR #${oPr.number}.`);
+                await showPanel('Git');
+              } finally { eFetchOne.disabled = false; }
+            });
+            eFetchOne.className = 'gitActionBtn';
+            eBtns.append(eFetchOne);
+          }
+          if (oPr.hasConflicts) {
+            const eFixPr = button('Fix', async () => {
+              const sPrompt = `Fix the merge conflicts in pull request #${oPr.number} ("${oPr.title}", branch "${oPr.branch}"). Fetch the PR and base branch from ${oPrData.remote}, check out the PR branch, merge or rebase with the base branch, resolve every merge conflict cleanly, and verify tests pass.`;
+              await startFixConflictsConversation(sPrompt);
+            });
+            eFixPr.className = 'gitActionBtn gitFixBtn';
+            eFixPr.title = `Start a new conversation to fix conflicts in PR #${oPr.number}`;
+            eBtns.append(eFixPr);
+          }
+          eLine.append(eLabel, eBtns);
+          aRows.push(eLine);
+        }
+        ePrSlot.replaceChildren(Object.assign(element('h2', `Pull requests · ${aUnfetched.length} unfetched${aConflictingPrs.length ? ` · ${aConflictingPrs.length} conflicting` : ''}`), {}), ...aRows);
+      }).catch(() => { if (iVersion === iPanelVersion) ePrSlot.remove(); });
       for (const staged of [true, false]) {
         const files = oData.files.filter(row => staged ? ![' ', '?'].includes(row.status[0]) : row.status[1] !== ' ');
         const group = section(`${staged ? 'Staged changes' : 'Changes'} · ${files.length}`);

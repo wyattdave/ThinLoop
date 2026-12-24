@@ -1,7 +1,6 @@
-import { cp, mkdir, readFile, readdir, realpath, stat, writeFile, rm } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, readdir, realpath, stat, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { constants } from 'node:fs';
-import { copyFile } from 'node:fs/promises';
 import { parse } from 'yaml';
 import { containsPath, harnessHome, readConfig, trustedChain } from './trust.js';
 
@@ -162,15 +161,17 @@ async function writeSkill(sFolder, { name, description, body, mode, parent }) {
 }
 
 export async function listSkills(sWorkspace, sHome = harnessHome) {
-  const { skills: oSkills, warnings } = await discover(sWorkspace, sHome);
-  const aReal = await realFolders((await managedSkillFolders(sHome, sWorkspace)).aFolders);
-  const aSkills = [];
-  for (const { name, description, file, parent, mode } of oSkills.values()) {
-    aSkills.push({ name, description, file, parent, mode, content: await readFile(file, 'utf8'),
-      scope: aReal[0] && containsPath(aReal[0], file) ? 'global' : 'project',
-      editable: aReal.some(sRoot => sRoot && containsPath(sRoot, file)) });
-  }
-  return { skills: aSkills, warnings, projectTrusted: (await managedSkillFolders(sHome, sWorkspace)).bTrusted };
+  const [{ skills: oSkills, warnings }, oManaged] = await Promise.all([
+    discover(sWorkspace, sHome),
+    managedSkillFolders(sHome, sWorkspace)
+  ]);
+  const aReal = await realFolders(oManaged.aFolders);
+  const aSkills = await Promise.all([...oSkills.values()].map(async ({ name, description, file, parent, mode }) => ({
+    name, description, file, parent, mode, content: await readFile(file, 'utf8'),
+    scope: aReal[0] && containsPath(aReal[0], file) ? 'global' : 'project',
+    editable: aReal.some(sRoot => sRoot && containsPath(sRoot, file))
+  })));
+  return { skills: aSkills, warnings, projectTrusted: oManaged.bTrusted };
 }
 
 export async function saveSkill(sHome, sWorkspace, { file, scope, name, description, body, parent, mode }) {

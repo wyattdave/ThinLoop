@@ -6,14 +6,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createSession, openSession, sessionInfo, isSessionId } from '../core/session.js';
-import { discover, instructions, readInstructions, saveInstructions, loadSkill, slashSkillIndex, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
+import { discover, installStarterSkill, instructions, readInstructions, saveInstructions, loadSkill, slashSkillIndex, listSkills, saveSkill, deleteSkill, importSkill, managedSkillFolders } from '../core/discovery.js';
 import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
 import { terminalServer } from './terminal.js';
 import { installGitBash } from '../tools/setup-gitbash.js';
 import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.js';
-import { installStarterSkill } from '../core/discovery.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { executeTurn } from '../core/loop.js';
@@ -105,7 +104,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   async function projectIconsMap() {
     const oIcons = {};
-    const aAll = [...new Set([...aProjects, ...[...oChats.values()].map(o => o.project), ...drafts.map(o => o.project)].filter(Boolean))];
+    const aAll = [...new Set([...aProjects, ...[...oChats.values()].map(o => o.session.workspace), ...drafts.map(o => o.project)].filter(Boolean))];
     await Promise.all(aAll.map(async sRoot => {
       const oIcon = await getProjectIcon(sRoot);
       if (oIcon) oIcons[sRoot] = `/project-icon?project=${encodeURIComponent(sRoot)}`;
@@ -219,8 +218,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (!sProject) return;
       const oSession = openSession(sDir, sProject, started);
       const aMessages = await oSession.read();
-      const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !(i === 1 &&
-        /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(m.content)));
+      const firstPrompt = aMessages.find((m, i) => m.role === 'user' && !isInitialContextMessage(m, i));
       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated, started);
       oChat.selection = selection;
       oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
@@ -416,6 +414,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           oChat.rollback = {
             prompt: sPromptText ?? sTask,
             images: userContent?.images ?? [],
+            files: task.files ?? [],
             hadEdits: bNewEdits
           };
           if (oChat.reconnect) {
@@ -465,8 +464,69 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (iBytes > 10 * 1024 * 1024) throw new Error('Each image must be under 10 MB.');
       iTotal += iBytes;
       if (iTotal > 12 * 1024 * 1024) throw new Error('Attachments together must stay under 12 MB.');
-      return { url: sUrl };
+      const sName = typeof oImage.name === 'string' ? oImage.name.trim().slice(0, 260) : '';
+      return sName ? { url: sUrl, name: sName } : { url: sUrl };
     });
+  }
+  // Dropped non-image files carry name, content (UTF-8 text or base64 for binary) and metadata
+  // so any file type can be dropped into context as @filename even from outside the workspace.
+  function validateFiles(aFiles) {
+    if (aFiles == null) return [];
+    if (!Array.isArray(aFiles)) throw new Error('Files must be an array.');
+    if (!aFiles.length) return [];
+    if (aFiles.length > 12) throw new Error('Attach up to twelve files per message.');
+    let iTotal = 0;
+    return aFiles.map(oFile => {
+      if (!oFile || typeof oFile !== 'object') throw new Error('Invalid file attachment.');
+      const sName = typeof oFile.name === 'string' ? oFile.name.replace(/[\r\n\0]/g, '').trim().slice(0, 260) : '';
+      if (!sName) throw new Error('Each file attachment must have a name.');
+      const sEncoding = oFile.encoding === 'base64' ? 'base64' : 'utf8';
+      const sContent = typeof oFile.content === 'string' ? oFile.content : '';
+      const sMime = typeof oFile.mime === 'string' ? oFile.mime.slice(0, 120) : '';
+      const iBytes = Number.isFinite(Number(oFile.size)) && Number(oFile.size) >= 0
+        ? Math.floor(Number(oFile.size))
+        : Buffer.byteLength(sContent, sEncoding === 'base64' ? 'base64' : 'utf8');
+      const iPayloadBytes = Buffer.byteLength(sContent, 'utf8');
+      if (iPayloadBytes > 2 * 1024 * 1024) throw new Error(`${sName} is too large to attach directly (limit 2 MB of content).`);
+      iTotal += iPayloadBytes;
+      if (iTotal > 4 * 1024 * 1024) throw new Error('Attached files together must stay under 4 MB.');
+      const bTruncated = Boolean(oFile.truncated);
+      return { name: sName, content: sContent, encoding: sEncoding, ...(sMime && { mime: sMime }), size: iBytes, ...(bTruncated && { truncated: true }) };
+    });
+  }
+  function formatDroppedFileContext(oFile) {
+    const iTextLimit = 65536;
+    if (oFile.encoding === 'base64') {
+      const sMeta = [oFile.mime || 'application/octet-stream', `${oFile.size} bytes`].join(', ');
+      const iPreviewLimit = 8192;
+      const sBase64 = oFile.content.length > iPreviewLimit
+        ? `${oFile.content.slice(0, iPreviewLimit)}\n[base64 preview truncated]`
+        : oFile.content;
+      return `${oFile.name} (binary file, ${sMeta}):\n[base64]\n${sBase64}${oFile.truncated ? '\n[file truncated at attachment limit]' : ''}`;
+    }
+    const sText = oFile.content.length > iTextLimit
+      ? `${oFile.content.slice(0, iTextLimit)}\n[preview truncated]`
+      : oFile.content;
+    return `${oFile.name}:\n${sText}${oFile.truncated ? '\n[preview truncated]' : ''}`;
+  }
+  async function syncImportedState(oResult, bSyncConfig = true) {
+    for (const sProj of oResult.projects ?? []) {
+      if (!aProjects.some(s => !path.relative(s, sProj))) aProjects.push(sProj);
+      hiddenProjects.delete(sProj);
+    }
+    if (bSyncConfig) {
+      const oFresh = await readConfig(home);
+      archived.clear();
+      for (const sAid of oFresh.archived ?? []) archived.add(sAid);
+      drafts = oFresh.drafts ?? [];
+    }
+    for (const oRow of oResult.results ?? []) {
+      if (oRow.status === 'imported' || oRow.status === 'overwritten') {
+        oChats.delete(oRow.id);
+        await restoreSession(oRow.id);
+      }
+    }
+    publish({ type: 'index' });
   }
   async function action(oBody) {
     let oChat = oChats.get(oBody.id);
@@ -485,7 +545,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (iIndex === -1) throw new Error('Queued prompt already dispatched or removed.');
       const [removed] = oChat.queue.splice(iIndex, 1);
       publish({ type: 'refresh', id: oChat.id });
-      return { prompt: removed.prompt ?? removed.task, images: removed.userContent?.images ?? [], ...summary(oChat) };
+      return { prompt: removed.prompt ?? removed.task, images: removed.userContent?.images ?? [], files: removed.files ?? [], ...summary(oChat) };
     }
     if (oBody.action === 'selection') {
       if (!oChat) throw new Error('Unknown conversation.');
@@ -628,6 +688,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       });
       const sPrompt = oChat.rollback?.prompt ?? oChat.turns.at(-1)?.prompt ?? oLastUser?.content ?? '';
       const aImages = oChat.rollback?.images ?? oLastUser?.images ?? [];
+      const aFiles = oChat.rollback?.files ?? [];
       await oChat.session.undo();
       const aRestored = await oChat.session.read();
       if (!hasUserConversation(aRestored)) {
@@ -641,7 +702,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         })).catch(() => {});
         await rm(oChat.session.directory, { recursive: true, force: true }).catch(() => {});
         publish({ type: 'index' });
-        return { rolledBack: true, removed: true, project: sProjectPath, prompt: sPrompt, images: aImages };
+        return { rolledBack: true, removed: true, project: sProjectPath, prompt: sPrompt, images: aImages, files: aFiles };
       }
       oChat.turns = oChat.turns.filter(o => o.userIndex < aRestored.length);
       await oChat.session.replaceTurns(oChat.turns).catch(() => {});
@@ -650,7 +711,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.error = ''; oChat.meter = null; oChat.reconnect = null; oChat.uncertain = false;
       oChat.needsInput = aRestored.at(-1)?.role === 'assistant' && replyNeedsInput(aRestored.at(-1).content);
       publish({ type: 'refresh', id: oChat.id });
-      return { rolledBack: true, removed: false, id: oChat.id, project: oChat.session.workspace, prompt: sPrompt, images: aImages };
+      return { rolledBack: true, removed: false, id: oChat.id, project: oChat.session.workspace, prompt: sPrompt, images: aImages, files: aFiles };
     }
     if (oBody.action === 'delete-conversation') return serializeMutation(async () => {
       requireChat(oChat);
@@ -719,21 +780,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           onConflict: oBody.onConflict === 'duplicate' ? 'duplicate' : 'skip',
           includeDrafts: oBody.includeDrafts !== false
         });
-        const oFresh = await readConfig(home);
-        for (const sProj of oResult.projects ?? []) {
-          if (!aProjects.some(s => !path.relative(s, sProj))) aProjects.push(sProj);
-          hiddenProjects.delete(sProj);
-        }
-        archived.clear();
-        for (const sAid of oFresh.archived ?? []) archived.add(sAid);
-        drafts = oFresh.drafts ?? [];
-        for (const oRow of oResult.results ?? []) {
-          if (oRow.status === 'imported' || oRow.status === 'overwritten') {
-            oChats.delete(oRow.id);
-            await restoreSession(oRow.id);
-          }
-        }
-        publish({ type: 'index' });
+        await syncImportedState(oResult, true);
         return oResult;
       });
     }
@@ -762,21 +809,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           onConflict: oBody.onConflict === 'duplicate' ? 'duplicate' : 'skip',
           includeDrafts: oBody.includeDrafts !== false
         });
-        const oFresh = await readConfig(home);
-        for (const sProj of oResult.projects ?? []) {
-          if (!aProjects.some(s => !path.relative(s, sProj))) aProjects.push(sProj);
-          hiddenProjects.delete(sProj);
-        }
-        archived.clear();
-        for (const sAid of oFresh.archived ?? []) archived.add(sAid);
-        drafts = oFresh.drafts ?? [];
-        for (const oRow of oResult.results ?? []) {
-          if (oRow.status === 'imported' || oRow.status === 'overwritten') {
-            oChats.delete(oRow.id);
-            await restoreSession(oRow.id);
-          }
-        }
-        publish({ type: 'index' });
+        await syncImportedState(oResult, true);
         return { ...oResult, detected: oParsed.kind === 'bundle' ? 'ThinLoop' : (oParsed.sessions[0]?.sourceLabel || 'External') };
       });
     }
@@ -789,17 +822,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return serializeMutation(async () => {
         const sTargetProject = (typeof oBody.targetProject === 'string' && oBody.targetProject) || (typeof oBody.project === 'string' && oBody.project) || aProjects[0] || '';
         const oResult = await importExternalSessions(home, oBody.keys, { targetProject: sTargetProject, roots: externalRoots });
-        for (const sProj of oResult.projects ?? []) {
-          if (!aProjects.some(s => !path.relative(s, sProj))) aProjects.push(sProj);
-          hiddenProjects.delete(sProj);
-        }
-        for (const oRow of oResult.results ?? []) {
-          if (oRow.status === 'imported') {
-            oChats.delete(oRow.id);
-            await restoreSession(oRow.id);
-          }
-        }
-        publish({ type: 'index' });
+        await syncImportedState(oResult, false);
         return oResult;
       });
     }
@@ -921,7 +944,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (oBody.runAt && (!Number.isFinite(oBody.runAt) || oBody.runAt <= Date.now())) throw new Error('Choose a future time.');
       if (oBody.runAt && /^\/(?:skills|help|model|theme|context|undo|clear|quit|mcp)(?:\s|$)/.test(oBody.task.trim())) throw new Error('This command is interactive; save it as an unscheduled draft.');
       const draft = { key: oBody.key || randomUUID(), project: sProject, id: oBody.id || '', task: oBody.task,
-        ...selection, setup: !oChat && oBody.setup === true, ...(oBody.images?.length && { images: validateImages(oBody.images) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
+        ...selection, setup: !oChat && oBody.setup === true, ...(oBody.images?.length && { images: validateImages(oBody.images) }), ...(oBody.files?.length && { files: validateFiles(oBody.files) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
       await editDrafts(rows => {
         if (oChat) requireChat(oChat);
         const previous = rows.find(row => row.key === oBody.key);
@@ -957,7 +980,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'index' });
       return { trusted: oBody.value };
     }
-    if (oBody.action !== 'send') return workspaceAction(sProject, oBody);
+    if (oBody.action !== 'send') return workspaceAction(sProject, { ...oBody, home });
     if (oChat?.otherOwner) throw new Error('This turn is running in another workbench.');
     if (oBody.id && !oChat) throw new Error('Unknown conversation.');
     let sTask = oBody.task?.trim();
@@ -965,6 +988,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     const setup = !oChat && oBody.setup === true;
     const sPrompt = sTask; // The typed text before skill and @mention expansion, reused for queued-prompt previews.
     const aImages = validateImages(oBody.images);
+    const aFiles = validateFiles(oBody.files);
     const saved = oChat?.selection;
     const selection = saved && oBody.provider === undefined && oBody.model === undefined && oBody.effort === undefined
       ? registry.selection(saved.provider, saved.model, saved.effort)
@@ -1013,12 +1037,29 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
     }
     if (!sPrompt.startsWith('!')) {
+      const oAttachedByName = new Map();
+      for (const oFile of aFiles) {
+        const sKey = oFile.name.toLowerCase();
+        if (!oAttachedByName.has(sKey)) oAttachedByName.set(sKey, oFile);
+      }
+      const oConsumedFiles = new Set();
       const mentions = [...sPrompt.matchAll(/(?:^|\s)@(?:"([^"]+)"|([^\s@]+))/g)];
-      const paths = mentions.filter(([, , plain]) => {
+      const paths = mentions.filter(([, quoted, plain]) => {
         const token = /^image-(\d+)[.,!?:;)]*$/.exec(plain ?? '');
-        if (!token) return true;
-        if (Number(token[1]) < 1 || Number(token[1]) > aImages.length) throw new Error('Missing attachment: paste the image again.');
-        return false;
+        if (token) {
+          if (Number(token[1]) < 1 || Number(token[1]) > aImages.length) throw new Error('Missing attachment: paste the image again.');
+          return false;
+        }
+        const sMentionName = quoted || (plain ?? '').replace(/[.,!?:;)]+$/, '');
+        const oAttached = oAttachedByName.get(sMentionName.toLowerCase());
+        if (oAttached) {
+          if (!oConsumedFiles.has(oAttached)) {
+            oConsumedFiles.add(oAttached);
+            sTask += `\n\n${formatDroppedFileContext(oAttached)}`;
+          }
+          return false;
+        }
+        return true;
       });
       if (paths.length > 12) throw new Error('Attach up to twelve workspace paths.');
       for (const [, quoted, plain] of paths) {
@@ -1029,6 +1070,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         const directory = (await stat(path.resolve(sProject, file))).isDirectory();
         const data = await workspaceAction(sProject, { action: directory ? 'files' : 'file', file });
         sTask += `\n\n${file}:\n${directory ? data.map(row => row.name).join('\n') : data}`;
+      }
+      for (const oFile of aFiles) {
+        if (!oConsumedFiles.has(oFile)) sTask += `\n\n${formatDroppedFileContext(oFile)}`;
       }
     }
     const shell = oBody.task.trimStart().startsWith('!');
@@ -1098,7 +1142,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     // Steering runs inside the current inference loop; a different model needs its own turn.
     if (oChat.busy && !oBody.queue && !shell && !sEphemeral && sameSelection(oChat.activeSelection, selection)) oChat.steer.push({ ...oUser, prompt: sPrompt });
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
-    else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, setup, task: sTask, userContent: oUser, selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
+    else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, setup, task: sTask, userContent: oUser, ...(aFiles.length && { files: aFiles }), selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
     oChat.updated = Date.now();
     startDrain(oChat);
     publish({ type: 'index', id: oChat.id });
@@ -1163,13 +1207,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         const oBytes = await readFile(sFile instanceof URL ? sFile : new URL(`./public/${sFile}`, import.meta.url));
         res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(oBytes); return;
       }
-      // Project HTML preview for the side panel: /preview?project=...&file=... serves a
-      // workspace .html/.htm inline. Only visible projects and paths inside them resolve,
-      // and the response skips the app CSP so scripts and styles in the file run.
       if (req.method === 'GET' && req.url.startsWith('/project-icon?')) {
         const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
         const sRoot = oQuery.get('project') ?? '';
-        const bKnown = aProjects.includes(sRoot) || [...oChats.values()].some(o => o.project === sRoot) || drafts.some(o => o.project === sRoot);
+        const bKnown = aProjects.includes(sRoot) || [...oChats.values()].some(o => o.session.workspace === sRoot) || drafts.some(o => o.project === sRoot);
         if (!bKnown) { res.writeHead(404).end(); return; }
         try {
           const oIcon = await getProjectIcon(sRoot);
@@ -1180,6 +1221,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         } catch { res.writeHead(404).end(); }
         return;
       }
+      // Project HTML preview for the side panel: /preview?project=...&file=... serves a
+      // workspace .html/.htm inline. Only visible projects and paths inside them resolve,
+      // and the response skips the app CSP so scripts and styles in the file run.
       if (req.method === 'GET' && req.url.startsWith('/preview?')) {
         const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
         const sRoot = oQuery.get('project') ?? '';

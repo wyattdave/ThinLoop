@@ -4,6 +4,7 @@ import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { containsPath } from '../core/trust.js';
+import { findGh } from '../tools/setup-gh.js';
 
 const exec = promisify(execFile);
 
@@ -62,7 +63,18 @@ async function openInExplorer(sPath, bFile) {
   oChild.unref();
 }
 
-export async function workspaceAction(sRoot, { action, file = '', message, branch }) {
+const oConflictCodes = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
+export function parseRemotePullRefs(sLsRemoteOut) {
+  const aPulls = [];
+  for (const sLine of String(sLsRemoteOut || '').split(/\r?\n/)) {
+    const oMatch = /^([0-9a-f]{40})\s+refs\/pull\/(\d+)\/head$/i.exec(sLine.trim());
+    if (oMatch) aPulls.push({ number: Number(oMatch[2]), sha: oMatch[1] });
+  }
+  return aPulls.sort((a, b) => b.number - a.number);
+}
+
+export async function workspaceAction(sRoot, { action, file = '', message, branch, number, home, remote = 'origin' }) {
   if (['files', 'file', 'editor', 'open-folder'].includes(action)) {
     const sPath = await realpath(path.resolve(sRoot, file));
     if (!containsPath(sRoot, sPath)) throw new Error('Path is outside this project.');
@@ -104,7 +116,107 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
         files.push({ status: entry.slice(0, 2), file: entry.slice(3) });
         if (/[RC]/.test(entry.slice(0, 2))) entries.shift();
       }
-      return { current: current.trim(), branches: refs.trim().split('\n').filter(Boolean), files };
+      const conflicts = files.filter(o => oConflictCodes.has(o.status)).map(o => o.file);
+      return { current: current.trim(), branches: refs.trim().split('\n').filter(Boolean), files, conflicts };
+    }
+    case 'pull-requests': {
+      const aRemotes = (await git('remote')).trim().split(/\r?\n/).filter(Boolean);
+      if (!aRemotes.length) return { available: false, remote: '', pulls: [], unfetchedCount: 0, conflictCount: 0 };
+      const sRemote = aRemotes.includes(remote) ? remote : aRemotes[0];
+      const sLocalRefs = await git('for-each-ref', '--format=%(objectname)\t%(refname)', 'refs/heads', 'refs/remotes').catch(() => '');
+      const oLocalShas = new Set();
+      const oLocalByRef = new Map();
+      for (const sLine of sLocalRefs.split(/\r?\n/)) {
+        const [sSha, sRef] = sLine.split('\t');
+        if (sSha && sRef) {
+          oLocalShas.add(sSha.toLowerCase());
+          oLocalByRef.set(sRef, sSha.toLowerCase());
+        }
+      }
+      const sGh = await findGh(home).catch(() => null);
+      if (sGh) {
+        try {
+          const { stdout } = await exec(sGh, [
+            'pr', 'list', '--state', 'open', '--limit', '30',
+            '--json', 'number,title,headRefName,headRefOid,mergeable,url'
+          ], {
+            cwd: sRoot, windowsHide: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024,
+            env: { ...process.env, GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1' }
+          });
+          const aRaw = JSON.parse(stdout || '[]');
+          if (Array.isArray(aRaw)) {
+            const aPulls = aRaw.map(oPr => {
+              const sSha = String(oPr.headRefOid || '').toLowerCase();
+              const sPrRef = `refs/heads/pr-${oPr.number}`;
+              const sBranchRef = oPr.headRefName ? `refs/remotes/${sRemote}/${oPr.headRefName}` : '';
+              const bFetched = Boolean(
+                (sSha && oLocalShas.has(sSha)) ||
+                (sSha && oLocalByRef.get(sPrRef) === sSha) ||
+                (sSha && sBranchRef && oLocalByRef.get(sBranchRef) === sSha)
+              );
+              return {
+                number: Number(oPr.number),
+                title: String(oPr.title || `PR #${oPr.number}`),
+                branch: String(oPr.headRefName || `pr-${oPr.number}`),
+                sha: sSha,
+                url: typeof oPr.url === 'string' ? oPr.url : '',
+                fetched: bFetched,
+                hasConflicts: oPr.mergeable === 'CONFLICTING'
+              };
+            });
+            return {
+              available: true,
+              source: 'gh',
+              remote: sRemote,
+              pulls: aPulls,
+              unfetchedCount: aPulls.filter(o => !o.fetched).length,
+              conflictCount: aPulls.filter(o => o.hasConflicts).length
+            };
+          }
+        } catch { /* Fall back to git ls-remote below when gh is unauthenticated or non-GitHub. */ }
+      }
+      // Fallback using git ls-remote for remotes exposing refs/pull/*/head (GitHub, Gitea, Forgejo, etc.)
+      let sRemoteOut = '';
+      try {
+        sRemoteOut = await git('ls-remote', sRemote, 'refs/pull/*/head');
+      } catch {
+        return { available: false, remote: sRemote, pulls: [], unfetchedCount: 0, conflictCount: 0 };
+      }
+      const aRemotePulls = parseRemotePullRefs(sRemoteOut).slice(0, 30);
+      const aPulls = aRemotePulls.map(oPr => {
+        const sSha = oPr.sha.toLowerCase();
+        const bFetched = oLocalShas.has(sSha) || oLocalByRef.get(`refs/heads/pr-${oPr.number}`) === sSha;
+        return {
+          number: oPr.number,
+          title: `PR #${oPr.number}`,
+          branch: `pr-${oPr.number}`,
+          sha: sSha,
+          url: '',
+          fetched: bFetched,
+          hasConflicts: false
+        };
+      });
+      return {
+        available: true,
+        source: 'git',
+        remote: sRemote,
+        pulls: aPulls,
+        unfetchedCount: aPulls.filter(o => !o.fetched).length,
+        conflictCount: 0
+      };
+    }
+    case 'fetch-pr': {
+      const aRemotes = (await git('remote')).trim().split(/\r?\n/).filter(Boolean);
+      if (!aRemotes.length) throw new Error('No git remote configured for this repository.');
+      const sRemote = aRemotes.includes(remote) ? remote : aRemotes[0];
+      const aNumbers = Array.isArray(number)
+        ? number.map(Number).filter(n => Number.isInteger(n) && n > 0)
+        : (Number.isInteger(Number(number)) && Number(number) > 0 ? [Number(number)] : []);
+      if (!aNumbers.length) throw new Error('Choose at least one pull request number to fetch.');
+      if (aNumbers.length > 30) throw new Error('Fetch up to thirty pull requests at a time.');
+      const aSpecs = aNumbers.map(n => `+refs/pull/${n}/head:refs/remotes/${sRemote}/pr/${n}`);
+      await git('fetch', sRemote, ...aSpecs);
+      return { fetched: aNumbers, remote: sRemote, message: `Fetched ${aNumbers.length} PR${aNumbers.length === 1 ? '' : 's'} from ${sRemote}.` };
     }
     case 'file-stats': {
       const [status, unstaged, staged] = await Promise.all([
