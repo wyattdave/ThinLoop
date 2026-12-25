@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises';
@@ -22,6 +22,143 @@ test('workbench browser modules parse before the UI initializes', async () => {
     const sPath = fileURLToPath(new URL(`../web/public/${sFile}`, import.meta.url));
     await exec(process.execPath, ['--check', sPath], { windowsHide: true });
   }
+});
+
+async function findHeadlessBrowser() {
+  const aCandidates = process.platform === 'win32'
+    ? [
+        ...['ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA'].map(sKey => process.env[sKey]).filter(Boolean)
+          .flatMap(sRoot => [
+            path.join(sRoot, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+            path.join(sRoot, 'Google', 'Chrome', 'Application', 'chrome.exe')
+          ])
+      ]
+    : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/microsoft-edge'];
+  for (const sPath of aCandidates) {
+    try { await stat(sPath); return sPath; } catch { /* try next */ }
+  }
+  return '';
+}
+
+test('workbench UI boots cleanly in a real browser, shows shutdown, and toggles unread filter without errors', { timeout: 30000 }, async t => {
+  const sBrowser = await findHeadlessBrowser();
+  if (!sBrowser) { t.skip('No headless Chromium/Edge browser available'); return; }
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-browser-boot-'));
+  const sProfile = path.join(home, 'browser-profile');
+  const { server, url } = await startWeb({ home, cwd: home, port: 0, updateStatus: async () => null });
+  let oChild;
+  let oSocket;
+  t.after(async () => {
+    try { oSocket?.close(); } catch { /* ignore */ }
+    if (oChild && !oChild.killed) {
+      oChild.kill();
+      await Promise.race([once(oChild, 'exit'), delay(3000)]);
+    }
+    server.closeAllConnections();
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+    await rm(home, { recursive: true, force: true });
+  });
+  oChild = spawn(sBrowser, [
+    '--headless=new',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${sProfile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-gpu',
+    'about:blank'
+  ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  const iDebugPort = await new Promise((resolve, reject) => {
+    let sStderr = '';
+    const oTimer = setTimeout(() => reject(new Error(`Browser did not expose DevTools port. stderr: ${sStderr}`)), 15000);
+    oChild.stderr.on('data', oChunk => {
+      sStderr += oChunk.toString();
+      const aMatch = sStderr.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
+      if (aMatch) { clearTimeout(oTimer); resolve(Number(aMatch[1])); }
+    });
+    oChild.once('error', oErr => { clearTimeout(oTimer); reject(oErr); });
+    oChild.once('exit', iCode => { clearTimeout(oTimer); reject(new Error(`Browser exited early (${iCode}). stderr: ${sStderr}`)); });
+  });
+  let oPage;
+  for (let i = 0; i < 40; i++) {
+    const aTargets = await (await fetch(`http://127.0.0.1:${iDebugPort}/json/list`)).json();
+    oPage = aTargets.find(o => o.type === 'page' && o.webSocketDebuggerUrl);
+    if (oPage) break;
+    await delay(100);
+  }
+  assert.ok(oPage, 'Expected a page target from headless browser');
+  oSocket = new WebSocket(oPage.webSocketDebuggerUrl);
+  await once(oSocket, 'open');
+  let iNextId = 1;
+  const oPending = new Map();
+  const aErrors = [];
+  oSocket.on('message', sRaw => {
+    const oMsg = JSON.parse(sRaw.toString());
+    if (oMsg.id && oPending.has(oMsg.id)) {
+      const { resolve, reject } = oPending.get(oMsg.id);
+      oPending.delete(oMsg.id);
+      if (oMsg.error) reject(new Error(oMsg.error.message));
+      else resolve(oMsg.result);
+    } else if (oMsg.method === 'Runtime.exceptionThrown') {
+      const oDet = oMsg.params?.exceptionDetails;
+      aErrors.push(oDet?.exception?.description || oDet?.text || 'Uncaught exception');
+    } else if (oMsg.method === 'Runtime.consoleAPICalled' && oMsg.params?.type === 'error') {
+      aErrors.push((oMsg.params.args ?? []).map(o => o.description || o.value || '').join(' '));
+    }
+  });
+  const cdp = (sMethod, oParams = {}) => new Promise((resolve, reject) => {
+    const id = iNextId++;
+    oPending.set(id, { resolve, reject });
+    oSocket.send(JSON.stringify({ id, method: sMethod, params: oParams }));
+  });
+  const evalJs = async sExpr => {
+    const oRes = await cdp('Runtime.evaluate', { expression: sExpr, returnByValue: true, awaitPromise: true });
+    if (oRes.exceptionDetails) throw new Error(oRes.exceptionDetails.exception?.description || oRes.exceptionDetails.text);
+    return oRes.result?.value;
+  };
+  await cdp('Page.enable');
+  await cdp('Runtime.enable');
+  await cdp('Page.navigate', { url });
+  let oBootState = null;
+  for (let i = 0; i < 80; i++) {
+    oBootState = await evalJs(`(() => {
+      const eSettings = document.getElementById('settings');
+      const eSearch = document.getElementById('searchConversations');
+      const eShutdown = document.getElementById('shutdown');
+      const eStatus = document.getElementById('connectionStatus');
+      const eProvider = document.getElementById('provider');
+      return {
+        ready: document.readyState,
+        settingsDisabled: eSettings?.disabled ?? true,
+        searchDisabled: eSearch?.disabled ?? true,
+        shutdownHidden: eShutdown?.hidden ?? true,
+        statusHidden: eStatus?.hidden ?? false,
+        statusText: eStatus?.textContent ?? '',
+        providerCount: eProvider?.options?.length ?? 0
+      };
+    })()`);
+    if (oBootState && !oBootState.settingsDisabled && !oBootState.shutdownHidden && oBootState.statusHidden && oBootState.providerCount > 0) break;
+    await delay(100);
+  }
+  assert.deepEqual(aErrors, [], `Expected zero browser errors on boot, got: ${aErrors.join('; ')}`);
+  assert.equal(oBootState.settingsDisabled, false, 'Settings button should be enabled after boot');
+  assert.equal(oBootState.searchDisabled, false, 'Search button should be enabled after boot');
+  assert.equal(oBootState.shutdownHidden, false, 'Shutdown button should be visible on local workbench');
+  assert.equal(oBootState.statusHidden, true, `Connection status banner should be hidden, saw: ${oBootState.statusText}`);
+  assert.ok(oBootState.providerCount > 0, 'Provider dropdown should be populated');
+  const oToggle = await evalJs(`(() => {
+    const eUnread = document.getElementById('unreadFilter');
+    const sBefore = eUnread.getAttribute('aria-pressed');
+    eUnread.click();
+    const sAfterOn = eUnread.getAttribute('aria-pressed');
+    for (const eTab of document.getElementById('mailFolders').children) eTab.click();
+    eUnread.click();
+    const sAfterOff = eUnread.getAttribute('aria-pressed');
+    return { sBefore, sAfterOn, sAfterOff };
+  })()`);
+  assert.equal(oToggle.sBefore, 'false');
+  assert.equal(oToggle.sAfterOn, 'true');
+  assert.equal(oToggle.sAfterOff, 'false');
+  assert.deepEqual(aErrors, [], `Expected zero browser errors after toggling unread filter and tabs, got: ${aErrors.join('; ')}`);
 });
 
 for (const action of ['restart-app', 'shutdown-app']) {

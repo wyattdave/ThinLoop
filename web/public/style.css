@@ -21,8 +21,8 @@ kbd,nav small{margin-left:auto}.eyebrow{letter-spacing:.14em;font-size:10px}
 .mark{font-family:Georgia,serif;font-weight:400;color:var(--accent)}
 nav,.lists details>div,#dialogBody{display:grid;gap:2px} nav button{display:flex;align-items:center;font-size:14px}
 #newRow{display:flex;align-items:center;gap:4px} #newRow #new{flex:1;min-width:0} #newRow .menuLabel{margin-left:auto}
-#unreadFilter{flex:none;padding:7px 8px;font-size:12px;color:var(--muted);white-space:nowrap}
-#unreadFilter::before{content:'● ';font-size:9px}
+#unreadFilter{flex:none;gap:5px;padding:7px 8px;font-size:12px;color:var(--muted);white-space:nowrap}
+#unreadFilter>span:first-child{font-size:9px}
 #unreadFilter[aria-pressed=true]{color:var(--accent);font-weight:650}
 #unreadFilter[data-badge]:not([data-badge=''])::after{content:attr(data-badge);margin-left:5px;font:650 10px/1 Consolas,monospace;color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:8px;padding:2px 5px}
 #unreadFilter[aria-pressed=true]:hover{background:color-mix(in srgb,var(--accent) 12%,transparent)}

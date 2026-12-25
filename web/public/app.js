@@ -559,6 +559,7 @@ function renderIndex() {
   byId('projects').replaceChildren(ePinnedGroup, ...aProjectGroups);
   if (!oState.projects.length) byId('projects').append(Object.assign(
     element('p', 'No visible projects. Use Choose project… to start a conversation.'), { className: 'empty' }));
+  renderUnreadFilter();
   mailbox(mailboxFolder);
   renderScheduleButton();
   renderSearchProject();
@@ -597,7 +598,6 @@ async function index() {
     if (oCurrent?.status === 'Completed') markChatSeen(oCurrent);
   }
   byId('settings').disabled = false;
-  applyUnreadOnly();
   const eSearchBtn = byId('searchConversations');
   if (eSearchBtn) eSearchBtn.disabled = false;
   byId('shutdown').hidden = !canManageServer();
@@ -2235,16 +2235,17 @@ byId('composer').addEventListener('click', oEvent => {
 listen(byId('new'), 'click', () => reset());
 // Sidebar unread filter: show only completed conversations not seen yet; auto-clears
 // when every remaining conversation gets read so the list never empties silently.
-function applyUnreadOnly() {
+function renderUnreadFilter() {
   const eBtn = byId('unreadFilter');
+  if (!eBtn) return;
   eBtn.setAttribute('aria-pressed', String(bUnreadOnly));
   eBtn.dataset.badge = bUnreadOnly ? '' : String(unseenCount() || '');
-  if (mailboxFolder === 'Projects') renderIndex(); else mailbox(mailboxFolder);
 }
 byId('unreadFilter').onclick = () => {
   bUnreadOnly = !bUnreadOnly;
   try { localStorage.setItem('thinloop.unreadOnly', String(bUnreadOnly)); } catch { /* ignore */ }
-  applyUnreadOnly();
+  renderUnreadFilter();
+  if (mailboxFolder === 'Projects') renderIndex(); else mailbox(mailboxFolder);
 };
 async function switchProjectPreservingDraft(project) {
   if (!project) return;
@@ -2607,7 +2608,6 @@ function mailbox(folder) {
   }));
   if (!rows.length) list.append(Object.assign(element('p', isDraft ? 'No saved drafts.' :
     folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.'), { className: 'empty' }));
-  if (!isDraft) applyUnreadOnly();
 }
 for (const tab of byId('mailFolders').children) tab.onclick = () => mailbox(tab.textContent);
 
@@ -2661,6 +2661,7 @@ function closeSettings() {
 byId('settings').onclick = openSettings;
 if (byId('searchConversations')) byId('searchConversations').onclick = openConversationSearchPopup;
 byId('shutdown').onclick = () => confirmLifecycle(false);
+byId('shutdown').hidden = !canManageServer();
 function canManageServer() {
   return location.hostname === '127.0.0.1' && Boolean(sToken);
 }
@@ -4096,7 +4097,10 @@ async function events() {
           }
         }
       }
-    } catch { /* Retry a lost connection without discarding the composer. */ }
+    } catch (oError) {
+      if (!oStream.signal.aborted) console.error('Workbench event loop error:', oError);
+      /* Retry a lost connection without discarding the composer. */
+    }
     finally {
       const oCurrent = oReader;
       oReader = null;
