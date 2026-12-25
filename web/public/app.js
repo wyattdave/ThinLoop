@@ -105,6 +105,7 @@ oNarrow.addEventListener('change', () => {
   setMobileView(byId('panel').hidden ? 'chat' : 'panel');
   layout();
   if (isSplitView()) { renderSplitView(); void refreshSplitFileStats(); }
+  else if (oDetail && !bThreadRendered) renderThreadFromDetail();
   if (bSettings) void renderSettings();
 });
 let sTab = 'Changes';
@@ -696,7 +697,7 @@ async function reset(sNew = sProject, save = true) {
   closeDiff(); byId('setup').checked = false;
   draftKey = ''; draftRunAt = null; renderScheduleButton(); byId('babysit').checked = false;
   if (sProject !== sNew) byId('terminal').hidden = true;
-  sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear(); sProject = sNew; sFile = ''; sFolder = '';
+  cancelStreamRender(); bThreadRendered = false; sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear(); sProject = sNew; sFile = ''; sFolder = '';
   byId('meter').textContent = ''; byId('thread').replaceChildren();
   byId('canvas').scrollTop = 0;
   byId('task').value = '';
@@ -705,32 +706,36 @@ async function reset(sNew = sProject, save = true) {
   if (!byId('panel').hidden) return showPanel(sTab);
 }
 // ---- Markdown rendering for assistant replies ----
-const aInlineRules = [
-  [/`([^`\n]+)`/, oMatch => element('code', oMatch[1])],
-  [/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/, oMatch => {
-    const eLink = element('a', oMatch[1]);
-    eLink.href = oMatch[2]; eLink.target = '_blank'; eLink.rel = 'noopener noreferrer';
-    return eLink;
-  }],
-  [/\*\*([^*]+?)\*\*/, oMatch => { const e = element('strong'); inlineMarkdown(e, oMatch[1]); return e; }],
-  [/__([^_]+?)__/, oMatch => { const e = element('strong'); inlineMarkdown(e, oMatch[1]); return e; }],
-  [/\*([^*\n]+?)\*/, oMatch => { const e = element('em'); inlineMarkdown(e, oMatch[1]); return e; }],
-  [/~~([^~\n]+?)~~/, oMatch => { const e = element('del'); inlineMarkdown(e, oMatch[1]); return e; }],
-  [/_([^_\n]+?)_/, oMatch => { const e = element('em'); inlineMarkdown(e, oMatch[1]); return e; }]
-];
+const oInlinePattern = /`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\n]+?)\*|~~([^~\n]+?)~~|_([^_\n]+?)_/g;
 function inlineMarkdown(eParent, sText) {
-  let sRest = sText;
-  while (sRest.length) {
-    let oBest = null;
-    for (const [oRule, fn] of aInlineRules) {
-      const oMatch = oRule.exec(sRest);
-      if (oMatch && (!oBest || oMatch.index < oBest.index)) oBest = { index: oMatch.index, fn, oMatch };
+  if (!sText) return;
+  const oRe = new RegExp(oInlinePattern.source, 'g');
+  let iLast = 0;
+  let oMatch;
+  while ((oMatch = oRe.exec(sText)) !== null) {
+    if (oMatch.index > iLast) eParent.append(document.createTextNode(sText.slice(iLast, oMatch.index)));
+    if (oMatch[1] !== undefined) {
+      eParent.append(element('code', oMatch[1]));
+    } else if (oMatch[2] !== undefined) {
+      const eLink = element('a', oMatch[2]);
+      eLink.href = oMatch[3]; eLink.target = '_blank'; eLink.rel = 'noopener noreferrer';
+      eParent.append(eLink);
+    } else if (oMatch[4] !== undefined || oMatch[5] !== undefined) {
+      const e = element('strong');
+      inlineMarkdown(e, oMatch[4] ?? oMatch[5]);
+      eParent.append(e);
+    } else if (oMatch[6] !== undefined || oMatch[8] !== undefined) {
+      const e = element('em');
+      inlineMarkdown(e, oMatch[6] ?? oMatch[8]);
+      eParent.append(e);
+    } else if (oMatch[7] !== undefined) {
+      const e = element('del');
+      inlineMarkdown(e, oMatch[7]);
+      eParent.append(e);
     }
-    if (!oBest) { eParent.append(document.createTextNode(sRest)); return; }
-    if (oBest.index) eParent.append(document.createTextNode(sRest.slice(0, oBest.index)));
-    eParent.append(oBest.fn(oBest.oMatch));
-    sRest = sRest.slice(oBest.index + oBest.oMatch[0].length);
+    iLast = oRe.lastIndex;
   }
+  if (iLast < sText.length) eParent.append(document.createTextNode(sText.slice(iLast)));
 }
 function splitTableRow(sRow) {
   return sRow.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(s => s.trim());
@@ -893,7 +898,7 @@ function displayShellIssue(eThread, sError) {
   eGroup.dataset.issues = String(Number(eGroup.dataset.issues || 0) + 1);
   updateShellGroupSummary(eGroup);
 }
-function display(sType, sText, bContinue = false, oImages = null, selection = null) {
+function display(sType, sText, bContinue = false, oImages = null, selection = null, bAutoScroll = true) {
   const eThread = byId('thread');
   const eCanvas = byId('canvas');
   // Model shell activity stays in the conversation thread; the terminal
@@ -901,7 +906,7 @@ function display(sType, sText, bContinue = false, oImages = null, selection = nu
   if (sType === 'result') {
     const sIssue = formatShellResultError(sText);
     if (!sIssue) return;
-    const bScrollIssue = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
+    const bScrollIssue = bAutoScroll && [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
     displayShellIssue(eThread, sIssue);
     if (bScrollIssue) scrollThread(eCanvas, eThread);
     return;
@@ -909,7 +914,7 @@ function display(sType, sText, bContinue = false, oImages = null, selection = nu
   if (sType === 'summary' || sType === 'recovery') return;
   if (sType === 'user' && !sText.trim() && !(oImages ?? []).length) return;
   const eLast = eThread.lastElementChild;
-  const bScroll = [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
+  const bScroll = bAutoScroll && [eCanvas, eThread].every(e => e.scrollHeight - e.scrollTop - e.clientHeight < 90);
   if (sType === 'command') {
     displayCommand(eThread, sText);
   } else if (bContinue && eLast?.dataset.type === sType && sType === 'text') {
@@ -934,7 +939,7 @@ function display(sType, sText, bContinue = false, oImages = null, selection = nu
         eStrip.append(eImg);
       }
       eArticle.append(eStrip);
-      if (!sText.trim()) { eThread.append(eArticle); scrollThread(eCanvas, eThread); return; }
+      if (!sText.trim()) { eThread.append(eArticle); if (bScroll) scrollThread(eCanvas, eThread); return; }
     }
     eContent.className = 'message';
     if (sType === 'text') {
@@ -1496,6 +1501,8 @@ function renderSplitView() {
   const bFeedNearBottom = eFeed.scrollHeight - eFeed.scrollTop - eFeed.clientHeight < 60;
   eFeedState.textContent = oActive?.live && oDetail.busy ? (byId('activityLabel').textContent || 'Working') :
     oActive ? `Prompt #${oActive.index + 1} · ${oActive.work.length} step${oActive.work.length === 1 ? '' : 's'}` : '';
+  const sFeedSig = `${oDetail.id}:${iActive}:${oDetail.busy ? 1 : 0}:${oDetail.error || ""}:${(oActive?.work ?? []).map(s => `${s.kind}:${(s.text || "").length}:${(s.issue || "").length}`).join(",")}`;
+  if (eFeed.dataset.rendered !== sFeedSig) {
   const shellPreview = sCmd => {
     const aLines = String(sCmd ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     const sFirst = aLines[0] || '(empty command)';
@@ -1572,7 +1579,9 @@ function renderSplitView() {
     aFeedNodes.push(eEmpty);
   }
   eFeed.replaceChildren(...aFeedNodes);
+  eFeed.dataset.rendered = sFeedSig;
   if (bFeedNearBottom) eFeed.scrollTop = eFeed.scrollHeight;
+  }
 
   // Right column bottom (50% vertical height): selected/latest response with time; double-click pops out
   const eRespSection = byId('splitResponseSection');
@@ -1586,8 +1595,12 @@ function renderSplitView() {
   eRespMeta.textContent = oActive?.live && oDetail.busy ? 'Streaming… · double-click to pop out' :
     [sRespTime, 'Double-click to pop out'].filter(Boolean).join(' · ');
   if (oActive?.response) {
-    renderMarkdown(eResp, oActive.response);
+    if (eResp.dataset.rendered !== oActive.response) {
+      renderMarkdown(eResp, oActive.response);
+      eResp.dataset.rendered = oActive.response;
+    }
   } else {
+    delete eResp.dataset.rendered;
     const eWait = element('p', oActive?.live && oDetail.busy ? 'Waiting for response…' : 'No response for this prompt yet.');
     eWait.className = 'empty';
     eResp.replaceChildren(eWait);
@@ -1597,47 +1610,111 @@ function renderSplitView() {
 }
 let iDetailRequest = 0;
 let iRenderedDetail = 0;
-async function detail() {
-  const id = sId;
-  if (!id) return;
-  const iRequest = ++iDetailRequest;
-  const oNew = await api('detail');
-  if (id !== sId || iRequest < iRenderedDetail) return;
-  iRenderedDetail = iRequest;
-  const openGroups = oDetail?.id === id ? [...byId('thread').querySelectorAll('.shellGroup')].map(group => group.open) : [];
-  oDetail = oNew;
-  drawUsage(usageRows);
-  byId('thread').replaceChildren();
+let bThreadRendered = false;
+let iStreamRenderTimer = 0;
+let bStreamSplitDirty = false;
+let aPendingDisplayEvents = [];
+function flushStreamRender() {
+  iStreamRenderTimer = 0;
+  const aEvents = aPendingDisplayEvents.splice(0);
+  const bSplit = isSplitView();
+  if (!bSplit && aEvents.length) {
+    // Coalesce consecutive text deltas before rendering markdown once per frame.
+    const aCoalesced = [];
+    for (const oEv of aEvents) {
+      const oPrev = aCoalesced.at(-1);
+      if (oEv.type === 'text' && oEv.bContinue && oPrev?.type === 'text') {
+        oPrev.text += oEv.text;
+      } else {
+        aCoalesced.push({ ...oEv });
+      }
+    }
+    for (const oEv of aCoalesced) {
+      display(oEv.type, oEv.text, oEv.bContinue, oEv.images, oEv.selection);
+    }
+  }
+  if (bStreamSplitDirty) {
+    bStreamSplitDirty = false;
+    if (bSplit) renderSplitView();
+  }
+}
+function scheduleStreamRender(oDisplayEvent = null, bSplit = false) {
+  if (oDisplayEvent) aPendingDisplayEvents.push(oDisplayEvent);
+  if (bSplit) bStreamSplitDirty = true;
+  if (iStreamRenderTimer) return;
+  iStreamRenderTimer = setTimeout(() => {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flushStreamRender);
+    else flushStreamRender();
+  }, 50);
+}
+function cancelStreamRender() {
+  if (iStreamRenderTimer) { clearTimeout(iStreamRenderTimer); iStreamRenderTimer = 0; }
+  bStreamSplitDirty = false;
+  aPendingDisplayEvents.length = 0;
+}
+function renderThreadFromDetail(openGroups = []) {
+  if (!oDetail) return;
+  const eThread = byId('thread');
+  const eCanvas = byId('canvas');
+  eThread.replaceChildren();
   const oTurnPromptByIdx = new Map((oDetail.turns ?? []).filter(oTurn => Number.isFinite(oTurn.userIndex) && oTurn.prompt).map(oTurn => [oTurn.userIndex, oTurn.prompt]));
   oDetail.messages.forEach((o, i) => {
     if (o.role === 'system' || (i === 1 && o.role === 'user' && /^(Skills:\n|Installed CLI notes:\n|[A-Z]:\\[^\n]+\.md\n)/i.test(o.content))) return;
     const sDisplayText = o.role === 'user' ? (oTurnPromptByIdx.get(i) ?? cleanPromptText(o.content ?? '')) : (o.content ?? '');
-    if (sDisplayText || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', sDisplayText, false, o.images, o.selection);
+    if (sDisplayText || o.images?.length) display(o.role === 'tool' ? 'result' : o.role === 'user' ? 'user' : 'text', sDisplayText, false, o.images, o.selection, false);
     for (const oCall of o.tool_calls ?? []) {
       let sArgs = oCall.function.arguments;
       try { sArgs = JSON.parse(sArgs).command ?? sArgs; } catch { /* Preserve the original tool input. */ }
-      display('command', sArgs);
+      display('command', sArgs, false, null, null, false);
     }
-    if (o.turnError) display('error', o.turnError);
+    if (o.turnError) display('error', o.turnError, false, null, null, false);
   });
-  byId('activitySummary').replaceChildren();
-  byId('activitySummary').hidden = true;
-  if (oDetail.busy) showActivity('user');
   oDetail.live.forEach(o => {
     const sLiveText = o.type === 'user' ? (o.prompt ?? oDetail.currentTurn?.prompt ?? cleanPromptText(o.text ?? '')) : o.text;
-    display(o.type, sLiveText, false, o.images, o.selection);
-    if (oDetail.busy) showActivity(o.type, sLiveText);
+    display(o.type, sLiveText, false, o.images, o.selection, false);
   });
-  if (oDetail.error && oDetail.error !== oDetail.messages.at(-1)?.turnError) display('error', oDetail.error);
-  byId('thread').querySelectorAll('.shellGroup').forEach((group, i) => { group.open = Boolean(openGroups[i]); });
+  if (oDetail.error && oDetail.error !== oDetail.messages.at(-1)?.turnError) display('error', oDetail.error, false, null, null, false);
+  eThread.querySelectorAll('.shellGroup').forEach((group, i) => { group.open = Boolean(openGroups[i]); });
+  scrollThread(eCanvas, eThread);
+  bThreadRendered = true;
+}
+async function detail() {
+  const id = sId;
+  if (!id) return;
+  const iRequest = ++iDetailRequest;
+  const oNew = await api('detail', { slim: true });
+  if (id !== sId || iRequest < iRenderedDetail) return;
+  iRenderedDetail = iRequest;
+  cancelStreamRender();
+  const bSplit = isSplitView();
+  const openGroups = !bSplit && oDetail?.id === id ? [...byId('thread').querySelectorAll('.shellGroup')].map(group => group.open) : [];
+  oDetail = oNew;
+  drawUsage(usageRows);
+  byId('activitySummary').replaceChildren();
+  byId('activitySummary').hidden = true;
+  if (oDetail.busy) {
+    showActivity('user');
+    oDetail.live.forEach(o => {
+      const sLiveText = o.type === 'user' ? (o.prompt ?? oDetail.currentTurn?.prompt ?? cleanPromptText(o.text ?? '')) : o.text;
+      showActivity(o.type, sLiveText);
+    });
+  }
+  if (bSplit) {
+    byId('thread').replaceChildren();
+    bThreadRendered = false;
+  } else {
+    renderThreadFromDetail(openGroups);
+  }
   const m = oDetail.meter;
-  const sCost = m?.estimatedUsd == null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`;
+  const sCost = m?.estimatedUsd == null ? 'cost unknown' : `${m.estimatedUsd.toFixed(6)}`;
   byId('meter').textContent = oDetail.retryAt ? `Waiting for connection · retry at ${new Date(oDetail.retryAt).toLocaleTimeString()}` :
     (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
-  renderSplitView();
-  if (isSplitView()) void refreshSplitFileStats();
+  if (bSplit) {
+    renderSplitView();
+    void refreshSplitFileStats();
+  }
 }
 async function selectChat(id, save = true) {
   await savingSelection;
@@ -1651,7 +1728,7 @@ async function selectChat(id, save = true) {
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
   if (sProject !== oChat.project) byId('terminal').hidden = true;
   closeDiff(); byId('setup').checked = false;
-  sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear();
+  cancelStreamRender(); bThreadRendered = false; sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear();
   markChatSeen(oChat);
   if (bUnreadOnly && unseenCount() === 0) {
     bUnreadOnly = false;
@@ -2349,7 +2426,13 @@ function draftButton(draft) {
     restoreSelection(draft);
     renderPicker(); checkSelectedProvider();
     byId('task').value = draft.task; byId('babysit').checked = draft.babysit;
-    restoreAttachments(draft.images, draft.files);
+    if ((draft.imageCount || draft.fileCount) && !draft.images && !draft.files) {
+      const oFullDraft = await api('draft-detail', { key: draft.key });
+      if (draftKey !== draft.key) return;
+      restoreAttachments(oFullDraft.images, oFullDraft.files);
+    } else {
+      restoreAttachments(draft.images, draft.files);
+    }
     renderScheduleButton();
     if (mailboxFolder === 'Drafts') mailbox('Drafts');
     byId('task').focus();
@@ -2536,6 +2619,7 @@ function mailbox(folder) {
   rows.sort((a, b) => (Number(aPins.has(b.id ?? b.key)) - Number(aPins.has(a.id ?? a.key))) ||
     (b.updated || b.created || 0) - (a.updated || a.created || 0));
   list.setAttribute('aria-label', folder);
+  const isArchive = folder === 'Archive';
   list.replaceChildren(...rows.map(row => {
     const sender = basename(row.project);
     const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
@@ -2546,7 +2630,7 @@ function mailbox(folder) {
     const main = isDraft ? draftButton(row) : chatButton(row);
     if (!isDraft) main.className = 'mailMain';
     const item = element('div');
-    item.className = `mailRow${flag ? ` ${flag}` : ''}`;
+    item.className = `mailRow${flag ? ` ${flag}` : ''}${isArchive ? ' archived' : ''}`;
     item.title = `${row.project}\n${subject}\n${status}`;
     item.setAttribute('aria-current', String(isDraft ? draftKey === row.key : sId === row.id));
     const avatar = projectAvatar(row.project);
@@ -2559,47 +2643,55 @@ function mailbox(folder) {
       time.textContent = date.toDateString() === new Date().toDateString() ?
         date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
-    const eStatus = element('small');
-    eStatus.className = 'mailStatus';
-    const eStatusText = element('span', status);
-    eStatusText.className = 'mailStatusText';
-    eStatus.append(providerStatusIcon(isDraft ? row : row.selection), eStatusText);
-    if (isDraft && row.runAt && !row.error) {
-      const eRunAt = element('time', scheduledTime(row.runAt));
-      eRunAt.dateTime = new Date(row.runAt).toISOString();
-      eRunAt.title = new Date(row.runAt).toLocaleString();
-      eStatusText.append(' ', eRunAt);
-      item.title += ` ${eRunAt.textContent}`;
+    const eMainTarget = isDraft ? main.querySelector('.mailMain') : main;
+    if (isArchive) {
+      const eSender = element('strong');
+      eSender.className = 'mailSender';
+      const eSenderName = element('span', sender);
+      eSenderName.className = 'mailSenderName';
+      eSender.append(providerStatusIcon(row.selection), eSenderName);
+      eMainTarget.replaceChildren(eSender, element('b', subject));
+    } else {
+      const eStatus = element('small');
+      eStatus.className = 'mailStatus';
+      const eStatusText = element('span', status);
+      eStatusText.className = 'mailStatusText';
+      eStatus.append(providerStatusIcon(isDraft ? row : row.selection), eStatusText);
+      if (isDraft && row.runAt && !row.error) {
+        const eRunAt = element('time', scheduledTime(row.runAt));
+        eRunAt.dateTime = new Date(row.runAt).toISOString();
+        eRunAt.title = new Date(row.runAt).toLocaleString();
+        eStatusText.append(' ', eRunAt);
+        item.title += ` ${eRunAt.textContent}`;
+      }
+      eMainTarget.replaceChildren(element('strong', sender), element('b', subject), eStatus);
     }
-    (isDraft ? main.querySelector('.mailMain') : main)
-      .replaceChildren(element('strong', sender), element('b', subject), eStatus);
     item.append(avatar, main, time);
     if (!isDraft) {
-      const bRestore = folder === 'Archive';
-      const action = button(bRestore ? '↩' : '🗄', async () => {
-        await api(bRestore ? 'unarchive' : 'archive', { id: row.id });
+      const action = button(isArchive ? '↩' : '🗄', async () => {
+        await api(isArchive ? 'unarchive' : 'archive', { id: row.id });
         await index();
       });
       action.className = 'mailAction';
-      action.title = bRestore ? 'Restore to Inbox' : 'Archive conversation';
-      if (bRestore && oState.hiddenProjects.includes(row.project)) {
+      action.title = isArchive ? 'Restore to Inbox' : 'Archive conversation';
+      if (isArchive && oState.hiddenProjects.includes(row.project)) {
         action.disabled = true;
         action.title = 'Start a new conversation in this project before restoring';
       }
       action.setAttribute('aria-label', action.title);
-      const pin = pinIconButton(aPins.has(row.id), 'conversation', () => {
-        toggleChatPin(row.id);
-        notice(aPins.has(row.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
-      });
       const actions = element('div');
       actions.className = 'mailActions';
-      if (bRestore) {
+      if (isArchive) {
         const remove = button('🗑', () => confirmDeleteConversation(row));
         remove.className = 'mailAction danger';
         remove.title = 'Delete archived conversation';
         remove.setAttribute('aria-label', remove.title);
-        actions.append(action, pin, remove);
+        actions.append(action, remove);
       } else {
+        const pin = pinIconButton(aPins.has(row.id), 'conversation', () => {
+          toggleChatPin(row.id);
+          notice(aPins.has(row.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
+        });
         actions.append(action, pin);
       }
       item.append(actions);
@@ -3622,6 +3714,7 @@ async function renderSettings() {
     localStorage.setItem('thinloop.splitView', String(split.checked));
     layout();
     if (split.checked) { renderSplitView(); void refreshSplitFileStats(); }
+    else if (oDetail && !bThreadRendered) renderThreadFromDetail();
   };
   const eSplit = element('label');
   eSplit.className = 'inlineCheck desktopOnly';
@@ -4092,8 +4185,10 @@ async function events() {
               renderQueue();
             }
             const sStreamText = o.type === 'user' ? (o.prompt ?? oDetail.currentTurn?.prompt ?? cleanPromptText(o.text ?? '')) : o.text;
-            display(o.type, sStreamText, o.type === 'text', o.images, o.selection); oDetail.sequence = o.sequence;
-            if (isSplitView()) { renderSplitView(); if (o.type === 'result') void refreshSplitFileStats(); }
+            oDetail.sequence = o.sequence;
+            const bSplit = isSplitView();
+            scheduleStreamRender(bSplit ? null : { type: o.type, text: sStreamText, bContinue: o.type === 'text', images: o.images, selection: o.selection }, bSplit);
+            if (bSplit && o.type === 'result') void refreshSplitFileStats();
           }
         }
       }

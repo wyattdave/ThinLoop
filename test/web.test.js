@@ -65,6 +65,7 @@ test('workbench UI boots cleanly in a real browser, shows shutdown, and toggles 
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-gpu',
+    '--window-size=1280,800',
     'about:blank'
   ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   const iDebugPort = await new Promise((resolve, reject) => {
@@ -158,6 +159,20 @@ test('workbench UI boots cleanly in a real browser, shows shutdown, and toggles 
   assert.equal(oToggle.sBefore, 'false');
   assert.equal(oToggle.sAfterOn, 'true');
   assert.equal(oToggle.sAfterOff, 'false');
+  const oLayout = await evalJs(`(() => {
+    const ePlus = document.querySelector('#new > span:first-child');
+    const eLabel = document.querySelector('#new .menuLabel');
+    const eUnread = document.getElementById('unreadFilter');
+    const oPlus = ePlus.getBoundingClientRect();
+    const oLabel = eLabel.getBoundingClientRect();
+    const oUnread = eUnread.getBoundingClientRect();
+    return {
+      labelGap: oLabel.left - oPlus.right,
+      unreadRightOfLabel: oUnread.left > oLabel.right
+    };
+  })()`);
+  assert.ok(oLayout.labelGap >= 0 && oLayout.labelGap < 24, `New conversation label should sit next to +, got gap ${oLayout.labelGap}`);
+  assert.equal(oLayout.unreadRightOfLabel, true, 'Unread button should stay on the right of New conversation');
   assert.deepEqual(aErrors, [], `Expected zero browser errors after toggling unread filter and tabs, got: ${aErrors.join('; ')}`);
 });
 
@@ -1401,4 +1416,63 @@ test('dropped non-image files attach into context via @filename and survive draf
 
   // Reject more than twelve attached files or invalid shapes.
   await call({ action: 'send', id, task: 'too many', files: Array.from({ length: 13 }, (_, n) => ({ name: `f${n}.txt`, content: 'x', encoding: 'utf8', size: 1 })) }, 400);
+});
+
+test('state strips draft attachment payloads while draft-detail returns them, and detail slims ok tool stdout unless full', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-slim-perf-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  const sBigStdout = 'x'.repeat(50_000);
+  const sPng = 'data:image/png;base64,' + Buffer.alloc(4096, 1).toString('base64');
+  let iStep = 0;
+  const provider = {
+    async *stream() {
+      if (++iStep === 1) {
+        yield { toolCall: { id: 'c1', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'echo hi', timeoutMs: 5000 }) } } };
+      } else {
+        yield { textDelta: 'Done.' };
+      }
+    }
+  };
+  const { url, server } = await startWeb({ provider, port: 0, home: sHome, cwd: sProject, model: 'fixture', updateStatus: async () => null });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const oHeaders = { Authorization: `Bearer ${oUrl.hash.slice(1)}`, 'Content-Type': 'application/json' };
+  const call = async oBody => {
+    const oRes = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers: oHeaders, body: JSON.stringify(oBody) });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+  const sRealProject = (await call({ action: 'state' })).projects[0];
+  const oDraft = await call({ action: 'draft', project: sRealProject, task: 'Check @image-1', images: [{ url: sPng, name: 'shot.png' }] });
+  const oState = await call({ action: 'state' });
+  assert.equal(oState.drafts.length, 1);
+  assert.equal(oState.drafts[0].key, oDraft.key);
+  assert.equal(oState.drafts[0].images, undefined, 'state must not embed base64 draft images');
+  assert.equal(oState.drafts[0].imageCount, 1);
+  const oFullDraft = await call({ action: 'draft-detail', key: oDraft.key });
+  assert.equal(oFullDraft.images.length, 1);
+  assert.equal(oFullDraft.images[0].url, sPng);
+
+  // Create a session with a large ok tool result and verify detail({ slim: true }) omits bulky stdout while default keeps it.
+  const { id } = await call({ action: 'send', project: sRealProject, task: 'run tool' });
+  for (let i = 0; i < 100; i++) {
+    if (!(await call({ action: 'detail', id })).busy) break;
+    await delay(20);
+  }
+  const sTranscript = path.join(sHome, 'sessions', id, 'transcript.json');
+  const aTranscript = JSON.parse(await readFile(sTranscript, 'utf8'));
+  const oToolMsg = aTranscript.find(m => m.role === 'tool');
+  assert.ok(oToolMsg, 'expected a tool message in transcript');
+  oToolMsg.content = JSON.stringify({ exitCode: 0, timedOut: false, stdout: sBigStdout, stderr: '' });
+  await writeFile(sTranscript, JSON.stringify(aTranscript, null, 2), 'utf8');
+
+  const oSlimDetail = await call({ action: 'detail', id, slim: true });
+  const oSlimTool = oSlimDetail.messages.find(m => m.role === 'tool');
+  assert.equal(oSlimTool.content, '{}', 'slim detail should omit bulky stdout for successful tool calls');
+  const oFullDetail = await call({ action: 'detail', id });
+  const oFullTool = oFullDetail.messages.find(m => m.role === 'tool');
+  assert.ok(oFullTool.content.includes(sBigStdout), 'default detail must preserve full tool output');
 });

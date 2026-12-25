@@ -168,16 +168,48 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     oChat.tokens.input += oMeter.inputTokens;
     oChat.tokens.output += oMeter.outputTokens;
   }
+  const oFileStatsCache = new Map();
   async function workspaceFileStats(sProject, oSession = null) {
+    const sCacheKey = `${sProject}:${oSession?.directory ?? ""}`;
+    const oCached = oFileStatsCache.get(sCacheKey);
+    if (oCached && Date.now() - oCached.at < 2000) return oCached.value;
+    let oResult;
     try {
-      return await workspaceAction(sProject, { action: 'file-stats' });
+      oResult = await workspaceAction(sProject, { action: 'file-stats' });
     } catch {
       if (oSession) {
-        try { return await conversationChangeStats(oSession); }
+        try { oResult = await conversationChangeStats(oSession); }
         catch { /* fall through */ }
       }
-      return { added: null, edited: null, deleted: null, rowsAdded: null, rowsDeleted: null, available: false };
+      oResult ??= { added: null, edited: null, deleted: null, rowsAdded: null, rowsDeleted: null, available: false };
     }
+    oFileStatsCache.set(sCacheKey, { at: Date.now(), value: oResult });
+    return oResult;
+  }
+  function slimDetailMessages(aMessages) {
+    return aMessages.map(oMessage => {
+      if (oMessage.role !== 'tool' || typeof oMessage.content !== 'string') return oMessage;
+      let oRes;
+      try { oRes = JSON.parse(oMessage.content); } catch { return oMessage; }
+      if (!oRes || typeof oRes !== 'object') return oMessage;
+      if (!oRes.error && !oRes.timedOut && !oRes.exitCode) {
+        return { role: 'tool', tool_call_id: oMessage.tool_call_id, content: '{}' };
+      }
+      const oErr = {};
+      if (oRes.exitCode) oErr.exitCode = oRes.exitCode;
+      if (oRes.timedOut) oErr.timedOut = true;
+      if (oRes.error) oErr.error = oRes.error;
+      else if (oRes.stderr) oErr.stderr = oRes.stderr;
+      return { role: 'tool', tool_call_id: oMessage.tool_call_id, content: JSON.stringify(oErr) };
+    });
+  }
+  function draftSummary(oDraft) {
+    const { images, files, ...oRest } = oDraft;
+    return {
+      ...oRest,
+      ...(images?.length ? { imageCount: images.length } : {}),
+      ...(files?.length ? { fileCount: files.length } : {})
+    };
   }
   function sameSelection(a, b) {
     return a?.provider === b.provider && a.model === b.model && a.effort === b.effort;
@@ -335,7 +367,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
                 }
                 appendLive(oChat, 'summary', s);
               },
-              onResult: o => appendLive(oChat, 'result', JSON.stringify(o, null, 2)),
+              onResult: o => { oFileStatsCache.clear(); appendLive(oChat, 'result', JSON.stringify(o, null, 2)); },
               onMeter: o => {
                 oTurnMeter = o;
                 oChat.meter = o;
@@ -554,6 +586,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return summary(oChat);
     }
     if (oBody.action === 'usage') return usage();
+    if (oBody.action === 'draft-detail') {
+      const oFound = drafts.find(row => row.key === oBody.key);
+      if (!oFound) throw new Error('Draft not found.');
+      return oFound;
+    }
     if (oBody.action === 'babysit' && oChat) {
       await setBabysit(oChat, Boolean(oBody.babysit));
       return summary(oChat);
@@ -566,7 +603,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { windowsNotifications: bWindowsNotifications };
     }
     if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)), projectIcons: await projectIconsMap(),
-      hiddenProjects: [...hiddenProjects], drafts, chats: [...oChats.values()].map(summary), model,
+      hiddenProjects: [...hiddenProjects], drafts: drafts.map(draftSummary), chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       windowsNotifications: bWindowsNotifications, windowsNotificationsSupported: process.platform === 'win32',
@@ -751,7 +788,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     });
     if (oBody.action === 'conversation-changes') return oChat ? conversationChanges(oChat.session, oBody.file) : [];
     if (oBody.action === 'detail' && oChat) {
-      const aMessages = oChat.base ?? await oChat.session.read();
+      const aRawMessages = oChat.base ?? await oChat.session.read();
+      const aMessages = oBody.slim ? slimDetailMessages(aRawMessages) : aRawMessages;
       const bCanRollback = await canRollbackChat(oChat);
       return { ...summary(oChat), started: oChat.started, messages: aMessages, live: oChat.live, sequence: oChat.sequence ?? 0,
         meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, tokens: oChat.tokens,
