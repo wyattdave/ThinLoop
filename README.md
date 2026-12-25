@@ -28,6 +28,43 @@ The agent's `shell` tool prefers Git Bash and automatically falls back to native
 
 thinloop checks npm for a newer version when it starts (and hourly afterwards). When one is available, a small **↑** badge appears next to the Settings button and the **Update** card at the top of Settings shows the current vs. new version with a link to [npm](https://www.npmjs.com/package/@wyattdave/thinloop) to read the release notes. A globally installed thinloop updates itself with one click (`npm install -g @wyattdave/thinloop@latest`, then restart). npx runs have nothing on disk to update: the card tells you to relaunch with `npx @wyattdave/thinloop@latest web` instead.
 
+### Updating or rolling back from the terminal
+
+If the web UI cannot be used to trigger an update (or you want to roll back to an earlier release), manage the global install from PowerShell:
+
+```powershell
+# Update to the latest version
+npm install -g @wyattdave/thinloop@latest
+
+# List published versions
+npm view @wyattdave/thinloop versions
+
+# Roll back to a specific older version (example: 0.11.7)
+npm install -g @wyattdave/thinloop@0.11.7
+```
+
+If you use a Node version manager (such as `nvm-windows`) and `where.exe thinloop` points to a different npm prefix than `npm config get prefix` (for example `%APPDATA%\npm`), pass `--prefix` so you update the copy your shortcut launches:
+
+```powershell
+npm install -g --prefix "$env:APPDATA\npm" @wyattdave/thinloop@latest
+# or roll back:
+npm install -g --prefix "$env:APPDATA\npm" @wyattdave/thinloop@0.11.7
+```
+
+To try an older version without changing your global install, run it directly with `npx`:
+
+```powershell
+npx @wyattdave/thinloop@0.11.7 web
+```
+
+If a background workbench server is still running from the previous version and the UI shutdown button is unavailable, stop it before reopening the ThinLoop shortcut (your saved conversations and drafts are preserved):
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" |
+  Where-Object { $_.CommandLine -like '*thinloop*' } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+```
+
 ## Install and launch
 
 Nothing installed? Run it straight from npm - the server opens a standalone browser window (Edge by default) without tabs or an address bar:
