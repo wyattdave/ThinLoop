@@ -22,7 +22,7 @@ test('usage metrics preserve turn attribution across model switches and keep leg
   const mixed = await createSession(project, sessions);
   const legacy = await createSession(home, sessions);
   await createSession(project, sessions); // An empty thread is not usage.
-  await mixed.recordTurn({ provider: 'copilot', model: 'first', startedAt: 100, finishedAt: 300, inputTokens: 20, outputTokens: 5, elapsedMs: 200 });
+  await mixed.recordTurn({ provider: 'copilot', model: 'first', startedAt: 100, finishedAt: 300, inputTokens: 20, outputTokens: 5, cachedInputTokens: 12, elapsedMs: 200 });
   await mixed.recordTurn({ provider: 'openai-responses', model: 'second', startedAt: 110, executionStartedAt: 310, finishedAt: 430, elapsedMs: 120 });
   await mixed.recordMeter({ inputTokens: 20, outputTokens: 5, elapsedMs: 200 }); // No double counting.
   await legacy.recordMeter({ inputTokens: 10, outputTokens: 8, elapsedMs: 45 });
@@ -44,7 +44,7 @@ test('usage metrics preserve turn attribution across model switches and keep leg
   assert.equal(rows.length, 3);
   assert.deepEqual(rows.find(row => row.model === 'first'), {
     conversation: path.basename(mixed.directory), project, provider: 'copilot', model: 'first', turns: 1,
-    inputTokens: 20, outputTokens: 5, elapsedMs: 200, created: 1, edited: 1, deleted: 0
+    inputTokens: 20, outputTokens: 5, cachedInputTokens: 12, elapsedMs: 200, created: 1, edited: 1, deleted: 0
   });
   const second = rows.find(row => row.model === 'second');
   assert.equal(second.conversation, path.basename(mixed.directory));
@@ -54,7 +54,7 @@ test('usage metrics preserve turn attribution across model switches and keep leg
   assert.equal(second.deleted, 1);
   assert.deepEqual(rows.find(row => row.provider === null), {
     conversation: path.basename(legacy.directory), project: home, provider: null, model: null, turns: 1,
-    inputTokens: 10, outputTokens: 8, elapsedMs: 45, created: 1, edited: 0, deleted: 0
+    inputTokens: 10, outputTokens: 8, cachedInputTokens: null, elapsedMs: 45, created: 1, edited: 0, deleted: 0
   });
 });
 
@@ -81,4 +81,26 @@ test('findProjectName reads PWA manifests and <link rel="manifest"> when package
   // package.json still takes precedence when both exist.
   await writeFile(path.join(pwaRoot, 'package.json'), JSON.stringify({ name: 'pkg-wins' }));
   assert.equal(await findProjectName(pwaRoot), 'pkg-wins');
+});
+
+test('usage metrics skips idle-span imported turns and turns missing active elapsedMs', async t => {
+  const { readUsageMetrics } = await import('../web/metrics.js');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-metrics-elapsed-'));
+  const sessions = path.join(home, 'sessions');
+  const project = path.join(home, 'project');
+  await mkdir(project);
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }));
+  const sess = await createSession(project, sessions);
+  // Imported turn where elapsedMs equals wall-clock finishedAt - startedAt with meter: null (idle wait).
+  await sess.recordTurn({ provider: 'copilot', model: 'imported', startedAt: 1000, finishedAt: 86_401_000, elapsedMs: 86_400_000, meter: null, inputTokens: 50, outputTokens: 10 });
+  // Legacy turn with no elapsedMs recorded at all.
+  await sess.recordTurn({ provider: 'copilot', model: 'legacy', startedAt: 1000, finishedAt: 500_000, inputTokens: 30, outputTokens: 5 });
+  // Real active turn with meter elapsedMs.
+  await sess.recordTurn({ provider: 'openai-responses', model: 'active', startedAt: 1000, finishedAt: 500_000, elapsedMs: 4200, inputTokens: 100, outputTokens: 20, cachedInputTokens: 80 });
+  const rows = await readUsageMetrics(sessions);
+  assert.equal(rows.find(r => r.model === 'imported').elapsedMs, null);
+  assert.equal(rows.find(r => r.model === 'legacy').elapsedMs, null);
+  const active = rows.find(r => r.model === 'active');
+  assert.equal(active.elapsedMs, 4200);
+  assert.equal(active.cachedInputTokens, 80);
 });

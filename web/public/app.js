@@ -675,14 +675,21 @@ function layout() {
   byId('canvas').classList.toggle('active', Boolean(sId));
   byId('canvas').classList.toggle('splitView', bSplit);
   byId('task').placeholder = !sProject ? 'Choose a project folder to start…' :
+    draftKey ? 'Edit draft · Ctrl+Enter to queue a follow-up prompt…' :
+    oDetail?.status === 'Waiting for credits' ? 'Waiting for credits · Ctrl+Enter to queue next prompt…' :
     oDetail?.busy ? 'Steer this turn, or Ctrl+Enter to queue…' : 'Ask anything about your workspace…';
   renderQueue();
 }
 // ---- Queued prompts: a compact outbox above the composer input ----
+function activeDraftRecord() {
+  return draftKey ? (oState.drafts ?? []).find(o => o.key === draftKey) ?? null : null;
+}
 function renderQueue() {
   const eBox = byId('queueBox');
+  const oActiveDraft = activeDraftRecord();
   const aSteer = oDetail?.steerPreview ?? [];
-  const aQueue = oDetail?.queuePreview ?? [];
+  const aQueue = oActiveDraft?.queuePreview?.length ? oActiveDraft.queuePreview : (oDetail?.queuePreview ?? []);
+  const bDraftQueue = Boolean(oActiveDraft?.queuePreview?.length);
   eBox.hidden = !aSteer.length && !aQueue.length;
   if (eBox.hidden) return;
   const aChildren = [];
@@ -700,15 +707,29 @@ function renderQueue() {
     }));
   }
   if (aQueue.length) {
-    const label = element('span', 'QUEUED');
+    const label = element('span', bDraftQueue ? 'QUEUED AFTER DRAFT' : 'QUEUED');
     label.className = 'eyebrow';
     label.setAttribute('aria-hidden', 'true');
     aChildren.push(label, ...aQueue.map((o, i) => {
       const row = element('div');
       row.className = 'queueRow';
       const edit = button(`${i + 1}. ${o.text}`, async () => {
-        if (byId('task').value.trim()) throw new Error('The composer already holds a message. Send or clear it first.');
-        const removed = await api('queue-drop', { queueId: o.id });
+        if (!bDraftQueue && byId('task').value.trim()) throw new Error('The composer already holds a message. Send or clear it first.');
+        const oDrop = bDraftQueue ? { draftKey, queueId: o.id } : { queueId: o.id };
+        const removed = await api('queue-drop', oDrop);
+        if (bDraftQueue) {
+          await index();
+          renderQueue();
+          const eEdit = element('textarea');
+          eEdit.rows = 4; eEdit.value = removed.prompt;
+          dialog('Edit queued prompt', eEdit, button('Re-queue', async () => {
+            await queueOnDraft(draftKey, eEdit.value, removed.images, removed.files);
+            closeDialog();
+            notice('Queued prompt updated.');
+          }));
+          eEdit.focus();
+          return;
+        }
         byId('task').value = removed.prompt;
         rememberChatInput();
         restoreAttachments(removed.images, removed.files);
@@ -718,11 +739,12 @@ function renderQueue() {
       });
       edit.type = 'button';
       edit.className = 'queueText';
-      edit.title = 'Pull this queued prompt back into the composer';
+      edit.title = bDraftQueue ? 'Edit this queued follow-up prompt' : 'Pull this queued prompt back into the composer';
       edit.setAttribute('aria-label', `Edit queued prompt ${i + 1}`);
       const cancel = button('×', async () => {
-        await api('queue-drop', { queueId: o.id });
-        await detail();
+        await api('queue-drop', bDraftQueue ? { draftKey, queueId: o.id } : { queueId: o.id });
+        if (bDraftQueue) { await index(); renderQueue(); }
+        else await detail();
         notice('Queued prompt cancelled.');
       });
       cancel.type = 'button';
@@ -1492,6 +1514,7 @@ function renderSplitView() {
   const oStats = oSplitFileStats.project === sProject && (!oSplitFileStats.id || oSplitFileStats.id === sId) ? oSplitFileStats : {};
   const iShellCalls = countShellCalls(oDetail);
   const oTok = oDetail.tokens;
+  const iTotalTokens = oTok ? (oTok.input + oTok.output) : null;
   const sTokensVal = oTok ? `${formatCompactCount(oTok.input)}/${formatCompactCount(oTok.output)}/${Number.isFinite(oTok.cached) ? formatCompactCount(oTok.cached) : '—'}` : '—';
   const sStarted = formatShortTime(oDetail.started) || '—';
   const iTimeRanMs = computeTimeRanMs(oDetail);
@@ -1500,28 +1523,41 @@ function renderSplitView() {
     ['Edited files', oStats.available ? formatCount(oStats.edited) : '—', 'edited'],
     ['Deleted files', oStats.available ? formatCount(oStats.deleted) : '—', 'deleted'],
     ['Added files', oStats.available ? formatCount(oStats.added) : '—', 'added'],
-    ['Tok in/out/⚡', sTokensVal, 'tokens'],
+    ['Rows', '', 'rows'],
     ['Prompts', formatCount(iTotal), ''],
     ['Started', sStarted, ''],
     ['Time ran', iTimeRanMs != null ? formatDuration(iTimeRanMs) : '—', ''],
-    ['Rows deleted', oStats.available ? formatCount(oStats.rowsDeleted) : '—', 'deleted'],
-    ['Rows added', oStats.available ? formatCount(oStats.rowsAdded) : '—', 'added']
+    ['Tok in/out/⚡', sTokensVal, 'tokens'],
+    ['Total tokens', iTotalTokens != null ? formatCompactCount(iTotalTokens) : '—', 'totalTokens']
   ];
   const eStats = byId('splitStats');
   eStats.replaceChildren(...aStatRows.map(([sLabel, sVal, sCls]) => {
     const eCell = element('div');
     eCell.className = `splitStat${sCls ? ` ${sCls}` : ''}`;
     const eVal = element('strong', sVal);
-    if (sCls === 'tokens' && oTok) {
-      const iTotal = oTok.input + oTok.output;
+    if (sCls === 'rows') {
+      if (oStats.available) {
+        const eDel = element('span', `-${formatCount(oStats.rowsDeleted)}`);
+        eDel.className = 'statDel';
+        const eSep = element('span', ' / ');
+        eSep.className = 'statSep';
+        const eAdd = element('span', `+${formatCount(oStats.rowsAdded)}`);
+        eAdd.className = 'statAdd';
+        eVal.append(eDel, eSep, eAdd);
+        eVal.title = `${formatCount(oStats.rowsDeleted)} rows deleted / ${formatCount(oStats.rowsAdded)} rows added`;
+      } else {
+        eVal.textContent = '—';
+        eVal.title = 'Git status unavailable for this folder';
+      }
+    } else if ((sCls === 'tokens' || sCls === 'totalTokens') && oTok) {
       const sCache = Number.isFinite(oTok.cached) ? ` / ${oTok.cached.toLocaleString()} cached (${oTok.input ? Math.round((oTok.cached / oTok.input) * 100) : 0}%)` : ' / cache n/a';
-      eVal.title = `${oTok.input.toLocaleString()} in / ${oTok.output.toLocaleString()} out${sCache} · ${iTotal.toLocaleString()} total`;
+      eVal.title = `${oTok.input.toLocaleString()} in / ${oTok.output.toLocaleString()} out${sCache} · ${iTotalTokens.toLocaleString()} total`;
     } else if (sLabel === 'Started' && Number.isFinite(oDetail.started)) {
       eVal.title = new Date(oDetail.started).toLocaleString();
     } else if (sLabel === 'Time ran' && iTimeRanMs != null) {
       eVal.title = `Active model & tool run time: ${(iTimeRanMs / 1000).toFixed(1)}s (excludes idle wait for user input)`;
       eVal.dataset.stat = 'timeRan';
-    } else if (['Edited files', 'Deleted files', 'Added files', 'Rows deleted', 'Rows added'].includes(sLabel) && !oStats.available) {
+    } else if (['Edited files', 'Deleted files', 'Added files'].includes(sLabel) && !oStats.available) {
       eVal.title = 'Git status unavailable for this folder';
     }
     eCell.append(element('small', sLabel), eVal);
@@ -2269,11 +2305,35 @@ function browsePromptHistory(oEvent) {
   return true;
 }
 
+async function queueOnDraft(sKey, sQueuedText, aImgs = [], aFiles = []) {
+  const oProfile = currentProfile();
+  const sModel = byId('model').value;
+  const oSelection = oProfile && sModel ? { provider: oProfile.id, model: sModel, effort: byId('effort').value } : {};
+  await api('draft-queue', { key: sKey, task: sQueuedText, ...oSelection,
+    ...(aImgs?.length && { images: aImgs }), ...(aFiles?.length && { files: aFiles }) });
+  await index();
+  renderQueue();
+}
+function openDraftQueueDialog() {
+  const eQueued = element('textarea');
+  eQueued.rows = 4;
+  eQueued.placeholder = 'Follow-up prompt to run after this draft…';
+  dialog('Queue prompt after draft', eQueued, button('Queue prompt', async () => {
+    const sText = eQueued.value.trim();
+    if (!sText) throw new Error('Enter a prompt first.');
+    await saveDraft(draftRunAt);
+    await queueOnDraft(draftKey, sText);
+    closeDialog();
+    notice('Prompt queued after draft.');
+  }));
+  eQueued.focus();
+}
 byId('task').onkeydown = oEvent => {
   if (interceptKeys(oEvent)) return;
   if (browsePromptHistory(oEvent)) return;
   if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
     oEvent.preventDefault();
+    if (oEvent.ctrlKey && draftKey) { openDraftQueueDialog(); return; }
     // The first prompt has no conversation to queue into: Ctrl+Enter saves it as a draft instead.
     if (oEvent.ctrlKey && !sId) queueFirstPromptDraft();
     else send(oEvent.ctrlKey).catch(o => showError(o.message));
@@ -2513,6 +2573,7 @@ function draftButton(draft) {
       restoreAttachments(draft.images, draft.files);
     }
     renderScheduleButton();
+    renderQueue();
     if (mailboxFolder === 'Drafts') mailbox('Drafts');
     byId('task').focus();
   });

@@ -278,11 +278,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     });
   }
   function draftSummary(oDraft) {
-    const { images, files, ...oRest } = oDraft;
+    const { images, files, queued, ...oRest } = oDraft;
     return {
       ...oRest,
       ...(images?.length ? { imageCount: images.length } : {}),
-      ...(files?.length ? { fileCount: files.length } : {})
+      ...(files?.length ? { fileCount: files.length } : {}),
+      ...(queued?.length ? { queued: queued.length, queuePreview: queued.map(oItem => ({ id: oItem.id, text: (oItem.prompt ?? oItem.task ?? '').split(/\r?\n/, 1)[0].slice(0, 200) })) } : {})
     };
   }
   function sameSelection(a, b) {
@@ -649,6 +650,19 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         publish({ type: 'refresh', id: oChat.id });
       }
       return summary(oChat);
+    }
+    if (oBody.action === 'queue-drop' && oBody.draftKey) {
+      let oRemoved = null;
+      await editDrafts(aRows => aRows.map(oRow => {
+        if (oRow.key !== oBody.draftKey) return oRow;
+        const aList = [...(oRow.queued ?? [])];
+        const iIndex = aList.findIndex(oItem => oItem.id === oBody.queueId);
+        if (iIndex === -1) throw new Error('Queued prompt already dispatched or removed.');
+        [oRemoved] = aList.splice(iIndex, 1);
+        return { ...oRow, queued: aList, updated: Date.now() };
+      }));
+      if (!oRemoved) throw new Error('Draft already dispatched or removed.');
+      return { prompt: oRemoved.prompt ?? oRemoved.task, images: oRemoved.images ?? [], files: oRemoved.files ?? [] };
     }
     if (oBody.action === 'queue-drop' && oChat) {
       // Queued prompts can be pulled back into the composer or cancelled before their turn starts.
@@ -1095,9 +1109,32 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         const previous = rows.find(row => row.key === oBody.key);
         if (oBody.key && !previous) throw new Error('Draft already dispatched or removed.');
         draft.created = previous?.created ?? previous?.updated ?? draft.updated;
+        if (previous?.queued?.length) draft.queued = previous.queued;
         return [...rows.filter(row => row.key !== draft.key), draft];
       });
       return draft;
+    }
+    if (oBody.action === 'draft-queue') {
+      if (!oBody.key) throw new Error('Save or select a draft first.');
+      const sQueuedTask = oBody.task?.trim();
+      if (!sQueuedTask) throw new Error('Enter a prompt first.');
+      const oSelection = registry.selection(oBody.provider, oBody.model, oBody.effort);
+      const aQueuedImages = validateImages(oBody.images);
+      const aQueuedFiles = validateFiles(oBody.files);
+      const oQueuedItem = {
+        id: randomUUID(), task: sQueuedTask, prompt: sQueuedTask, ...oSelection,
+        ...(aQueuedImages.length && { images: aQueuedImages }),
+        ...(aQueuedFiles.length && { files: aQueuedFiles }),
+        createdAt: Date.now()
+      };
+      let oUpdated = null;
+      await editDrafts(aRows => aRows.map(oRow => {
+        if (oRow.key !== oBody.key) return oRow;
+        oUpdated = { ...oRow, queued: [...(oRow.queued ?? []), oQueuedItem], updated: Date.now() };
+        return oUpdated;
+      }));
+      if (!oUpdated) throw new Error('Draft already dispatched or removed.');
+      return draftSummary(oUpdated);
     }
     if (oBody.action === 'skills-folder') {
       const { aFolders } = await managedSkillFolders(home, sProject);
@@ -1225,9 +1262,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const memory = (await readConfig(home)).memory?.[sProject];
       if (memory?.length) sTask += `\n\nProject memory:\n${memory.join('\n')}`;
     }
+    let aDraftFollowUps = [];
     function removeSentDraft(rows) {
       const row = rows.find(row => row.key === oBody.key);
       if (!row || (oBody.runAt && (row.runAt !== oBody.runAt || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
+      if (Array.isArray(row.queued) && row.queued.length) aDraftFollowUps = [...row.queued];
       return rows.filter(row => row.key !== oBody.key);
     }
     if (oChat?.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
@@ -1272,14 +1311,16 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         hiddenProjects.delete(sProject);
       });
     }
+    const bWaitingForCredits = !oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id);
+    const bQueueWhileWaiting = bWaitingForCredits && Boolean(oBody.queue);
     await rememberSelection(oChat, selection);
-    if (!oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id)) {
+    if (bWaitingForCredits && !bQueueWhileWaiting) {
       await editDrafts(rows => rows.filter(d => !(d.waiting && d.id === oChat.id)));
     }
     requireChat(oChat);
     const oUser = { content: sTask, selection, ...(aImages.length && { images: aImages }) };
     if (oChat.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
-    if (oChat.reconnect) {
+    if (oChat.reconnect && !bQueueWhileWaiting) {
       // Preserve the outstanding turn when the user sends more work during a long outage.
       oChat.queue.unshift({ ...oChat.reconnect.task, recoveryId: oChat.reconnect.id });
       oChat.reconnect = null;
@@ -1289,7 +1330,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
     else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, setup, task: sTask, userContent: oUser, ...(aFiles.length && { files: aFiles }), selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
     oChat.updated = Date.now();
-    startDrain(oChat);
+    if (!bQueueWhileWaiting) startDrain(oChat);
+    if (aDraftFollowUps.length) {
+      for (const oFollow of aDraftFollowUps) {
+        await action({ action: 'send', id: oChat.id, project: sProject, task: oFollow.task, queue: true,
+          provider: oFollow.provider, model: oFollow.model, effort: oFollow.effort,
+          ...(oFollow.images?.length && { images: oFollow.images }), ...(oFollow.files?.length && { files: oFollow.files }) });
+      }
+    }
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);
   }

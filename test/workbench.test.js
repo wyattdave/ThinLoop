@@ -168,3 +168,74 @@ test('source control detects merge conflicts, lists unfetched PRs from remote, a
   const oStatus = await call('source-control');
   assert.deepEqual(oStatus.conflicts, ['app.txt']);
 });
+
+test('prompts can be queued while waiting for credits and onto drafts/scheduled drafts', async t => {
+  const home = await mkdtemp(path.join(tmpdir(), 'thinloop-queue-wait-'));
+  let calls = 0;
+  let exhausted = true;
+  const seen = [];
+  const options = { home, cwd: home, port: 0, model: 'fixture',
+    usage: async () => [{ id: 'openai-responses', windows: [{ remaining: exhausted ? 0 : 100, reset: Date.now() + 400 }] }],
+    provider: { async *stream({ messages }) {
+      calls++;
+      const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content ?? '';
+      seen.push(lastUser);
+      if (calls === 1) throw new Error('HTTP 429 quota exceeded');
+      yield { textDelta: `Reply ${calls}` };
+    } } };
+  const service = await startWeb(options);
+  t.after(async () => {
+    service.server.closeAllConnections();
+    await new Promise(resolve => service.server.close(resolve));
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+  async function call(action, fields = {}) {
+    const url = new URL(service.url);
+    const response = await fetch(`${url.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${url.hash.slice(1)}` },
+      body: JSON.stringify({ action, project: home, ...fields }) });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  }
+
+  // 1) Queueing while waiting for credits keeps Waiting for credits active and runs queued prompt after resume.
+  const started = await call('send', { task: 'Initial prompt', babysit: true });
+  for (let i = 0; i < 40; i++) {
+    const det = await call('detail', { id: started.id });
+    if (det.status === 'Waiting for credits') break;
+    await new Promise(r => setTimeout(r, 50));
+  }
+  const queued = await call('send', { id: started.id, task: 'Queued after credits', queue: true });
+  assert.equal(queued.status, 'Waiting for credits');
+  assert.equal(queued.queued, 1);
+  assert.equal(calls, 1, 'queueing while waiting for credits must not start drain early');
+
+  exhausted = false;
+  for (let i = 0; i < 60; i++) {
+    const det = await call('detail', { id: started.id });
+    if (!det.busy && det.status === 'Completed' && calls >= 3) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.equal(calls, 3);
+  assert.match(seen[1], /Initial prompt/);
+  assert.match(seen[2], /Queued after credits/);
+
+  // 2) Queueing follow-up prompts onto a draft/scheduled draft dispatches them in order when the draft runs.
+  const draft = await call('draft', { task: 'Draft first step', runAt: Date.now() + 60_000 });
+  const withQueue = await call('draft-queue', { key: draft.key, task: 'Draft second step' });
+  assert.equal(withQueue.queued, 1);
+  assert.equal(withQueue.queuePreview[0].text, 'Draft second step');
+  // Dropping and re-adding works via queue-drop with draftKey.
+  const dropped = await call('queue-drop', { draftKey: draft.key, queueId: withQueue.queuePreview[0].id });
+  assert.equal(dropped.prompt, 'Draft second step');
+  await call('draft-queue', { key: draft.key, task: 'Draft second step final' });
+  const sentDraft = await call('send', { key: draft.key, task: 'Draft first step' });
+  for (let i = 0; i < 60; i++) {
+    const det = await call('detail', { id: sentDraft.id });
+    if (!det.busy && det.status === 'Completed' && calls >= 5) break;
+    await new Promise(r => setTimeout(r, 100));
+  }
+  assert.equal(calls, 5);
+  assert.match(seen[3], /Draft first step/);
+  assert.match(seen[4], /Draft second step final/);
+});

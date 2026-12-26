@@ -24,25 +24,31 @@ async function sessionMetrics(directory, conversation) {
     model = identifier(model);
     const key = JSON.stringify([provider, model]);
     if (!rows.has(key)) rows.set(key, { conversation, project, provider, model, turns: 0,
-      inputTokens: null, outputTokens: null, elapsedMs: null, created: 0, edited: 0, deleted: 0 });
+      inputTokens: null, outputTokens: null, cachedInputTokens: null, elapsedMs: null, created: 0, edited: 0, deleted: 0 });
     return rows.get(key);
   }
   function addTurn(row, turn) {
     row.turns++;
-    for (const field of ['inputTokens', 'outputTokens', 'elapsedMs']) {
+    for (const field of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'elapsedMs']) {
       const value = metric(turn[field]);
       if (value !== null) row[field] = (row[field] ?? 0) + value;
     }
   }
   const windows = turns.map(turn => {
     const row = turn.shell ? group(null, 'Local shell') : group(turn.provider, turn.model);
-    const elapsedMs = metric(turn.elapsedMs ?? turn.meter?.elapsedMs);
+    const rawElapsed = metric(turn.elapsedMs ?? turn.meter?.elapsedMs);
+    // Imported/legacy logs synthesize elapsedMs as wall-clock span between user turns
+    // (finishedAt - startedAt with meter === null), which includes hours/days of idle wait.
+    const isIdleSpan = turn.meter === null && rawElapsed !== null &&
+      Number.isFinite(turn.startedAt) && rawElapsed === (turn.finishedAt - turn.startedAt);
+    const elapsedMs = isIdleSpan ? null : rawElapsed;
     // Old workbench turns may have startedAt set to the time they entered the queue.
     const startedAt = turn.executionStartedAt ?? (elapsedMs > 0 && !turn.shell
       ? Math.max(turn.startedAt ?? 0, turn.finishedAt - elapsedMs) : turn.startedAt);
     addTurn(row, { inputTokens: turn.inputTokens ?? turn.meter?.inputTokens,
       outputTokens: turn.outputTokens ?? turn.meter?.outputTokens,
-      elapsedMs: elapsedMs ?? (turn.finishedAt - startedAt || null) });
+      cachedInputTokens: turn.cachedInputTokens ?? turn.meter?.cachedInputTokens,
+      elapsedMs });
     return { startedAt, finishedAt: turn.finishedAt, row };
   }).sort((a, b) => b.startedAt - a.startedAt);
   // Older sessions may only have meters. They have no reliable per-turn model attribution.

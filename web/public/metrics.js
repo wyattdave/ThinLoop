@@ -1,5 +1,5 @@
 const dimensions = [ ['provider', 'Providers'], ['model', 'Models'], ['project', 'Projects'] ];
-const measures = [ ['conversations', 'Conversations'], ['turns', 'Turns'], ['tokens', 'Total tokens'], ['inputTokens', 'Tokens in'], ['outputTokens', 'Tokens out'], ['elapsedMs', 'Run time'], ['files', 'File changes'] ];
+const measures = [ ['conversations', 'Conversations'], ['turns', 'Turns'], ['tokens', 'Total tokens'], ['inputTokens', 'Tokens in'], ['cachedInputTokens', 'Tokens cached'], ['outputTokens', 'Tokens out'], ['elapsedMs', 'Run time'], ['files', 'File changes'] ];
 const colors = ['#66ad89', '#669ddd', '#d69b55', '#b887cb', '#df8275', '#75b8bd', '#b9ac58', '#a59381'];
 const count = new Intl.NumberFormat();
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
@@ -19,7 +19,7 @@ function duration(ms) {
 }
 function summarize(rows) {
   const result = { conversations: new Set(rows.map(row => row.conversation)).size,
-    turns: 0, inputTokens: null, outputTokens: null, elapsedMs: null, created: 0, edited: 0, deleted: 0 };
+    turns: 0, inputTokens: null, outputTokens: null, cachedInputTokens: null, elapsedMs: null, created: 0, edited: 0, deleted: 0 };
   rows.forEach(row => Object.keys(result).forEach(field => {
     if (field !== 'conversations' && Number.isFinite(row[field])) result[field] = (result[field] ?? 0) + row[field];
   }));
@@ -140,7 +140,7 @@ export function usageMetricsView(rows, providers, names = {}) {
   const totals = element('dl', '', 'metrics-totals');
   const charts = element('div', '', 'metrics-charts');
   root.append(toolbar, selections, totals, charts, element('p',
-    'Conversations are counted once in the totals but can appear in more than one provider or model. Run time sums recorded turns, not idle time. File counts are recorded change events; added and created mean the same thing. Older or imported history may have missing metrics or no provider attribution.', 'metrics-footnote'));
+    'Conversations are counted once in the totals but can appear in more than one provider or model. Run time sums active agent execution only (skipping legacy/imported logs without active run time). Cached tokens are shown where reported by the provider. File counts are recorded change events; added and created mean the same thing.', 'metrics-footnote'));
   function select(dimension, value, restoreFocus) {
     const buttons = [...charts.querySelectorAll(`[data-dimension="${dimension}"]`)];
     const index = buttons.indexOf(document.activeElement);
@@ -158,8 +158,8 @@ export function usageMetricsView(rows, providers, names = {}) {
       ? [...filters].map(([dimension, value]) => `${dimension}: ${label(dimension, value)}`).join(' / ')
       : 'Click a slice or bar to filter. Click it again to clear.';
     totals.replaceChildren(...[
-      ['Conversations', 'conversations'], ['Turns', 'turns'], ['Tokens in', 'inputTokens'], ['Tokens out', 'outputTokens'],
-      ['Run time', 'elapsedMs'], ['Files added / created', 'created'], ['Files edited', 'edited'], ['Files deleted', 'deleted']
+      ['Conversations', 'conversations'], ['Turns', 'turns'], ['Tokens in', 'inputTokens'], ['Tokens cached', 'cachedInputTokens'],
+      ['Tokens out', 'outputTokens'], ['Run time', 'elapsedMs'], ['Files added / created', 'created'], ['Files edited', 'edited'], ['Files deleted', 'deleted']
     ].map(([title, field]) => {
       const tile = element('div');
       tile.append(element('dt', title), element('dd', format(stats[field], field)));
