@@ -786,3 +786,19 @@ article[data-type=error] strong{color:inherit}
 .gitActionBtn{border:1px solid var(--line);font:12px/1.3 Consolas,monospace;padding:3px 9px;background:var(--surface)}
 .gitFixBtn{border-color:var(--danger);color:var(--danger)}
 .gitFixBtn:hover:not(:disabled){background:color-mix(in srgb,var(--danger) 14%,var(--surface))}
+
+/* Local preview: compact controls above a separate app viewport. */
+.workspaceLaunch{color:var(--accent);font-weight:600}
+.localPreview{display:flex;flex-direction:column;gap:8px;min-height:100%}
+.previewControls,.previewUrlRow{display:flex;align-items:center;gap:4px}
+.previewControls{flex-wrap:wrap}
+.previewControls button,.previewUrlRow button{border:1px solid var(--line);font-size:12px;padding:5px 8px}
+.previewUrlRow input{flex:1;min-width:0;font:12px/1.5 Consolas,monospace}
+.previewState{display:flex;align-items:center;gap:7px}
+.previewState::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor}
+.previewState[data-status=running]{color:var(--accent)}
+.previewState[data-status=starting],.previewState[data-status=stopping]{color:var(--info)}
+.previewState[data-status=error]{color:var(--danger)}
+.localPreview .previewError{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px}
+.previewEmpty{margin:0;padding:24px 12px;border:1px dashed var(--line);border-radius:6px;color:var(--muted);font-size:13px;text-align:center}
+.localPreview iframe{flex:1;min-height:320px;height:auto;align-self:center;border-radius:6px}

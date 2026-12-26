@@ -111,7 +111,8 @@ oNarrow.addEventListener('change', () => {
 let sTab = 'Changes';
 let sFolder = '';
 let sFile = '';
-let sPreview = '';
+const previewAddresses = new Map();
+let updatePreview;
 let bPhone = false;
 let iPanelVersion = 0;
 let iToast;
@@ -3827,51 +3828,148 @@ document.addEventListener('keydown', oEvent => {
   }
   if (oEvent.key === 'Escape' && bSettings && !byId('dialog').open) closeSettings();
 });
-byId('workspaceMenu').onclick = () => dialog('Workspace overview',
-  ...['Files', 'Changes', 'Git'].map(s => button(s, () => showPanel(s))), button('Terminal · Ctrl J', () => terminalToggle()),
-  button('Open in Editor', async () => {
-    if (!sFile) { await showPanel('Files'); notice('Select a file, then Open in Editor.'); return; }
-    notice(await api('editor', { file: sFile })); closeDialog();
-  }),
-  button('Open Folder', async () => {
-    if (!sFile) { await showPanel('Files'); notice('Select a file or folder, then Open Folder.'); return; }
-    notice(await api('open-folder', { file: sFile })); closeDialog();
-  }));
-// Show a project HTML file in the side panel's Preview browser (sandboxed iframe on the same origin).
+byId('workspaceMenu').onclick = () => {
+  const launch = button('Launch local', async () => {
+    const project = sProject;
+    await showPanel('Preview');
+    await launchLocalPreview(project);
+  });
+  launch.className = 'workspaceLaunch';
+  launch.disabled = !sProject || !canManageServer();
+  launch.title = canManageServer() ? 'Start this workspace and open it in Preview' : 'Available in the local workbench only';
+  dialog('Workspace overview', launch,
+    ...['Files', 'Changes', 'Git'].map(s => button(s, () => showPanel(s))), button('Terminal · Ctrl J', () => terminalToggle()),
+    button('Open in Editor', async () => {
+      if (!sFile) { await showPanel('Files'); notice('Select a file, then Open in Editor.'); return; }
+      notice(await api('editor', { file: sFile })); closeDialog();
+    }),
+    button('Open Folder', async () => {
+      if (!sFile) { await showPanel('Files'); notice('Select a file or folder, then Open Folder.'); return; }
+      notice(await api('open-folder', { file: sFile })); closeDialog();
+    }));
+};
+async function launchLocalPreview(project) {
+  previewAddresses.delete(project);
+  updatePreview?.({ project, status: 'starting' });
+  try { updatePreview?.(await api('local-preview-launch', { project })); }
+  catch (error) { updatePreview?.({ project, status: 'error', error: error.message }); }
+}
 function previewBrowserButton(sFile) {
   const eOpen = button('Open in Preview browser', () => {
-    sPreview = previewUrl(sFile);
-    closeDialog();
-    showPanel('Preview');
+    previewAddresses.set(sProject, `/preview?project=${encodeURIComponent(sProject)}&file=${encodeURIComponent(sFile)}`);
+    return showPanel('Preview');
   });
   eOpen.title = 'Preview this file in the side panel';
   return eOpen;
 }
-function previewUrl(sFile) {
-  return `/preview?project=${encodeURIComponent(sProject)}&file=${encodeURIComponent(sFile)}`;
-}
-function preview(eBody) {
-  const eUrl = element('input'); eUrl.placeholder = 'http://localhost:3000'; eUrl.value = sPreview;
-  eUrl.setAttribute('aria-label', 'Local preview URL');
-  const eFrame = element('iframe');
-  eFrame.title = 'Local workspace preview'; eFrame.setAttribute('sandbox', 'allow-scripts allow-forms');
-  eFrame.classList.toggle('phone', bPhone);
-  function url() {
-    // Workspace HTML previews travel the app's own origin through /preview.
-    if (eUrl.value.startsWith('/preview?')) return new URL(eUrl.value, location.href).href;
-    const oUrl = new URL(eUrl.value);
-    if (oUrl.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(oUrl.hostname) || oUrl.port === location.port) {
-      throw new Error('Enter an HTTP localhost URL on a different port.');
-    }
-    return oUrl.href;
+function preview(eBody, version) {
+  const project = sProject;
+  const owner = canManageServer();
+  const address = element('input');
+  address.placeholder = 'http://localhost:3000';
+  address.setAttribute('aria-label', 'Local preview URL');
+  address.spellcheck = false;
+  const frame = element('iframe');
+  frame.title = 'Local workspace preview';
+  frame.classList.toggle('phone', bPhone);
+  frame.referrerPolicy = 'no-referrer';
+  let managedUrl = '';
+  let displayedUrl;
+  function resolve(value) {
+    if (value.startsWith('/preview?')) return new URL(value, location.href);
+    const url = new URL(value);
+    if (url.protocol !== 'http:' || !['localhost', '127.0.0.1'].includes(url.hostname) ||
+        url.username || url.password || Number(url.port || 80) === Number(location.port || 80)) throw new Error();
+    return url;
   }
-  function reload() { sPreview = url(); eFrame.src = sPreview; }
-  if (sPreview) eFrame.src = sPreview;
-  listen(eUrl, 'keydown', o => { if (o.key === 'Enter') reload(); });
-  const eWidth = button(bPhone ? 'Desktop width' : 'Phone width', () => {
-    bPhone = !bPhone; eFrame.classList.toggle('phone', bPhone); eWidth.textContent = bPhone ? 'Desktop width' : 'Phone width';
+  function validatedAddress() {
+    try { return resolve(address.value.trim()); }
+    catch { throw new Error('Enter an HTTP localhost URL on a different port from ThinLoop.'); }
+  }
+  function display(value, force = false) {
+    if (value === displayedUrl && !force) return;
+    displayedUrl = value;
+    address.value = value;
+    if (value) {
+      const url = resolve(value);
+      // App modules, storage and HMR need their own origin. Legacy file previews must stay opaque.
+      frame.setAttribute('sandbox', `allow-scripts allow-forms${url.origin !== location.origin ? ' allow-same-origin' : ''}`);
+      frame.src = url.href;
+    } else {
+      frame.removeAttribute('src');
+    }
+    frame.hidden = !value;
+    empty.hidden = Boolean(value);
+    width.disabled = !value;
+    open.disabled = !value;
+  }
+  function reload() {
+    const url = validatedAddress();
+    const value = url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : url.href;
+    if (value !== managedUrl) previewAddresses.set(project, value);
+    else previewAddresses.delete(project);
+    display(value, true);
+  }
+  listen(address, 'keydown', event => { if (event.key === 'Enter') reload(); });
+  listen(address, 'input', () => { open.disabled = !address.value.trim(); });
+  const width = button(bPhone ? 'Desktop width' : 'Phone width', () => {
+    bPhone = !bPhone;
+    frame.classList.toggle('phone', bPhone);
+    width.textContent = bPhone ? 'Desktop width' : 'Phone width';
   });
-  eBody.replaceChildren(eUrl, button('Reload', reload), eWidth, button('Open in browser', () => window.open(url(), '_blank', 'noopener,noreferrer')), eFrame);
+  const open = button('Open in default browser', () => {
+    const url = validatedAddress();
+    if (owner) return api('local-preview-open', { url: url.href });
+    window.open(url.href, '_blank', 'noopener,noreferrer');
+  });
+  const launch = button('Launch local', () => launchLocalPreview(project));
+  launch.className = 'workspaceLaunch';
+  const stop = button('Shutdown local', async () => {
+    stop.disabled = true;
+    try { updatePreview?.(await api('local-preview-shutdown', { project })); }
+    catch (error) { stop.disabled = false; throw error; }
+  });
+  const stateLine = element('small');
+  stateLine.className = 'previewState';
+  stateLine.setAttribute('role', 'status');
+  const logs = element('pre');
+  logs.className = 'previewError';
+  logs.hidden = true;
+  const empty = element('p', owner ? 'Launch this workspace or enter a localhost URL to preview a server you already started.' :
+    'Launch and shutdown are available in the local workbench only.');
+  empty.className = 'previewEmpty';
+  const controls = element('div');
+  controls.className = 'previewControls';
+  controls.append(launch, stop, width, open);
+  const urlRow = element('div');
+  urlRow.className = 'previewUrlRow';
+  urlRow.append(address, button('Reload', reload));
+  const layout = element('div');
+  layout.className = 'localPreview';
+  layout.append(controls, urlRow, stateLine, logs, empty, frame);
+  eBody.replaceChildren(layout);
+  const current = () => version === iPanelVersion && project === sProject;
+  // API responses and server events may arrive out of order.
+  let revision = -1;
+  updatePreview = state => {
+    if (!current() || state.project !== project || (state.revision ?? revision) < revision) return;
+    revision = state.revision ?? revision;
+    managedUrl = state.url || '';
+    launch.disabled = !owner || !project || ['starting', 'stopping'].includes(state.status);
+    stop.disabled = !owner || !['starting', 'running'].includes(state.status);
+    stateLine.dataset.status = state.status;
+    stateLine.textContent = ({ idle: 'Local server not running', starting: 'Starting local server…', stopping: 'Shutting down local server…',
+      running: `Running · ${state.label}`, error: 'Local launch failed' })[state.status];
+    logs.textContent = state.error || '';
+    logs.hidden = !state.error;
+    display(previewAddresses.get(project) ?? managedUrl);
+  };
+  updatePreview({ project, status: 'idle' });
+  if (owner && project) void refreshLocalPreview().catch(error => { if (current()) showError(error.message); });
+}
+async function refreshLocalPreview() {
+  if (sTab !== 'Preview' || byId('panel').hidden || !canManageServer() || !sProject) return;
+  updatePreview?.(await api('local-preview-status'));
 }
 let diffRequest = 0;
 function closeDiff() {
@@ -3910,7 +4008,8 @@ async function showPanel(sName, refresh = false) {
   const iVersion = ++iPanelVersion;
   const eBody = byId('panelBody');
   for (const eTab of byId('tabs').children) eTab.setAttribute('aria-current', String(eTab.textContent === sTab));
-  if (sName === 'Preview') { preview(eBody); return; }
+  if (sName === 'Preview') { preview(eBody, iVersion); return; }
+  updatePreview = undefined;
   if (sName === 'Conversation') {
     eBody.textContent = 'Loading…';
     if (!sId) {
@@ -4152,6 +4251,7 @@ async function events() {
       if (oResponse.status === 401) { location.replace('/pair'); return; }
       if (!oResponse.ok) throw new Error('Local connection unavailable.');
       await index(); await detail(); layout();
+      void refreshLocalPreview().catch(() => {});
       byId('connectionStatus').hidden = true;
       iRetry = 500;
       let sBuffer = '';
@@ -4167,6 +4267,7 @@ async function events() {
           if (!sLine.startsWith('data: ')) continue;
           const o = JSON.parse(sLine.slice(6));
           if (o.type === 'closing') { if (!bRequestedClose) showClosed(o.restart); return; }
+          if (o.type === 'local-preview') { updatePreview?.(o.state); continue; }
           if (o.type === 'toast') { showStatusToast(o); continue; }
           if (o.type === 'refresh' || o.type === 'index') {
             await index();

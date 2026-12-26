@@ -40,12 +40,18 @@ async function findHeadlessBrowser() {
   return '';
 }
 
-test('workbench UI boots cleanly in a real browser, shows shutdown, and toggles unread filter without errors', { timeout: 30000 }, async t => {
+test('workbench UI boots in a real browser, toggles unread, and launches and shuts down a static preview', { timeout: 40000 }, async t => {
   const sBrowser = await findHeadlessBrowser();
   if (!sBrowser) { t.skip('No headless Chromium/Edge browser available'); return; }
   const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-browser-boot-'));
+  const project = path.join(home, 'static app');
+  await mkdir(project);
+  await writeFile(path.join(project, 'index.html'), '<h1>Loading module</h1><script type="module" src="/app.js"></script>');
+  await writeFile(path.join(project, 'app.js'), `localStorage.setItem('preview-test', 'ok'); document.querySelector('h1').textContent = 'Static preview module loaded';`);
+  const opened = [];
   const sProfile = path.join(home, 'browser-profile');
-  const { server, url } = await startWeb({ home, cwd: home, port: 0, updateStatus: async () => null });
+  const { url, shutdown } = await startWeb({ home, cwd: project, port: 0, updateStatus: async () => null,
+    openPreviewBrowser: url => opened.push(url) });
   let oChild;
   let oSocket;
   t.after(async () => {
@@ -54,9 +60,8 @@ test('workbench UI boots cleanly in a real browser, shows shutdown, and toggles 
       oChild.kill();
       await Promise.race([once(oChild, 'exit'), delay(3000)]);
     }
-    server.closeAllConnections();
-    if (server.listening) await new Promise(resolve => server.close(resolve));
-    await rm(home, { recursive: true, force: true });
+    await shutdown();
+    await rm(home, { recursive: true, force: true, maxRetries: 4 });
   });
   oChild = spawn(sBrowser, [
     '--headless=new',
@@ -174,6 +179,37 @@ test('workbench UI boots cleanly in a real browser, shows shutdown, and toggles 
   assert.ok(oLayout.labelGap >= 0 && oLayout.labelGap < 24, `New conversation label should sit next to +, got gap ${oLayout.labelGap}`);
   assert.equal(oLayout.unreadRightOfLabel, true, 'Unread button should stay on the right of New conversation');
   assert.deepEqual(aErrors, [], `Expected zero browser errors after toggling unread filter and tabs, got: ${aErrors.join('; ')}`);
+  async function until(check) {
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const value = await check();
+      if (value) return value;
+      await delay(100);
+    }
+    assert.fail('Timed out waiting for preview UI');
+  }
+  const click = (label, area = '#panelBody') => evalJs(`(() => {
+    const control = [...document.querySelectorAll(${JSON.stringify(area + ' button')})].find(button => button.textContent === ${JSON.stringify(label)});
+    if (!control || control.disabled) return false;
+    control.click();
+    return true;
+  })()`);
+  await evalJs(`document.getElementById('workspaceMenu').click()`);
+  assert.equal(await click('Launch local', '#dialogBody'), true);
+  const previewURL = await until(() => evalJs(`document.querySelector('#panelBody iframe')?.getAttribute('src')`));
+  assert.match(previewURL, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  const previewFrame = await until(async () => (await cdp('Page.getFrameTree')).frameTree.childFrames?.find(item => item.frame.url === previewURL)?.frame);
+  const isolated = await cdp('Page.createIsolatedWorld', { frameId: previewFrame.id, worldName: 'preview-check' });
+  await until(async () => (await cdp('Runtime.evaluate', { contextId: isolated.executionContextId,
+    expression: `document.querySelector('h1')?.textContent === 'Static preview module loaded'`, returnByValue: true })).result.value);
+  assert.equal(await click('Open in default browser'), true);
+  await until(() => opened.includes(previewURL));
+  assert.equal(await click('Shutdown local'), true);
+  await until(() => evalJs(`document.querySelector('.previewState')?.dataset.status === 'idle' && document.querySelector('#panelBody iframe').hidden`));
+  await assert.rejects(fetch(previewURL));
+  assert.equal(await click('Launch local'), true);
+  const relaunchedURL = await until(() => evalJs(`document.querySelector('#panelBody iframe')?.getAttribute('src')`));
+  assert.ok(relaunchedURL);
+  assert.deepEqual(aErrors, [], 'The preview controls should not cause browser errors');
 });
 
 for (const action of ['restart-app', 'shutdown-app']) {

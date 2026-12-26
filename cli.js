@@ -169,7 +169,21 @@ async function main() {
     // Installed shortcuts from older releases pass --stop-when-closed. A
     // suspended app window is indistinguishable from a closed one over HTTP.
     const bShortcut = !values['no-open'] && (values.workbench || values['stop-when-closed']);
-    const start = () => startWeb({ registry, prices: oPrices, model: selection.model, stopWhenClosed: !bShortcut && values['stop-when-closed'], lan: values.lan, restart });
+    const start = async () => {
+      const workbench = await startWeb({ registry, prices: oPrices, model: selection.model,
+        stopWhenClosed: !bShortcut && values['stop-when-closed'], lan: values.lan, restart });
+      const shutdown = signal => {
+        const status = signal === 'SIGINT' ? 130 : 143;
+        void workbench.shutdown().finally(() => process.exit(status));
+      };
+      process.once('SIGINT', shutdown);
+      process.once('SIGTERM', shutdown);
+      workbench.server.once('close', () => {
+        process.off('SIGINT', shutdown);
+        process.off('SIGTERM', shutdown);
+      });
+      return workbench;
+    };
     if (bShortcut) {
       return launchWorkbench(harnessHome, start, openAppWindow, browser);
     }

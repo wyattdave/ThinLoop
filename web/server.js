@@ -11,6 +11,7 @@ import { usageReader } from '../providers/usage.js';
 import { runShell } from '../tools/shell.js';
 import { resolveShell } from '../tools/shell-backend.js';
 import { terminalServer } from './terminal.js';
+import { localPreviews, localPreviewUrl, openDefaultBrowser } from './local-preview.js';
 import { installGitBash } from '../tools/setup-gitbash.js';
 import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from './update.js';
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
@@ -49,7 +50,7 @@ export function replyNeedsInput(sReply) {
   return /\b(?:please confirm|confirm (?:that )?(?:you|if|whether|before)|let me know (?:if|when|once|whether|how|which|what|before)|would you like|do you want|shall i|should i|can i proceed|may i proceed|ready (?:for me )?to proceed|awaiting your (?:confirmation|approval|input|reply|response)|waiting for your (?:confirmation|approval|input|reply|response)|before i (?:proceed|continue|run|apply|patch|delete|deploy|update|make|modify|execute)[^.?!]{0,120}:)/i.test(sClosing);
 }
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart, externalRoots = null }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -83,14 +84,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         scheduleShutdown(8000);
         return;
       }
-      stopTerminals();
-      oServer.close();
-      oServer.closeAllConnections();
+      void shutdown();
     }, iDelay);
     oIdleTimer.unref();
   }
   const oLogins = new Map();
   const oTerminals = terminalServer(aProjects);
+  const oLocalPreviews = localPreviews({ workbenchPort: () => oServer.address().port,
+    onChange: state => publish({ type: 'local-preview', state }, true) });
   let drafts = oConfig.drafts ?? [];
   const archived = new Set(oConfig.archived ?? []);
   const hiddenProjects = new Set(oConfig.hiddenProjects ?? []);
@@ -127,10 +128,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     });
   }
   let bChoosingFolder = false;
-  function publish(oEvent) {
+  function publish(oEvent, bOwnerOnly = false) {
     const sPayload = `data: ${JSON.stringify(oEvent)}\n\n`;
     for (const oClient of [...oClients]) {
       if (oClient.destroyed || oClient.writableEnded) { oClients.delete(oClient); continue; }
+      if (bOwnerOnly && !oClient.workbenchOwner) continue;
       try { oClient.write(sPayload); }
       catch { oClients.delete(oClient); }
     }
@@ -1212,12 +1214,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (device) oLan.track(socket, device);
     oTerminals.handleUpgrade(req, socket, head, ws => oTerminals.emit('connection', ws));
   }
-  function stopTerminals() {
-    for (const client of oTerminals.clients) client.terminate();
+  let oShutdown;
+  function shutdown() {
+    bClosing = true;
+    clearTimeout(oIdleTimer);
+    return oShutdown ??= (async () => {
+      for (const client of oTerminals.clients) client.terminate();
+      await oLocalPreviews.close();
+      const closed = new Promise(resolve => oServer.close(resolve));
+      oServer.closeAllConnections();
+      await closed;
+    })();
   }
   async function handleRequest(req, res) {
     const bLocal = req.socket.server === oServer && ['127.0.0.1', '::1'].includes(req.socket.remoteAddress);
     const sHost = bLocal ? `127.0.0.1:${req.socket.localPort}` : oLan.host;
+    const bOwner = bLocal && req.headers.authorization === `Bearer ${sToken}`;
     // The pairing page may be opened from a QR app whose sandboxed context posts Origin: null;
     // that origin is only ever accepted on /pair, never on the app or API.
     if (!sHost || req.headers.host !== sHost ||
@@ -1269,7 +1281,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         try {
           const sPath = await realpath(path.resolve(sRoot, oQuery.get('file') ?? ''));
           if (!containsPath(sRoot, sPath) || !/\.(?:html?|svg)$/i.test(sPath)) { res.writeHead(404).end(); return; }
-          res.setHeader('Content-Security-Policy', "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src * data: blob:; font-src * data:; media-src *; connect-src *; frame-ancestors 'self'; object-src 'none'; base-uri 'none'");
+          res.setHeader('Content-Security-Policy', "sandbox allow-scripts allow-forms; default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; style-src 'self' 'unsafe-inline' data:; img-src * data: blob:; font-src * data:; media-src *; connect-src *; frame-ancestors 'self'; object-src 'none'; base-uri 'none'");
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(await readFile(sPath));
         } catch { res.writeHead(404).end(); }
         return;
@@ -1277,9 +1289,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       // Reject browser-form and cross-origin API calls even on trusted loopback.
       if (req.headers['sec-fetch-site'] === 'cross-site' || (req.method === 'POST' &&
           req.headers['content-type']?.split(';')[0] !== 'application/json' &&
-          !(bLocal && req.headers.authorization === `Bearer ${sToken}`))) { res.writeHead(403).end(); return; }
+          !bOwner)) { res.writeHead(403).end(); return; }
       if (req.url === '/events' && req.method === 'GET') {
         if (!bLocal) oLan.track(res, deviceId);
+        res.workbenchOwner = bOwner;
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write(': connected\n\n'); oClients.add(res);
         clearTimeout(oIdleTimer);
@@ -1301,20 +1314,35 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const oBody = JSON.parse(Buffer.concat(aChunks).toString());
       if (bClosing) throw new Error('Thinloop is closing.');
       if (['restart-app', 'shutdown-app'].includes(oBody.action)) {
-        if (!bLocal || req.headers.authorization !== `Bearer ${sToken}`) { res.writeHead(403).end(); return; }
+        if (!bOwner) { res.writeHead(403).end(); return; }
         if (isWorking()) throw new Error('Thinloop is busy. Finish or stop active work and try again.');
         const bRestart = oBody.action === 'restart-app';
         if (bRestart && !restart) throw new Error('Restart is unavailable for this launcher.');
         bClosing = true;
         clearTimeout(oIdleTimer);
-        const close = () => {
-          stopTerminals();
-          oServer.close(() => { if (bRestart) restart(); });
-          oServer.closeAllConnections();
-        };
-        res.once('close', close);
+        res.once('close', () => { void shutdown().then(() => { if (bRestart) restart(); }); });
         publish({ type: 'closing', restart: bRestart });
         res.writeHead(200, { 'Content-Type': 'application/json' }).end('{}');
+        return;
+      }
+      if (typeof oBody.action === 'string' && oBody.action.startsWith('local-preview-')) {
+        if (!bOwner) { res.writeHead(403).end(); return; }
+        const project = oBody.project;
+        let result;
+        if (oBody.action === 'local-preview-open') {
+          const filePrefix = `http://${sHost}/preview?`;
+          const preview = typeof oBody.url === 'string' && oBody.url.startsWith(filePrefix)
+            ? new URL(oBody.url).href : localPreviewUrl(oBody.url, req.socket.localPort);
+          await openPreviewBrowser(preview);
+          result = { opened: true };
+        } else {
+          if (!aProjects.includes(project)) throw new Error('Choose an available project.');
+          if (oBody.action === 'local-preview-launch') result = oLocalPreviews.launch(project);
+          else if (oBody.action === 'local-preview-shutdown') result = await oLocalPreviews.stop(project);
+          else if (oBody.action === 'local-preview-status') result = oLocalPreviews.status(project);
+          else throw new Error('Unknown local preview action.');
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result));
         return;
       }
       const bManage = typeof oBody.action === 'string' && oBody.action.startsWith('lan-');
@@ -1408,6 +1436,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   heartbeat.unref();
   oUpdateTimer.unref();
   oServer.once('close', () => {
+    void oLocalPreviews.close();
     oLan.close();
     clearInterval(timer);
     clearInterval(oUpdateTimer);
@@ -1421,5 +1450,5 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   // A hidden launch may fail to open a browser; don't leave an orphan server.
   if (stopWhenClosed) scheduleShutdown(60000);
   const url = `http://127.0.0.1:${oServer.address().port}/#${sToken}`;
-  return { url, server: oServer, lanUrl: oLan.status().url };
+  return { url, server: oServer, lanUrl: oLan.status().url, shutdown };
 }
