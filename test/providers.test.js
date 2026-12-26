@@ -21,7 +21,7 @@ test('Codex maps transcript, tool calls and usage across Responses SSE', async t
       { type: 'response.reasoning_summary_text.delta', delta: 'Checking the workspace.' },
       { type: 'response.output_text.delta', delta: 'hello' },
       { type: 'response.output_item.done', item: { type: 'function_call', name: 'shell', arguments: '{}', call_id: 'second' } },
-      { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 9 } } }
+      { type: 'response.completed', response: { usage: { input_tokens: 12, output_tokens: 9, input_tokens_details: { cached_tokens: 8 } } } }
     ];
     return new Response(aEvents.map(o => `data: ${JSON.stringify(o)}\n\n`).join(''));
   });
@@ -34,7 +34,7 @@ test('Codex maps transcript, tool calls and usage across Responses SSE', async t
   assert.deepEqual(aEvents.shift(), { summaryDelta: 'Checking the workspace.' });
   assert.equal(aEvents[0].textDelta, 'hello');
   assert.equal(aEvents[1].toolCall.id, 'second');
-  assert.deepEqual(aEvents[2].usage, { prompt_tokens: 12, completion_tokens: 9 });
+  assert.deepEqual(aEvents[2].usage, { prompt_tokens: 12, completion_tokens: 9, cached_tokens: 8 });
 });
 
 test('Copilot rejects nonlocal endpoints before fetch', async () => {

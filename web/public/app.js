@@ -1,4 +1,5 @@
 import { showTerminal } from '/terminal.js';
+import { usageMetricsView } from '/metrics.js';
 const byId = s => document.getElementById(s);
 const sToken = location.hash.slice(1) || sessionStorage.getItem('thinloop.key');
 if (location.hash) {
@@ -6,7 +7,7 @@ if (location.hash) {
   history.replaceState(null, '', location.pathname);
 }
 const aEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
-let oState = { chats: [], projects: [], projectIcons: {}, hiddenProjects: [], providers: [] };
+let oState = { chats: [], projects: [], projectIcons: {}, projectNames: {}, hiddenProjects: [], providers: [] };
 let sProject = '';
 let sId = '';
 let draftKey = '';
@@ -152,10 +153,39 @@ let iHistoryIndex = -1; // -1 = not browsing; otherwise an index into aPromptHis
 const oScheme = matchMedia('(prefers-color-scheme: light)');
 const oPicker = readStoredJson('thinloop.picker', {});
 oPicker.models ??= {};
-oPicker.hidden ??= {};
+let legacyHiddenModels = oPicker.hidden;
+delete oPicker.hidden;
 oPicker.selected ??= {};
 oPicker.effort ??= {};
-function savePicker() { localStorage.setItem('thinloop.picker', JSON.stringify(oPicker)); }
+function savePicker() {
+  localStorage.setItem('thinloop.picker', JSON.stringify(legacyHiddenModels ? { ...oPicker, hidden: legacyHiddenModels } : oPicker));
+}
+let modelVisibilityImport;
+function importModelVisibility(state) {
+  if (!legacyHiddenModels) return;
+  if (modelVisibilityImport) return modelVisibilityImport;
+  const legacy = Object.fromEntries(state.providers.filter(({ id }) =>
+    !Object.hasOwn(state.hiddenModels, id) && Array.isArray(legacyHiddenModels[id]))
+    .map(({ id }) => [id, legacyHiddenModels[id].filter(model =>
+      typeof model === 'string' && model.length <= 256 && model.trim() && !/[\r\n]/.test(model))]));
+  if (!Object.keys(legacy).length) return;
+  modelVisibilityImport = api('model-visibility', { mode: 'import', legacy }).then(() => true)
+    .catch(() => false).finally(() => { modelVisibilityImport = null; });
+  return modelVisibilityImport;
+}
+function hiddenModelIds(provider) {
+  return oState.hiddenModels?.[provider] ?? (Array.isArray(legacyHiddenModels?.[provider]) ? legacyHiddenModels[provider] : []);
+}
+function syncModelVisibility() {
+  const list = byId('modelChoices');
+  if (!list) return;
+  const hidden = new Set(hiddenModelIds(list.dataset.provider));
+  list.querySelectorAll('input[data-model]:enabled').forEach(check => { check.checked = !hidden.has(check.dataset.model); });
+}
+async function saveModelVisibility(provider, mode, fields = {}) {
+  await api('model-visibility', { provider, mode, ...fields });
+  await index();
+}
 
 function theme() {
   const sChoice = localStorage.getItem('thinloop.theme') || 'dark';
@@ -224,7 +254,7 @@ function showStatusToast(oEvent) {
   eBadge.className = 'toastBadge';
   eHead.append(eBadge);
   if (oEvent.project) {
-    const eProj = element('span', `· ${basename(oEvent.project)}`);
+    const eProj = element('span', `· ${projectName(oEvent.project)}`);
     eProj.className = 'toastProject';
     eHead.append(eProj);
   }
@@ -293,7 +323,7 @@ byId('closeDialog').onclick = closeDialog;
 async function api(action, oFields = {}) {
   const oResponse = await fetch('/api', { method: 'POST', headers: {
     ...(sToken && { Authorization: `Bearer ${sToken}` }), 'Content-Type': 'application/json'
-  }, signal: ['state', 'detail', 'selection', 'send', 'stop', 'queue-drop', 'draft', 'discard-draft'].includes(action) ? AbortSignal.timeout(20000) : undefined,
+  }, signal: ['state', 'detail', 'selection', 'send', 'stop', 'queue-drop', 'draft', 'discard-draft', 'model-visibility'].includes(action) ? AbortSignal.timeout(20000) : undefined,
     body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
   if (oResponse.status === 401) { location.replace('/pair'); throw new Error('Device pairing required.'); }
   if (oResponse.status === 403) throw new Error('This request is not allowed from this window.');
@@ -313,6 +343,7 @@ function copyIconButton(sText, sLabel = 'Copy code') {
   return eCopy;
 }
 const basename = sPath => sPath.split(/[\\/]/).filter(Boolean).at(-1) || sPath;
+const projectName = folder => oState.projectNames?.[folder] || basename(folder);
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function fuzzyScore(sText, sNeedle) {
   // Case-insensitive subsequence score: 0 = no match; exact-prefix scores highest,
@@ -419,7 +450,8 @@ function renderPicker() {
   }
   eProvider.replaceChildren(...oState.providers.map(o => new Option(o.label, o.id)));
   eProvider.value = oProfile.id;
-  const aVisible = modelIds(oProfile).filter(s => !oPicker.hidden[oProfile.id]?.includes(s));
+  const hidden = new Set(hiddenModelIds(oProfile.id));
+  const aVisible = modelIds(oProfile).filter(s => !hidden.has(s));
   // A saved conversation may use a custom model or one not yet discovered after restart.
   const saved = draftKey ? oState.drafts?.find(d => d.key === draftKey) : oState.chats.find(c => c.id === sId)?.selection;
   if (saved?.provider === oProfile.id && saved.model === oPicker.selected[oProfile.id] && !aVisible.includes(saved.model)) aVisible.push(saved.model);
@@ -509,7 +541,7 @@ function confirmHideProject(sFolder) {
       notice('Project hidden and conversations archived.');
     } finally { eHide.disabled = false; }
   });
-  dialog(`Hide ${basename(sFolder)}?`, element('p',
+  dialog(`Hide ${projectName(sFolder)}?`, element('p',
     'This archives every conversation in this project. To bring it back, add its folder via Choose project… and send a message in a new conversation.'), eHide);
 }
 function renderIndex() {
@@ -541,12 +573,12 @@ function renderIndex() {
     const title = element('summary');
     title.className = 'projectSummary';
     title.title = s;
-    const name = element('span', basename(s));
+    const name = element('span', projectName(s));
     name.className = 'projectName';
     const add = button('+', () => reset(s));
     add.className = 'projectNew';
-    add.title = `New conversation in ${basename(s)}`;
-    add.setAttribute('aria-label', `New conversation in ${basename(s)}`);
+    add.title = `New conversation in ${projectName(s)}`;
+    add.setAttribute('aria-label', `New conversation in ${projectName(s)}`);
     add.addEventListener('click', oEvent => { oEvent.preventDefault(); oEvent.stopPropagation(); });
     title.append(name, add);
     group.ontoggle = () => { if (group.isConnected) group.open ? closedProjects.delete(s) : closedProjects.add(s); };
@@ -567,11 +599,11 @@ function renderIndex() {
   renderSearchProject();
   byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
   const eProjectPath = byId('projectPath');
-  eProjectPath.textContent = sProject || 'Choose project…';
+  eProjectPath.textContent = sProject ? projectName(sProject) : 'Choose project…';
   byId('project').title = sProject ? `Project: ${sProject} (click to change)` : 'Choose project…';
   byId('settings').setAttribute('aria-current', String(bSettings));
   renderPicker();
-  if (!bSettings) setCrumb([basename(sProject), oState.chats.find(o => o.id === sId)?.title || 'New conversation'].filter(Boolean).join('  /  '));
+  if (!bSettings) setCrumb([projectName(sProject), oState.chats.find(o => o.id === sId)?.title || 'New conversation'].filter(Boolean).join('  /  '));
 }
 function setCrumb(sText) {
   const eCrumb = byId('crumb');
@@ -581,12 +613,23 @@ let iStateRequest = 0;
 let iRenderedState = 0;
 async function index() {
   const iRequest = ++iStateRequest;
-  const state = await api('state');
+  let state = await api('state');
+  if (state.hiddenModels && legacyHiddenModels) {
+    if (await importModelVisibility(state)) state = await api('state');
+    // Only discard a legacy entry after the server confirms it has a preference.
+    if (iRequest >= iRenderedState) {
+      legacyHiddenModels = Object.fromEntries(Object.entries(legacyHiddenModels)
+        .filter(([id]) => !Object.hasOwn(state.hiddenModels, id)));
+      if (!Object.keys(legacyHiddenModels).length) legacyHiddenModels = null;
+      try { savePicker(); } catch { /* server settings are already saved */ }
+    }
+  }
   if (iRequest < iRenderedState) return;
   iRenderedState = iRequest;
   const bUpdateChanged = oState.installedVersion !== state.installedVersion || oState.update?.latest !== state.update?.latest ||
     oState.update?.upToDate !== state.update?.upToDate;
   oState = state;
+  syncModelVisibility();
   if (bSettings && bUpdateChanged && !bInstallingUpdate) renderUpdateCard();
   if (sId && !oState.chats.some(o => o.id === sId)) await reset(sProject, false);
   if (!bSeenInitialized) {
@@ -982,6 +1025,12 @@ function formatShortTime(iMs) {
 function formatCount(iValue) {
   if (!Number.isFinite(iValue)) return '—';
   return iValue.toLocaleString();
+}
+function formatCompactCount(iValue) {
+  if (!Number.isFinite(iValue)) return '—';
+  if (iValue < 1000) return String(Math.round(iValue));
+  if (iValue < 1e6) return `${(iValue / 1e3).toFixed(iValue < 10000 ? 1 : 0).replace(/\.0$/, '')}k`;
+  return `${(iValue / 1e6).toFixed(iValue < 10e6 ? 1 : 0).replace(/\.0$/, '')}M`;
 }
 function formatDuration(iMs) {
   if (!Number.isFinite(iMs) || iMs < 0) return '—';
@@ -1442,7 +1491,8 @@ function renderSplitView() {
   // Right column top: totals card
   const oStats = oSplitFileStats.project === sProject && (!oSplitFileStats.id || oSplitFileStats.id === sId) ? oSplitFileStats : {};
   const iShellCalls = countShellCalls(oDetail);
-  const iTotalTokens = oDetail.tokens ? (oDetail.tokens.input + oDetail.tokens.output) : null;
+  const oTok = oDetail.tokens;
+  const sTokensVal = oTok ? `${formatCompactCount(oTok.input)}/${formatCompactCount(oTok.output)}/${Number.isFinite(oTok.cached) ? formatCompactCount(oTok.cached) : '—'}` : '—';
   const sStarted = formatShortTime(oDetail.started) || '—';
   const iTimeRanMs = computeTimeRanMs(oDetail);
   const aStatRows = [
@@ -1450,7 +1500,7 @@ function renderSplitView() {
     ['Edited files', oStats.available ? formatCount(oStats.edited) : '—', 'edited'],
     ['Deleted files', oStats.available ? formatCount(oStats.deleted) : '—', 'deleted'],
     ['Added files', oStats.available ? formatCount(oStats.added) : '—', 'added'],
-    ['Tokens', iTotalTokens != null ? formatCount(iTotalTokens) : '—', ''],
+    ['Tok in/out/⚡', sTokensVal, 'tokens'],
     ['Prompts', formatCount(iTotal), ''],
     ['Started', sStarted, ''],
     ['Time ran', iTimeRanMs != null ? formatDuration(iTimeRanMs) : '—', ''],
@@ -1462,8 +1512,10 @@ function renderSplitView() {
     const eCell = element('div');
     eCell.className = `splitStat${sCls ? ` ${sCls}` : ''}`;
     const eVal = element('strong', sVal);
-    if (sLabel === 'Tokens' && oDetail.tokens) {
-      eVal.title = `${oDetail.tokens.input.toLocaleString()} in / ${oDetail.tokens.output.toLocaleString()} out`;
+    if (sCls === 'tokens' && oTok) {
+      const iTotal = oTok.input + oTok.output;
+      const sCache = Number.isFinite(oTok.cached) ? ` / ${oTok.cached.toLocaleString()} cached (${oTok.input ? Math.round((oTok.cached / oTok.input) * 100) : 0}%)` : ' / cache n/a';
+      eVal.title = `${oTok.input.toLocaleString()} in / ${oTok.output.toLocaleString()} out${sCache} · ${iTotal.toLocaleString()} total`;
     } else if (sLabel === 'Started' && Number.isFinite(oDetail.started)) {
       eVal.title = new Date(oDetail.started).toLocaleString();
     } else if (sLabel === 'Time ran' && iTimeRanMs != null) {
@@ -1710,7 +1762,7 @@ async function detail() {
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `${m.estimatedUsd.toFixed(6)}`;
   byId('meter').textContent = oDetail.retryAt ? `Waiting for connection · retry at ${new Date(oDetail.retryAt).toLocaleTimeString()}` :
     (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
-    m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
+    m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in${Number.isFinite(m.cachedInputTokens) ? ` (${m.cachedInputTokens} cached)` : ''} / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
   if (bSplit) {
     renderSplitView();
@@ -2344,18 +2396,18 @@ async function chooseFolder(purpose, eTrigger = byId('project')) {
   try { return await api('choose-folder', { purpose }); }
   finally { eTrigger.disabled = false; eText.textContent = sLabel; }
 }
-listen(byId('project'), 'click', () => {
-  const aItems = oState.projects.map(s => {
-    const eOption = button('', async () => {
-      closeDialog();
-      await switchProjectPreservingDraft(s);
-    });
-    eOption.className = 'projectOption';
-    eOption.setAttribute('aria-current', String(s === sProject));
-    eOption.title = s;
-    eOption.append(element('strong', basename(s)), element('small', s));
-    return eOption;
+function projectOptionButton(sFolder) {
+  const eOption = button('', async () => {
+    closeDialog();
+    await switchProjectPreservingDraft(sFolder);
   });
+  eOption.className = 'projectOption';
+  eOption.setAttribute('aria-current', String(sFolder === sProject));
+  eOption.title = sFolder;
+  eOption.append(element('strong', projectName(sFolder)), element('small', sFolder));
+  return eOption;
+}
+function addProjectButton() {
   const eAdd = button('+ Add new project…', async () => {
     const { project } = await chooseFolder(undefined, eAdd);
     if (!project) return;
@@ -2364,12 +2416,38 @@ listen(byId('project'), 'click', () => {
     await switchProjectPreservingDraft(project);
   });
   eAdd.className = 'projectOption projectAdd';
-  const aBody = aItems.length ? [...aItems, eAdd] : [
-    Object.assign(element('p', 'No projects in Thinloop yet.'), { className: 'empty' }),
-    eAdd
-  ];
-  dialog('Choose project', ...aBody);
-});
+  return eAdd;
+}
+function projectMatches(sFolder, sQuery) {
+  if (!sQuery) return true;
+  return projectName(sFolder).toLowerCase().includes(sQuery) || sFolder.toLowerCase().includes(sQuery);
+}
+function openProjectDialog() {
+  const eFilter = input('search');
+  eFilter.placeholder = 'Filter by name or folder…';
+  eFilter.setAttribute('aria-label', 'Filter projects by name or folder');
+  eFilter.className = 'projectFilter';
+  const eList = element('div');
+  eList.className = 'projectList';
+  const eAdd = addProjectButton();
+  function renderProjectOptions() {
+    const sQuery = eFilter.value.trim().toLowerCase();
+    const aItems = oState.projects.filter(s => projectMatches(s, sQuery)).map(projectOptionButton);
+    if (!oState.projects.length) {
+      eList.replaceChildren(
+        Object.assign(element('p', 'No projects in Thinloop yet.'), { className: 'empty' }), eAdd);
+      return;
+    }
+    eList.replaceChildren(...(aItems.length ? aItems : [
+      Object.assign(element('p', 'No projects match that filter.'), { className: 'empty' })
+    ]), eAdd);
+  }
+  eFilter.oninput = renderProjectOptions;
+  renderProjectOptions();
+  dialog('Choose project', eFilter, eList);
+  eFilter.focus();
+}
+listen(byId('project'), 'click', openProjectDialog);
 let oSavingDraft;
 async function saveDraft(runAt = null) {
   if (bSending) throw new Error('Wait for the message to finish sending.');
@@ -2469,7 +2547,7 @@ function layoutSidebar() {
 }
 function renderSearchProject() {
   const eSelect = byId('searchProject');
-  eSelect.replaceChildren(new Option('All projects', ''), ...oState.projects.map(s => new Option(basename(s), s)));
+  eSelect.replaceChildren(new Option('All projects', ''), ...oState.projects.map(s => new Option(projectName(s), s)));
   if (![...eSelect.options].some(o => o.value === sSearchProject)) sSearchProject = '';
   eSelect.value = sSearchProject;
 }
@@ -2489,7 +2567,7 @@ async function runSearch() {
     eRow.className = 'searchRow';
     eRow.title = `${oMatch.project}\n${oMatch.snippet}`;
     eRow.setAttribute('aria-current', String(oMatch.id === sId));
-    eRow.append(element('strong', basename(oMatch.project)), element('b', oMatch.title), element('small', oMatch.snippet));
+    eRow.append(element('strong', projectName(oMatch.project)), element('b', oMatch.title), element('small', oMatch.snippet));
     return eRow;
   }));
   if (!matches.length) eResults.append(Object.assign(element('p', 'No matching conversations.'), { className: 'empty' }));
@@ -2578,7 +2656,7 @@ function projectFallbackSvg(sProjectPath) {
 function projectAvatar(sProjectPath) {
   const eAvatar = element('span');
   eAvatar.className = 'mailAvatar';
-  const sName = basename(sProjectPath) || 'Project';
+  const sName = projectName(sProjectPath) || 'Project';
   eAvatar.title = sProjectPath || sName;
   eAvatar.setAttribute('role', 'img');
   eAvatar.setAttribute('aria-label', sName);
@@ -2622,7 +2700,7 @@ function mailbox(folder) {
   list.setAttribute('aria-label', folder);
   const isArchive = folder === 'Archive';
   list.replaceChildren(...rows.map(row => {
-    const sender = basename(row.project);
+    const sender = projectName(row.project);
     const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
     const status = isDraft ? row.error || (row.runAt ? '◷ Scheduled' : '✎ Draft') :
       ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
@@ -2658,6 +2736,26 @@ function mailbox(folder) {
       const eStatusText = element('span', status);
       eStatusText.className = 'mailStatusText';
       eStatus.append(providerStatusIcon(isDraft ? row : row.selection), eStatusText);
+      if (!isDraft && row.status === 'Needs input') {
+        const eDone = element('span', '✓');
+        eDone.className = 'markCompleteBtn';
+        eDone.setAttribute('role', 'button');
+        eDone.setAttribute('tabindex', '0');
+        eDone.title = 'Mark as complete';
+        eDone.setAttribute('aria-label', 'Mark conversation as complete');
+        const markDone = async oEvent => {
+          oEvent.preventDefault();
+          oEvent.stopPropagation();
+          await api('mark-complete', { id: row.id });
+          markChatSeen({ ...row, status: 'Completed' });
+          await index();
+        };
+        eDone.addEventListener('click', oEvent => { markDone(oEvent).catch(oError => showError(oError.message)); });
+        eDone.addEventListener('keydown', oEvent => {
+          if (oEvent.key === 'Enter' || oEvent.key === ' ') markDone(oEvent).catch(oError => showError(oError.message));
+        });
+        eStatus.append(eDone);
+      }
       if (isDraft && row.runAt && !row.error) {
         const eRunAt = element('time', scheduledTime(row.runAt));
         eRunAt.dateTime = new Date(row.runAt).toISOString();
@@ -2979,20 +3077,27 @@ function modelsCard(oProfile) {
   const eTools = element('div');
   eTools.className = 'row';
   eTools.append(
-    button('Select all', () => { delete oPicker.hidden[oShown.id]; savePicker(); renderPicker(); renderSettings(); }),
-    button('Select none', () => { oPicker.hidden[oShown.id] = [...aModels]; savePicker(); renderPicker(); renderSettings(); }),
+    button('Select all', () => saveModelVisibility(oShown.id, 'show-all')),
+    button('Select none', () => saveModelVisibility(oShown.id, 'hide-listed', { models: aModels })),
     button('Discover models', async () => { await discoverModels(oShown); renderSettings(); }));
   const eList = element('div');
   eList.className = 'modelChoices';
+  eList.id = 'modelChoices';
+  eList.dataset.provider = oShown.id;
+  const hidden = new Set(hiddenModelIds(oShown.id));
   for (const sModel of aModels) {
     const eLabel = element('label');
     const eCheck = input('checkbox');
-    eCheck.checked = !oPicker.hidden[oShown.id]?.includes(sModel);
-    eCheck.onchange = () => {
-      const aHidden = new Set(oPicker.hidden[oShown.id]);
-      if (eCheck.checked) aHidden.delete(sModel); else aHidden.add(sModel);
-      oPicker.hidden[oShown.id] = [...aHidden]; savePicker(); renderPicker();
-    };
+    eCheck.dataset.model = sModel;
+    eCheck.checked = !hidden.has(sModel);
+    listen(eCheck, 'change', async () => {
+      eCheck.disabled = true;
+      try { await saveModelVisibility(oShown.id, 'toggle', { model: sModel, visible: eCheck.checked }); }
+      finally {
+        eCheck.disabled = false;
+        syncModelVisibility();
+      }
+    });
     const aLevels = oShown.levels?.[sModel];
     eLabel.append(eCheck, document.createTextNode(sModel));
     if (aLevels !== undefined) eLabel.append(element('small', aLevels.length ? aLevels.join(' · ') : 'no reasoning control'));
@@ -3009,7 +3114,7 @@ function modelsCard(oProfile) {
     oPicker.models[oShown.id] = [...new Set([...(oPicker.models[oShown.id] || []), sModel])];
     savePicker(); renderPicker(); renderSettings();
   }));
-  return section('Models', element('p', 'Choose which models appear in the composer. Reasoning levels come from the provider catalog.'), eTabs, eTools, eList, eAdd);
+  return section('Models', element('p', 'Choose which models appear in the composer. Visibility is saved by ThinLoop and shared across browsers. Reasoning levels come from the provider catalog.'), eTabs, eTools, eList, eAdd);
 }
 function splitSkillBody(sContent) {
   const aMatch = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(sContent);
@@ -3037,7 +3142,7 @@ function buildConversationSearchContent() {
   const eProject = element('select');
   eProject.setAttribute('aria-label', 'Filter search by project');
   eProject.add(new Option('All projects', ''));
-  for (const sProj of oState.projects ?? []) eProject.add(new Option(basename(sProj), sProj));
+  for (const sProj of oState.projects ?? []) eProject.add(new Option(projectName(sProj), sProj));
 
   const eScope = element('select');
   eScope.setAttribute('aria-label', 'Search scope');
@@ -3138,7 +3243,7 @@ function buildConversationSearchContent() {
         const eHead = element('div');
         eHead.className = 'importRowHead';
         const eTitle = element('strong', oMatch.title || 'Untitled conversation');
-        const eProjBadge = element('span', basename(oMatch.project));
+        const eProjBadge = element('span', projectName(oMatch.project));
         eProjBadge.className = 'badge';
         eHead.append(eTitle, eProjBadge);
         if (oMatch.archived) {
@@ -3239,7 +3344,7 @@ function portabilityCard() {
   const eExportScope = element('select');
   eExportScope.setAttribute('aria-label', 'Project to export');
   eExportScope.add(new Option('All projects (export everything)', ''));
-  for (const sProj of aProjects) eExportScope.add(new Option(`${basename(sProj)} (${sProj})`, sProj));
+  for (const sProj of aProjects) eExportScope.add(new Option(`${projectName(sProj)} (${sProj})`, sProj));
 
   const eIncludeArchived = input('checkbox');
   eIncludeArchived.checked = true;
@@ -3269,7 +3374,7 @@ function portabilityCard() {
       setTimeout(() => URL.revokeObjectURL(eLink.href), 1500);
       const iCount = oBundle.conversations?.length ?? 0;
       const iDrafts = oBundle.drafts?.length ?? 0;
-      const sScopeLabel = sChosenProject ? ` from ${basename(sChosenProject)}` : ' across all projects';
+      const sScopeLabel = sChosenProject ? ` from ${projectName(sChosenProject)}` : ' across all projects';
       eExportStatus.textContent = `Exported ${iCount} conversation${iCount === 1 ? '' : 's'}${iDrafts ? ` and ${iDrafts} draft${iDrafts === 1 ? '' : 's'}` : ''}${sScopeLabel}.`;
       notice(eExportStatus.textContent);
     } finally { eExportBtn.disabled = false; }
@@ -3394,7 +3499,7 @@ function portabilityCard() {
       const aMeta = [
         `${oItem.turnCount || 0} turn${oItem.turnCount === 1 ? '' : 's'}`,
         oItem.model || '',
-        oItem.workspace ? basename(oItem.workspace) : 'Current project',
+        oItem.workspace ? projectName(oItem.workspace) : 'Current project',
         sWhen
       ].filter(Boolean);
       const eMeta = element('small', aMeta.join(' · '));
@@ -3511,10 +3616,10 @@ function skillTrustRow() {
   if (!eTrust || !oSkills) return;
   eTrust.replaceChildren();
   if (oSkills.projectTrusted) {
-    eTrust.append(element('p', `${basename(sProject)} is trusted: its AGENTS.md and project skills are loaded.`));
+    eTrust.append(element('p', `${projectName(sProject)} is trusted: its AGENTS.md and project skills are loaded.`));
     return;
   }
-  eTrust.append(element('p', `${basename(sProject)} is not trusted, so its instructions and project skills are ignored.`),
+  eTrust.append(element('p', `${projectName(sProject)} is not trusted, so its instructions and project skills are ignored.`),
     button('Trust this project', async () => {
       await api('trust', { value: true });
       notice('Project trusted.');
@@ -3657,6 +3762,26 @@ function remoteCard() {
   return eCard;
 }
 
+async function openUsageMetrics() {
+  const popup = byId('usageMetricsDialog');
+  const body = byId('usageMetricsBody');
+  const loading = element('p', 'Reading saved conversation activity…');
+  loading.setAttribute('role', 'status');
+  body.replaceChildren(loading);
+  popup.showModal();
+  try {
+    const { rows, projectNames } = await api('usage-metrics');
+    if (popup.open && body.contains(loading)) body.replaceChildren(usageMetricsView(rows, oState.providers, projectNames));
+  } catch (error) {
+    if (popup.open && body.contains(loading)) {
+      const message = element('p', `Could not load usage metrics: ${error.message}`);
+      message.setAttribute('role', 'alert');
+      body.replaceChildren(message);
+    }
+  }
+}
+byId('closeUsageMetrics').onclick = () => byId('usageMetricsDialog').close();
+
 async function renderSettings() {
   const iVersion = ++iSettingsVersion;
   const eView = byId('settingsInner');
@@ -3667,6 +3792,9 @@ async function renderSettings() {
   }
   const eAccounts = section('Providers', element('p', 'Sign in to each provider you want to use. Only signed-in providers appear as connected.'));
   for (const o of oState.providers) eAccounts.append(accountControls(o));
+  const metrics = button('Usage metrics', openUsageMetrics);
+  metrics.id = 'openUsageMetrics';
+  eAccounts.append(metrics);
   const eTheme = element('select');
   eTheme.setAttribute('aria-label', 'Theme');
   for (const s of ['dark', 'light', 'system']) eTheme.add(new Option(s[0].toUpperCase() + s.slice(1), s));
@@ -3742,11 +3870,35 @@ async function renderSettings() {
   const eWinNotify = element('label');
   eWinNotify.className = 'inlineCheck';
   eWinNotify.append(winNotify, 'Show Windows desktop notifications');
+  const awakeSelect = element('select');
+  awakeSelect.setAttribute('aria-label', 'Keep computer awake');
+  awakeSelect.disabled = oState.awakeSupported === false;
+  for (const [sValue, sLabel] of [['normal', 'Sleep normally (default)'],
+    ['active', 'Stay awake while a conversation is active'], ['open', 'Stay awake while the workbench is open']])
+    awakeSelect.add(new Option(sLabel, sValue));
+  awakeSelect.value = oState.awakeMode ?? 'normal';
+  awakeSelect.onchange = async () => {
+    const sNext = awakeSelect.value;
+    awakeSelect.disabled = true;
+    try {
+      await api('awake-mode', { mode: sNext });
+      oState.awakeMode = sNext;
+      notice(sNext === 'normal' ? 'Sleep settings restored.' : 'Computer will stay awake as configured.');
+    } catch (oError) {
+      awakeSelect.value = oState.awakeMode ?? 'normal';
+      showError(oError.message);
+    } finally {
+      awakeSelect.disabled = oState.awakeSupported === false;
+    }
+  };
+  const ePower = section('Power',
+    element('p', 'Control when ThinLoop keeps the computer from going to sleep. Displays can still turn off; manual sleep always works.'),
+    field('Keep computer awake', awakeSelect));
   const eNotifications = section('Notifications',
     element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),
     eWinNotify);
   eView.replaceChildren(element('h1', 'Settings'), ...[updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, portabilityCard(), remoteCard(), eAbout].filter(Boolean));
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, ePower, portabilityCard(), remoteCard(), eAbout].filter(Boolean));
   const [oInst, oData] = await Promise.all([
     api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
     api('skills-list').catch(oError => ({ skills: [], projectTrusted: false, error: oError.message }))

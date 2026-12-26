@@ -23,6 +23,7 @@ test('preview preserves head and tail without splitting multi-byte UTF-8 charact
   assert.ok(sResult.endsWith('_TAIL_MARKER'));
   assert.match(sResult, /bytes omitted; preview truncated; full output in job directory/);
   assert.ok(!sResult.includes('\uFFFD'), 'preview must not introduce UTF-8 replacement characters');
+  assert.equal(iPreviewBytes, 12288);
   assert.ok(Buffer.byteLength(sResult, 'utf8') < iPreviewBytes + 256);
 });
 

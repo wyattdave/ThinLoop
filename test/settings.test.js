@@ -141,3 +141,49 @@ test('instructions can be read and saved as Code standards and Setup sections vi
   assert.match(oWithSetup.prompt, /Use strict mode and write tests./);
   assert.match(oWithSetup.prompt, /Create src\/ and package\.json first\./);
 });
+
+test('model visibility migrates once per provider and follows the workbench across ports', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-model-visibility-'));
+  const options = { home, cwd: home, port: 0, updateStatus: async () => null };
+  let workbench = await startWeb(options);
+  t.after(async () => {
+    await workbench.shutdown();
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const call = async (action, fields = {}, expected = 200) => {
+    const url = new URL(workbench.url);
+    const response = await fetch(new URL('/api', url), { method: 'POST', headers: {
+      Authorization: `Bearer ${url.hash.slice(1)}`, 'Content-Type': 'application/json'
+    }, body: JSON.stringify({ action, ...fields }) });
+    const result = await response.json();
+    assert.equal(response.status, expected, JSON.stringify(result));
+    return result;
+  };
+  const edit = (fields, expected) => call('model-visibility', fields, expected);
+  const legacy = { 'openai-responses': ['old-model', 'old-model'], copilot: ['legacy-copilot'], compatible: ['cli-only'] };
+  assert.deepEqual((await call('state')).hiddenModels, {});
+  await edit({ mode: 'import', legacy });
+  const migrated = { 'openai-responses': ['old-model'], copilot: ['legacy-copilot'] };
+  assert.deepEqual((await call('state')).hiddenModels, migrated);
+
+  await Promise.all([
+    edit({ mode: 'toggle', provider: 'copilot', model: 'custom-model', visible: false }),
+    edit({ mode: 'hide-listed', provider: 'openai-responses', models: ['current-model'] })
+  ]);
+  assert.deepEqual((await call('state')).hiddenModels, {
+    'openai-responses': ['old-model', 'current-model'], copilot: ['legacy-copilot', 'custom-model']
+  });
+  await edit({ mode: 'toggle', provider: 'copilot', model: 'legacy-copilot', visible: true });
+  await edit({ mode: 'show-all', provider: 'openai-responses' });
+  await edit({ mode: 'import', legacy: { ...legacy, 'opencode-go': ['go-model'] } });
+  await edit({ mode: 'toggle', provider: 'copilot', model: 'bad\nmodel', visible: false }, 400);
+  await edit({ mode: 'show-all', provider: '__proto__' }, 400);
+  const saved = { 'openai-responses': [], copilot: ['custom-model'], 'opencode-go': ['go-model'] };
+  assert.deepEqual(JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8')).hiddenModels, saved);
+
+  const oldPort = Number(new URL(workbench.url).port);
+  await workbench.shutdown();
+  workbench = await startWeb({ ...options, port: oldPort === 4321 ? 4322 : 4321 });
+  assert.notEqual(Number(new URL(workbench.url).port), oldPort);
+  assert.deepEqual((await call('state')).hiddenModels, saved);
+});

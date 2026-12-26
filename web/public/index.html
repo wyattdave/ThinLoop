@@ -126,6 +126,10 @@
   <div id="tabs"><button>Changes</button><button>Files</button><button>Git</button><button>Usage</button><button>Preview</button><button>Conversation</button></div>
   <div id="panelBody"></div>
 </aside>
+<dialog id="usageMetricsDialog" aria-labelledby="usageMetricsTitle">
+  <header class="panelTitle metrics-heading"><div><span class="metrics-kicker">WORKBENCH / PROVIDERS</span><h2 id="usageMetricsTitle">Usage metrics</h2></div><button id="closeUsageMetrics" aria-label="Close usage metrics" autofocus>×</button></header>
+  <div id="usageMetricsBody"></div>
+</dialog>
 <dialog id="dialog"><div class="panelTitle"><h2 id="dialogTitle"></h2><button id="closeDialog" aria-label="Close dialog">×</button></div><div id="dialogBody"></div></dialog>
 <div id="notice" role="status" hidden></div>
 <div id="toastStack" aria-live="polite" aria-label="Conversation notifications"></div>

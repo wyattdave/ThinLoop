@@ -96,18 +96,37 @@ test('Windows streaming tool round trip, transcript edits, usage and detached ti
   assert.fail('Detached job did not report its timeout');
 });
 
-test('ephemeral skill instructions reach inference but never the transcript', async oTest => {
+test('ephemeral skill instructions stay pinned to the turn user message across tool iterations and never enter the transcript', async oTest => {
   const sRoot = await mkdtemp(path.join(tmpdir(), 'thinloop-ephemeral-'));
   oTest.after(() => rm(sRoot, { recursive: true, force: true, maxRetries: 5 }));
   const oSession = await createSession(sRoot, sRoot);
   const aSeen = [];
-  const provider = { async *stream({ messages }) { aSeen.push(messages); yield { textDelta: 'done' }; } };
+  let oMeter = null;
+  const provider = { async *stream({ messages }) {
+    aSeen.push(messages);
+    if (aSeen.length === 1) {
+      yield { toolCall: { type: 'function', id: 'ephem-1', function: { name: 'shell', arguments: JSON.stringify({ command: 'echo ok', timeoutMs: 10000 }) } } };
+      yield { usage: { prompt_tokens: 100, completion_tokens: 10, cached_tokens: 60 } };
+    } else {
+      yield { textDelta: 'done' };
+      yield { usage: { prompt_tokens: 150, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 120 } } };
+    }
+  } };
   const sEphemeral = 'C:\\skills\\deploy-setup\\SKILL.md\nEPHEMERAL ONE-SHOT BODY';
   await runTurn({ session: oSession, provider, task: '/deploy-setup check the deploy tools',
-    ephemeral: sEphemeral, onText() {}, onMeter() {} });
-  const sLast = aSeen[0].at(-1).content;
-  assert.match(sLast, /\/deploy-setup check the deploy tools/);
-  assert.match(sLast, /EPHEMERAL ONE-SHOT BODY/);
+    ephemeral: sEphemeral, onText() {}, onTool() {}, onMeter(m) { oMeter = m; } });
+  assert.equal(aSeen.length, 2);
+  const oFirstUser = aSeen[0].find(oMessage => oMessage.role === 'user');
+  const oSecondUser = aSeen[1].find(oMessage => oMessage.role === 'user');
+  const oSecondLast = aSeen[1].at(-1);
+  assert.match(oFirstUser.content, /\/deploy-setup check the deploy tools/);
+  assert.match(oFirstUser.content, /EPHEMERAL ONE-SHOT BODY/);
+  assert.equal(oSecondUser.content, oFirstUser.content, 'ephemeral body must stay pinned to the user message for prefix caching');
+  assert.equal(oSecondLast.role, 'tool');
+  assert.ok(!String(oSecondLast.content ?? '').includes('EPHEMERAL ONE-SHOT BODY'), 'ephemeral body must not move onto tool results');
+  assert.equal(oMeter.inputTokens, 250);
+  assert.equal(oMeter.outputTokens, 30);
+  assert.equal(oMeter.cachedInputTokens, 180);
   const aTranscript = await oSession.read();
   assert.ok(aTranscript.every(oMessage => !String(oMessage.content ?? '').includes('EPHEMERAL ONE-SHOT BODY')),
     'the one-shot body must not persist in the conversation');

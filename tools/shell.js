@@ -24,8 +24,8 @@ export const shellTool = {
 };
 
 const sWorker = fileURLToPath(new URL('./shell-worker.js', import.meta.url));
-export const iPreviewBytes = 16384;
-const iHeadBytes = 10240;
+export const iPreviewBytes = 12288;
+const iHeadBytes = 8192;
 const iTailBytes = iPreviewBytes - iHeadBytes;
 
 function decodeSafe(oBuf, bTrimStart = false, bTrimEnd = false) {

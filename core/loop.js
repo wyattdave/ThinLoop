@@ -72,6 +72,8 @@ export async function executeTurn({ session, provider, skills, instructions, tas
   const iStart = performance.now();
   let iInput = 0;
   let iOutput = 0;
+  let iCached = 0;
+  let bCachedKnown = false;
   let bUsageKnown = true;
   let bFinished = false;
   let iContextBytes = 0;
@@ -83,15 +85,23 @@ export async function executeTurn({ session, provider, skills, instructions, tas
   const tool = bFallback ? { ...shellTool, function: { ...shellTool.function,
     description: shellTool.function.description.replace('a Git Bash script', 'a native PowerShell script (Git Bash unavailable)') } } : shellTool;
   if (!resume) await session.append([{ role: 'user', ...oUser }]);
+  let iEphemeralIndex = -1;
   try {
     while (true) {
       signal?.throwIfAborted();
       let aMessages = await session.read();
       const iBeforeShellLen = aMessages.length;
       // One-shot skill bodies ride along for this turn's inference only —
-      // visible across the turn's tool iterations, never saved to the transcript.
-      if (ephemeral) aMessages = [...aMessages.slice(0, -1),
-        { ...aMessages.at(-1), content: `${aMessages.at(-1).content ?? ''}\n\n${ephemeral}` }];
+      // pinned to the turn's user message so tool iterations keep a stable prefix.
+      if (ephemeral) {
+        if (iEphemeralIndex < 0) iEphemeralIndex = aMessages.findLastIndex(oMessage => oMessage.role === 'user');
+        if (iEphemeralIndex >= 0 && iEphemeralIndex < aMessages.length) {
+          const oTarget = aMessages[iEphemeralIndex];
+          aMessages = [...aMessages.slice(0, iEphemeralIndex),
+            { ...oTarget, content: `${oTarget.content ?? ''}\n\n${ephemeral}` },
+            ...aMessages.slice(iEphemeralIndex + 1)];
+        }
+      }
       // Refresh the discovery header for older chats after editing a parent link.
       const header = aMessages[1];
       if (skills && header?.role === 'user' && !header.selection && typeof header.content === 'string') {
@@ -149,6 +159,8 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       if (Number.isFinite(oUsage?.prompt_tokens) && Number.isFinite(oUsage?.completion_tokens)) {
         iInput += oUsage.prompt_tokens;
         iOutput += oUsage.completion_tokens;
+        const iStepCached = oUsage.cached_tokens ?? oUsage.prompt_tokens_details?.cached_tokens ?? oUsage.cache_read_input_tokens;
+        if (Number.isFinite(iStepCached)) { iCached += iStepCached; bCachedKnown = true; }
       } else bUsageKnown = false;
       const aBatch = [{ role: 'assistant', content: sText || null, ...(aCalls.length && { tool_calls: aCalls }) }];
       if (aCalls.length > 1) {
@@ -228,6 +240,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
     const oMeter = {
       status: bFinished ? 'completed' : signal?.aborted ? 'stopped' : 'failed', contextBytes: iContextBytes,
       inputTokens: bUsageKnown ? iInput : null, outputTokens: bUsageKnown ? iOutput : null,
+      cachedInputTokens: bUsageKnown && bCachedKnown ? iCached : null,
       estimatedUsd: bUsageKnown && prices ? (iInput * prices.input + iOutput * prices.output) / 1e6 : null,
       elapsedMs: Math.round(performance.now() - iStart)
     };

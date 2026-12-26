@@ -162,7 +162,8 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 - **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** re-queues a turn automatically when the subscription allowance resets.
 - **Terminal** — `Ctrl+J` toggles an interactive PowerShell panel. Each project has its own session in the current window, separate from model commands. Hiding it keeps commands running; refreshing or closing the window ends the sessions. Use Tab for completion, ↑ for history, Ctrl+click to open links, and Ctrl+C to copy a selection or interrupt a command. Drag the top edge to resize. Interactive commands like `npm login` can wait for browser authentication without a 30-second cutoff.
 - **Side panel** — tabs for **Changes**, **Files**, **Git** (staging and commits), **Usage** (subscription allowances; the top bar prioritizes Weekly for Codex, Coding for Copilot and rolling for OpenCode Go), **Preview** (launch or open a local workspace in a sandboxed browser panel) and **Conversation** (view context, copy transcript, export JSON).
-- **Settings** — provider accounts with status pills and live model discovery, model visibility per browser, skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt.
+- **Settings** — provider accounts with status pills and live model discovery, model visibility shared across browsers and saved in `config.json` (existing visibility is imported when you open the previous browser and address), skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt. **Power** (Windows) sets when the computer stays awake: sleep normally (default), stay awake while a conversation is active, or stay awake while the workbench is open — the display can still turn off and manual sleep always works.
+- **Usage metrics** (Settings → Providers) — explore saved conversations, tokens in/out, turn run time, and recorded file changes. Click a provider slice, model bar, or project bar to cross-filter the report. Projects are labeled using their root `package.json` name when available, otherwise their folder name.
 
 Hover a sent message to see its provider, model and reasoning setting. Conversation errors appear inline. Scheduled cards show the local run time, plus the date for other days. On desktop, drag either sidebar divider to resize it; the browser remembers the widths.
 
@@ -229,7 +230,7 @@ Everything thinloop keeps lives under `%USERPROFILE%\.myharness`:
 
 | Path | Purpose |
 | --- | --- |
-| `config.json` | Trust, projects and their visibility, drafts, archived chats, memory, MCP servers, custom commands |
+| `config.json` | Trust, projects and their visibility, hidden models per provider, drafts, archived chats, memory, MCP servers, custom commands, keep-awake mode |
 | `auth.json` | Provider credentials (user-only ACL; never leaves the machine) |
 | `sessions\<id>\` | `transcript.json` (editable), `meters.jsonl`, detached job folders |
 | `skills\` | Global skills, including the bundled `windows-shell` and `web-search` starters |

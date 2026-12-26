@@ -17,7 +17,7 @@ import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from '.
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { executeTurn } from '../core/loop.js';
-import { findProjectIcon, workspaceAction, workspaceIndex } from './workspace.js';
+import { findProjectIcon, findProjectName, workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
 import { copilotAccount, copilotLogin } from '../providers/copilot.js';
 import { providerRegistry } from '../providers/registry.js';
@@ -25,11 +25,23 @@ import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../
 import { selectFolder } from './select-folder.js';
 import { createLan } from './lan.js';
 import { sendWindowsNotification } from './notify.js';
+import { readUsageMetrics } from './metrics.js';
+import { AWAKE_MODES, awakeController, awakeSupported } from './awake.js';
 import { exportConversationsBundle, importConversationsBundle, discoverExternalSessions, importExternalSessions, parseUploadedExternalFile } from '../core/portability.js';
+
+function validModelId(value) {
+  return typeof value === 'string' && value.length <= 256 && value.trim() !== '' && !/[\r\n]/.test(value);
+}
+
+function modelIdList(value) {
+  if (!Array.isArray(value) || !value.every(validModelId)) throw new Error('Enter valid model IDs.');
+  return [...new Set(value)];
+}
 
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
+oAssets.set('/metrics.js', ['metrics.js', 'text/javascript']);
 oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
 for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
   oAssets.set(`/${name}.mjs`, [new URL(`./${name}.mjs`, import.meta.resolve(`@xterm/${name}`)), 'text/javascript']);
@@ -50,7 +62,7 @@ export function replyNeedsInput(sReply) {
   return /\b(?:please confirm|confirm (?:that )?(?:you|if|whether|before)|let me know (?:if|when|once|whether|how|which|what|before)|would you like|do you want|shall i|should i|can i proceed|may i proceed|ready (?:for me )?to proceed|awaiting your (?:confirmation|approval|input|reply|response)|waiting for your (?:confirmation|approval|input|reply|response)|before i (?:proceed|continue|run|apply|patch|delete|deploy|update|make|modify|execute)[^.?!]{0,120}:)/i.test(sClosing);
 }
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser, makeAwakeController = awakeController }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -94,6 +106,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     onChange: state => publish({ type: 'local-preview', state }, true) });
   let drafts = oConfig.drafts ?? [];
   const archived = new Set(oConfig.archived ?? []);
+  const oDismissedInput = { ...(oConfig.dismissedInput ?? {}) };
   const hiddenProjects = new Set(oConfig.hiddenProjects ?? []);
   const oProjectIconCache = new Map();
   async function getProjectIcon(sRoot) {
@@ -103,16 +116,41 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     oProjectIconCache.set(sRoot, { at: Date.now(), icon: oIcon });
     return oIcon;
   }
-  async function projectIconsMap() {
-    const oIcons = {};
-    const aAll = [...new Set([...aProjects, ...[...oChats.values()].map(o => o.session.workspace), ...drafts.map(o => o.project)].filter(Boolean))];
-    await Promise.all(aAll.map(async sRoot => {
-      const oIcon = await getProjectIcon(sRoot);
-      if (oIcon) oIcons[sRoot] = `/project-icon?project=${encodeURIComponent(sRoot)}`;
-    }));
-    return oIcons;
+  const projectNameCache = new Map();
+  function getProjectName(root) {
+    const now = Date.now();
+    const cached = projectNameCache.get(root);
+    if (cached && now - cached.at < 5000) return cached.name;
+    const name = findProjectName(root);
+    projectNameCache.set(root, { at: now, name });
+    return name;
+  }
+  async function projectNamesMap(projects) {
+    const entries = await Promise.all([...new Set(projects.filter(Boolean))].map(async root => [root, await getProjectName(root)]));
+    return Object.fromEntries(entries.filter(([, name]) => name));
+  }
+  async function projectPresentation() {
+    const projects = [...new Set([...aProjects, ...[...oChats.values()].map(chat => chat.session.workspace), ...drafts.map(draft => draft.project)].filter(Boolean))];
+    const projectIcons = {};
+    const [projectNames] = await Promise.all([
+      projectNamesMap(projects),
+      Promise.all(projects.map(async root => {
+        if (await getProjectIcon(root)) projectIcons[root] = `/project-icon?project=${encodeURIComponent(root)}`;
+      }))
+    ]);
+    return { projectNames, projectIcons };
   }
   let bWindowsNotifications = Boolean(oConfig.windowsNotifications);
+  let sAwakeMode = AWAKE_MODES.includes(oConfig.awakeMode) ? oConfig.awakeMode : 'normal';
+  const oAwake = awakeSupported() ? makeAwakeController() : null;
+  function conversationActive() {
+    return dispatching || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
+  }
+  function applyAwakeMode() {
+    if (!oAwake) return;
+    oAwake.setAwake(sAwakeMode === 'open' || (sAwakeMode === 'active' && conversationActive()));
+  }
+  applyAwakeMode();
   let mutation = Promise.resolve();
   function serializeMutation(edit) {
     const result = mutation.then(edit);
@@ -125,6 +163,37 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       await updateConfig(home, config => { next = edit(config.drafts ?? [], config); config.drafts = next; });
       drafts = next;
       publish({ type: 'index' });
+    });
+  }
+  let savedHiddenModels = oConfig.hiddenModels ?? {};
+  function saveModelVisibility({ provider, mode, model, visible, models, legacy }) {
+    const providers = registry.list().filter(profile => !profile.hidden);
+    if (mode !== 'import' && !providers.some(profile => profile.id === provider)) throw new Error('Unknown workbench provider.');
+    return serializeMutation(async () => {
+      let nextHiddenModels;
+      await updateConfig(home, config => {
+        // An empty list is an explicit preference, so a stale browser cannot restore it.
+        const hiddenModels = { ...config.hiddenModels };
+        if (mode === 'import') {
+          if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) throw new Error('Invalid browser model visibility.');
+          providers.forEach(({ id }) => {
+            if (Object.hasOwn(legacy, id) && !Object.hasOwn(hiddenModels, id)) hiddenModels[id] = modelIdList(legacy[id]);
+          });
+        } else if (mode === 'show-all') hiddenModels[provider] = [];
+        else {
+          const hidden = new Set(hiddenModels[provider]);
+          if (mode === 'hide-listed') modelIdList(models).forEach(id => hidden.add(id));
+          else if (mode === 'toggle' && validModelId(model) && typeof visible === 'boolean') {
+            if (visible) hidden.delete(model);
+            else hidden.add(model);
+          } else throw new Error('Invalid model visibility change.');
+          hiddenModels[provider] = [...hidden];
+        }
+        config.hiddenModels = nextHiddenModels = hiddenModels;
+      });
+      savedHiddenModels = nextHiddenModels;
+      publish({ type: 'index' });
+      return { saved: true };
     });
   }
   let bChoosingFolder = false;
@@ -166,9 +235,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   function addTokens(oChat, oMeter) {
     if (!Number.isFinite(oMeter?.inputTokens) || !Number.isFinite(oMeter?.outputTokens)) return;
-    oChat.tokens ??= { input: 0, output: 0 };
+    oChat.tokens ??= { input: 0, output: 0, cached: null };
     oChat.tokens.input += oMeter.inputTokens;
     oChat.tokens.output += oMeter.outputTokens;
+    if (Number.isFinite(oMeter?.cachedInputTokens)) {
+      oChat.tokens.cached = (oChat.tokens.cached ?? 0) + oMeter.cachedInputTokens;
+    }
   }
   const oFileStatsCache = new Map();
   async function workspaceFileStats(sProject, oSession = null) {
@@ -256,7 +328,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated, started);
       oChat.selection = selection;
       oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
-      oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && replyNeedsInput(aMessages.at(-1).content);
+      oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && replyNeedsInput(aMessages.at(-1).content) && !(oDismissedInput[id] >= updated);
       const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
       if (sMeters.trim()) {
         const meters = sMeters.trim().split('\n').map(line => JSON.parse(line));
@@ -269,7 +341,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         oChat.turns = sTurns.trim().split('\n').map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
       }
       const marker = await oSession.activeTurn();
-      if (marker?.retryAt > Date.now()) oChat.reconnect = marker;
+      if (marker?.retryAt > Date.now()) { oChat.reconnect = marker; applyAwakeMode(); }
       else if (marker) {
         oChat.queue.push({ ...marker.task, recoveryId: marker.id });
         startDrain(oChat);
@@ -299,6 +371,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     oChat.stopped = false;
     oChat.rollback = null;
     oChat.busy = true;
+    applyAwakeMode();
     try {
       while (oChat.queue.length) {
         const { recoveryId, ...task } = oChat.queue.shift();
@@ -337,6 +410,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           const bFixed = provider && selection.provider === registry.default.provider && selection.model === registry.default.model;
           const reply = await oChat.session.workbenchTurn(task, recoveryId, async ({ resume, beforeShell }) => {
             oChat.otherOwner = null;
+            oChat.currentTurn.executionStartedAt = Date.now();
             if (shell) {
               const messages = [{ role: 'user', content: sTask }];
               try {
@@ -400,6 +474,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           });
           oChat.otherOwner = null;
           oChat.needsInput = replyNeedsInput(reply);
+          if (oChat.id in oDismissedInput) delete oDismissedInput[oChat.id];
         } catch (oError) {
           if (recoveryId && oError.code === 'TURN_BUSY') {
             oChat.otherOwner = recoveryId;
@@ -433,7 +508,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             summaries: aTurnSummaries,
             inputTokens: oTurnMeter?.inputTokens ?? null,
             outputTokens: oTurnMeter?.outputTokens ?? null,
-            elapsedMs: oTurnMeter?.elapsedMs ?? (oChat.updated - iTurnStart)
+            ...(Number.isFinite(oTurnMeter?.cachedInputTokens) && { cachedInputTokens: oTurnMeter.cachedInputTokens }),
+            elapsedMs: oTurnMeter?.elapsedMs ?? (oChat.updated - (oChat.currentTurn.executionStartedAt ?? iTurnStart))
           };
           oChat.turns.push(oRecorded);
           await oChat.session.recordTurn(oRecorded).catch(() => {});
@@ -480,6 +556,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.base = null;
       oChat.currentTurn = null;
       publish({ type: 'refresh', id: oChat.id });
+      applyAwakeMode();
     }
   }
   // Pasted images arrive as data: URLs from the workbench composer. Allow only
@@ -588,6 +665,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return summary(oChat);
     }
     if (oBody.action === 'usage') return usage();
+    if (oBody.action === 'usage-metrics') {
+      const rows = await readUsageMetrics(sSessions);
+      return { rows, projectNames: await projectNamesMap(rows.map(row => row.project)) };
+    }
     if (oBody.action === 'draft-detail') {
       const oFound = drafts.find(row => row.key === oBody.key);
       if (!oFound) throw new Error('Draft not found.');
@@ -604,11 +685,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       publish({ type: 'index' });
       return { windowsNotifications: bWindowsNotifications };
     }
-    if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)), projectIcons: await projectIconsMap(),
+    if (oBody.action === 'awake-mode') {
+      if (!AWAKE_MODES.includes(oBody.mode)) throw new Error(`Choose one of: ${AWAKE_MODES.join(', ')}.`);
+      await serializeMutation(() => updateConfig(home, config => { config.awakeMode = oBody.mode; }));
+      sAwakeMode = oBody.mode;
+      applyAwakeMode();
+      publish({ type: 'index' });
+      return { awakeMode: sAwakeMode };
+    }
+    if (oBody.action === 'model-visibility') return saveModelVisibility(oBody);
+    if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)), ...await projectPresentation(),
       hiddenProjects: [...hiddenProjects], drafts: drafts.map(draftSummary), chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
+      hiddenModels: savedHiddenModels,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       windowsNotifications: bWindowsNotifications, windowsNotificationsSupported: process.platform === 'win32',
+      awakeMode: sAwakeMode, awakeSupported: awakeSupported(),
       opencodeGoConnected: Boolean(await readGoAuth(home)), opencodeGoKeysUrl: oOpenCodeGo.keysUrl,
       codexLoginSaved: await readFile(path.join(home, 'auth.json'), 'utf8')
         .then(sText => { const oAuth = JSON.parse(sText); return typeof oAuth.accessToken === 'string' || typeof oAuth.refreshToken === 'string'; })
@@ -769,6 +861,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           config.archived = (config.archived ?? []).filter(id => id !== oChat.id);
           config.drafts = (config.drafts ?? []).filter(draft => draft.id !== oChat.id);
           if (config.babysit) delete config.babysit[oChat.id];
+          if (config.dismissedInput) delete config.dismissedInput[oChat.id];
         });
       } finally { publish({ type: 'index' }); }
       return { deleted: true };
@@ -785,6 +878,18 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         config.archived = [...aIds];
       });
       if (bArchived) archived.add(oChat.id); else archived.delete(oChat.id);
+      publish({ type: 'index' });
+      return summary(oChat);
+    });
+    if (oBody.action === 'mark-complete' && oChat) return serializeMutation(async () => {
+      requireChat(oChat);
+      oChat.needsInput = false;
+      oChat.uncertain = false;
+      const iAt = Math.max(Date.now(), oChat.updated || 0);
+      oDismissedInput[oChat.id] = iAt;
+      await updateConfig(home, config => {
+        config.dismissedInput = { ...(config.dismissedInput ?? {}), [oChat.id]: iAt };
+      });
       publish({ type: 'index' });
       return summary(oChat);
     });
@@ -1376,6 +1481,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (!chat.busy && chat.reconnect?.retryAt <= Date.now()) {
           const marker = chat.reconnect;
           chat.reconnect = null;
+          applyAwakeMode();
           chat.queue.unshift({ ...marker.task, recoveryId: marker.id });
           startDrain(chat);
         }
@@ -1421,7 +1527,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         }
       }
     } catch (error) { console.error(`Draft dispatch: ${error.message}`); }
-    finally { dispatching = false; }
+    finally { dispatching = false; applyAwakeMode(); }
   }, 2000);
   timer.unref();
   void refreshUpdate();

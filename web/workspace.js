@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { open, readdir, realpath, stat } from 'node:fs/promises';
+import { open, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
@@ -333,6 +333,19 @@ async function verifyIconFile(sRootReal, sCandidatePath) {
     const sMime = oIconTypes.get(path.extname(sReal).toLowerCase());
     if (!sMime) return null;
     return { path: sReal, mime: sMime };
+  } catch { return null; }
+}
+
+// Read only the root manifest. Package names are display labels, not project IDs.
+export async function findProjectName(root) {
+  try {
+    const realRoot = await realpath(root);
+    const manifest = await realpath(path.join(realRoot, 'package.json'));
+    if (!containsPath(realRoot, manifest)) return null;
+    const info = await stat(manifest);
+    if (!info.isFile() || info.size > 1024 * 1024) return null;
+    const { name } = JSON.parse((await readFile(manifest, 'utf8')).replace(/^\uFEFF/, '')) ?? {};
+    return typeof name === 'string' ? name.trim() || null : null;
   } catch { return null; }
 }
 

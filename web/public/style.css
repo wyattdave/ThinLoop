@@ -208,6 +208,8 @@ progress{width:100%;accent-color:var(--accent)}
 .mailSenderName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .mailStatus{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%}
 .mailStatusText{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.markCompleteBtn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:18px;border-radius:4px;font-size:11px;line-height:1;color:var(--info);border:1px solid color-mix(in srgb,var(--info) 45%,transparent);cursor:pointer;transition:background-color .15s,color .15s,border-color .15s}
+.markCompleteBtn:hover,.markCompleteBtn:focus-visible{background:color-mix(in srgb,var(--accent) 20%,transparent);color:var(--accent);border-color:var(--accent);outline:none}
 .providerBadge{display:inline-flex;align-items:center;justify-content:center;flex:none;color:currentColor;opacity:.85}
 .mailRow.unseenComplete{border-left-color:var(--accent)}
 .mailRow.unseenComplete:not([aria-current=true]){background:color-mix(in srgb,var(--accent) 9%,var(--bg))}
@@ -258,6 +260,10 @@ details[open]>.projectSummary::before{content:"▾"}
 .projectOption strong{font-size:14px}
 .projectOption small{font-size:12px;color:var(--muted)}
 .projectOption.projectAdd{margin-top:6px;border-style:dashed;color:var(--accent);font-size:13px;font-weight:600}
+.projectFilter{width:100%}
+.projectList{display:grid;gap:2px;max-height:min(50vh,22rem);overflow:auto}
+.projectList .projectOption.projectAdd{position:sticky;bottom:0;background:var(--bg)}
+.projectList>p.empty{margin:8px 10px}
 .iconButton{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;font-size:14px;line-height:1;vertical-align:middle;color:var(--muted)}
 .iconButton:hover{color:var(--text)}
 #mailRows>.empty{padding:12px}
@@ -529,10 +535,10 @@ details[open]>.projectSummary::before{content:"▾"}
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 8px 10px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(98px, 1fr));
-  gap: 8px 10px;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 6px 8px;
 }
 .splitStat {
   display: grid;
@@ -555,6 +561,7 @@ details[open]>.projectSummary::before{content:"▾"}
 .splitStat.added strong { color: var(--accent); }
 .splitStat.edited strong { color: var(--info); }
 .splitStat.deleted strong { color: var(--danger); }
+.splitStat.tokens strong { font-size: 12px; letter-spacing: -.02em; }
 .splitFeedSection {
   flex: 1 1 0;
   min-height: 0;
@@ -802,3 +809,40 @@ article[data-type=error] strong{color:inherit}
 .localPreview .previewError{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px}
 .previewEmpty{margin:0;padding:24px 12px;border:1px dashed var(--line);border-radius:6px;color:var(--muted);font-size:13px;text-align:center}
 .localPreview iframe{flex:1;min-height:320px;height:auto;align-self:center;border-radius:6px}
+
+/* Usage metrics: a compact, tabular report with chart controls in the data. */
+#usageMetricsDialog{width:min(1080px,calc(100vw - 24px));max-height:88dvh;padding:0;overflow:auto;border-radius:10px}
+.metrics-heading{padding:16px 22px;border-bottom:1px solid var(--line);background:var(--rail)}
+.metrics-heading h2{font-size:26px;letter-spacing:-.04em}
+#usageMetricsBody{padding:16px 22px 20px}
+.usage-metrics{display:grid;gap:12px}
+.metrics-kicker,.metrics-group-value,.metrics-totals dd{font-family:Consolas,monospace;font-variant-numeric:tabular-nums}
+.metrics-kicker{color:var(--accent);font-size:11px;letter-spacing:.1em}
+.metrics-toolbar{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap}
+.metrics-toolbar .metrics-kicker{margin-inline-end:auto}
+.metrics-toolbar label,.metrics-filters,.metrics-muted,.metrics-footnote{color:var(--muted);font-size:13px}
+.metrics-filters{overflow-wrap:anywhere}
+.metrics-totals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin:0;border-block:1px solid var(--line);background:var(--rail)}
+.metrics-totals div{padding:9px 12px;min-width:0;border-bottom:1px solid var(--line);border-inline-end:1px solid var(--line)}
+.metrics-totals div:nth-child(4n){border-inline-end:0}
+.metrics-totals div:nth-last-child(-n+4){border-bottom:0}
+.metrics-totals dt{font-size:12px;color:var(--muted)}
+.metrics-totals dd{margin:1px 0 0;font-size:clamp(15px,2.4vw,23px);color:var(--text);overflow-wrap:anywhere}
+.metrics-charts{display:grid;grid-template-columns:.85fr 1fr 1fr;gap:12px}
+.metrics-chart{min-width:0;padding:10px 12px;border:1px solid var(--line);background:var(--surface);border-radius:7px}
+.metrics-chart h3{margin:0 0 6px;font-size:14px}
+.metrics-chart svg{display:block;width:124px;margin:0 auto 6px}
+.metrics-chart svg text{fill:var(--text);font:600 24px Consolas,monospace;pointer-events:none}
+.metrics-segment{cursor:pointer;transition:opacity .16s}
+.metrics-segment:hover{opacity:1;stroke-width:24}
+.metrics-chart-list{display:grid;gap:4px;max-height:250px;overflow:auto;padding:2px}
+.metrics-chart-button{position:relative;display:flex;align-items:center;gap:7px;min-width:0;text-align:start;padding:5px 7px;border:1px solid transparent;background:transparent;isolation:isolate}
+.metrics-chart-button:hover,.metrics-chart-button[aria-pressed=true]{border-color:var(--accent);background:var(--rail)}
+.metrics-chart-button:focus-visible{outline:2px solid var(--info);outline-offset:-2px}
+.metrics-dot{width:9px;height:9px;border-radius:50%;flex:none}
+.metrics-bar{position:absolute;z-index:-1;inset:3px auto 3px 3px;width:min(var(--bar),calc(100% - 6px));border-radius:3px;background:color-mix(in srgb,var(--series) 23%,transparent);pointer-events:none}
+.metrics-group-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.metrics-group-value{font-size:12px;white-space:nowrap}
+.metrics-footnote,.metrics-muted{margin:0}
+@media(max-width:740px){.metrics-charts{grid-template-columns:1fr 1fr}.metrics-provider{grid-column:1/-1}.metrics-provider svg{margin-inline-start:0}}
+@media(max-width:480px){#usageMetricsBody,.metrics-heading{padding-inline:12px}.metrics-charts{grid-template-columns:1fr}.metrics-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics-totals div:nth-child(2n){border-inline-end:0}.metrics-totals div:nth-last-child(-n+4){border-bottom:1px solid var(--line)}.metrics-totals div:nth-last-child(-n+2){border-bottom:0}}

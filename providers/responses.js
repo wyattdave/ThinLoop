@@ -67,7 +67,11 @@ export function responsesProvider(sModel, getCredentials = credentials, { url = 
         }
         if (oEvent.type === 'response.completed') {
           const oUsage = oEvent.response.usage;
-          if (oUsage) yield { usage: { prompt_tokens: oUsage.input_tokens, completion_tokens: oUsage.output_tokens } };
+          if (oUsage) {
+            const iCached = oUsage.input_tokens_details?.cached_tokens;
+            yield { usage: { prompt_tokens: oUsage.input_tokens, completion_tokens: oUsage.output_tokens,
+              ...(Number.isFinite(iCached) && { cached_tokens: iCached }) } };
+          }
           return;
         }
         if (['response.failed', 'response.incomplete', 'error'].includes(oEvent.type)) {

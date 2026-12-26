@@ -11,6 +11,10 @@ import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startWeb } from '../web/server.js';
+function fakeAwakeController() {
+  return { setAwake() {}, isAwake: () => false };
+}
+import { createSession } from '../core/session.js';
 import { workspaceIndex } from '../web/workspace.js';
 import { browserOverride, launchWorkbench, openAppWindow, preferredBrowser } from '../web/launch.js';
 import { startMenuShortcut } from '../web/startmenu.js';
@@ -18,7 +22,7 @@ import { startMenuShortcut } from '../web/startmenu.js';
 const exec = promisify(execFile);
 
 test('workbench browser modules parse before the UI initializes', async () => {
-  for (const sFile of ['app.js', 'terminal.js']) {
+  for (const sFile of ['app.js', 'terminal.js', 'metrics.js']) {
     const sPath = fileURLToPath(new URL(`../web/public/${sFile}`, import.meta.url));
     await exec(process.execPath, ['--check', sPath], { windowsHide: true });
   }
@@ -48,10 +52,16 @@ test('workbench UI boots in a real browser, toggles unread, and launches and shu
   await mkdir(project);
   await writeFile(path.join(project, 'index.html'), '<h1>Loading module</h1><script type="module" src="/app.js"></script>');
   await writeFile(path.join(project, 'app.js'), `localStorage.setItem('preview-test', 'ok'); document.querySelector('h1').textContent = 'Static preview module loaded';`);
+  await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: '@example/static-app' }));
+  const session = await createSession(project, path.join(home, 'sessions'));
+  const otherSession = await createSession(home, path.join(home, 'sessions'));
+  await session.recordTurn({ provider: 'openai-responses', model: 'one', startedAt: 100, finishedAt: 200, inputTokens: 20 });
+  await session.recordTurn({ provider: 'copilot', model: 'two', startedAt: 200, finishedAt: 300, inputTokens: 10 });
+  await otherSession.recordTurn({ provider: 'openai-responses', model: 'three', startedAt: 200, finishedAt: 300, inputTokens: 25 });
   const opened = [];
   const sProfile = path.join(home, 'browser-profile');
   const { url, shutdown } = await startWeb({ home, cwd: project, port: 0, updateStatus: async () => null,
-    openPreviewBrowser: url => opened.push(url) });
+    openPreviewBrowser: url => opened.push(url), makeAwakeController: () => fakeAwakeController() });
   let oChild;
   let oSocket;
   t.after(async () => {
@@ -123,6 +133,9 @@ test('workbench UI boots in a real browser, toggles unread, and launches and shu
   };
   await cdp('Page.enable');
   await cdp('Runtime.enable');
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
+    localStorage.setItem('thinloop.picker', JSON.stringify({ hidden: { 'openai-responses': ['legacy-model'] } }));
+  ` });
   await cdp('Page.navigate', { url });
   let oBootState = null;
   for (let i = 0; i < 80; i++) {
@@ -151,6 +164,79 @@ test('workbench UI boots in a real browser, toggles unread, and launches and shu
   assert.equal(oBootState.shutdownHidden, false, 'Shutdown button should be visible on local workbench');
   assert.equal(oBootState.statusHidden, true, `Connection status banner should be hidden, saw: ${oBootState.statusText}`);
   assert.ok(oBootState.providerCount > 0, 'Provider dropdown should be populated');
+  assert.equal(await evalJs(`document.getElementById('projectPath').textContent`), '@example/static-app');
+  assert.equal(await evalJs(`document.querySelector('#projects .projectSummary:not(.pinnedProjectSummary) .projectName').textContent`), '@example/static-app');
+  await evalJs(`document.getElementById('project').click()`);
+  const projectDialog = () => evalJs(`(() => ({
+    open: document.getElementById('dialog').open,
+    options: [...document.querySelectorAll('#dialogBody .projectList .projectOption:not(.projectAdd) strong')].map(e => e.textContent),
+    empty: document.querySelector('#dialogBody .projectList > p.empty')?.textContent ?? ''
+  }))()`);
+  const setProjectFilter = value => evalJs(`(() => {
+    const filter = document.querySelector('#dialogBody .projectFilter');
+    filter.value = ${JSON.stringify(value)};
+    filter.oninput(new Event('input'));
+  })()`);
+  let oProjects = await projectDialog();
+  assert.equal(oProjects.open, true, 'Choose project dialog should open');
+  assert.deepEqual(oProjects.options, ['@example/static-app']);
+  await setProjectFilter('static app');
+  assert.deepEqual((await projectDialog()).options, ['@example/static-app'], 'Filter should match the folder name');
+  await setProjectFilter('@example');
+  assert.deepEqual((await projectDialog()).options, ['@example/static-app'], 'Filter should match the project name');
+  await setProjectFilter('no-such-project');
+  oProjects = await projectDialog();
+  assert.deepEqual(oProjects.options, [], 'Filter with no matches should hide all projects');
+  assert.equal(oProjects.empty, 'No projects match that filter.');
+  await setProjectFilter('');
+  assert.deepEqual((await projectDialog()).options, ['@example/static-app'], 'Clearing the filter should restore all projects');
+  await evalJs(`document.getElementById('closeDialog').click()`);
+  const modelPrefs = async () => JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8')).hiddenModels;
+  assert.deepEqual(await modelPrefs(), { 'openai-responses': ['legacy-model'] });
+  assert.equal(await evalJs(`Object.hasOwn(JSON.parse(localStorage.getItem('thinloop.picker')), 'hidden')`), false);
+  const modelCheckbox = 'document.querySelector("#modelChoices input")';
+  await evalJs(`document.getElementById('settings').click()`);
+  const modelId = await evalJs(`${modelCheckbox}.dataset.model`);
+  await evalJs(`${modelCheckbox}.click()`);
+  for (let i = 0; i < 40; i++) {
+    if (await evalJs(`!${modelCheckbox}.disabled && !${modelCheckbox}.checked`)) break;
+    await delay(50);
+  }
+  assert.deepEqual(await modelPrefs(), { 'openai-responses': ['legacy-model', modelId] });
+  assert.equal(await evalJs(`Array.from(document.getElementById('model').options).some(option => option.value === ${JSON.stringify(modelId)})`), false);
+  await evalJs(`document.getElementById('openUsageMetrics').click()`);
+  for (let i = 0; i < 60; i++) {
+    if (await evalJs(`Boolean(document.querySelector('.metrics-segment'))`)) break;
+    await delay(50);
+  }
+  const projectLabels = await evalJs(`Array.from(document.querySelectorAll('.metrics-project .metrics-group-label')).map(e => e.textContent)`);
+  assert.deepEqual(new Set(projectLabels), new Set(['@example/static-app', path.basename(home)]));
+  assert.deepEqual(await evalJs(`Array.from(document.querySelectorAll('.metrics-totals dd')).slice(0, 3).map(e => e.textContent)`), ['2', '3', '55']);
+  await evalJs(`document.querySelector('.metrics-segment').dispatchEvent(new MouseEvent('click'))`);
+  const models = `Array.from(document.querySelectorAll('.metrics-model .metrics-group-label')).map(e => e.textContent)`;
+  assert.deepEqual(await evalJs(models), ['one', 'three']);
+  await evalJs(`document.querySelector('.metrics-project button').click()`);
+  assert.equal((await evalJs(models)).length, 1);
+  await evalJs(`document.querySelector('.metrics-model button').click()`);
+  assert.equal(await evalJs(`document.querySelector('.metrics-model button').getAttribute('aria-pressed')`), 'true');
+  assert.equal(await evalJs(`document.querySelector('.metrics-totals dd').textContent`), '1');
+  await evalJs(`Array.from(document.querySelectorAll('.metrics-toolbar button')).find(e => e.textContent === 'Clear filters').click()`);
+  assert.equal(await evalJs(`document.querySelector('.metrics-totals dd').textContent`), '2');
+  await evalJs(`document.getElementById('closeUsageMetrics').click()`);
+  await evalJs(`document.getElementById('back').click()`);
+  const awakeCard = async () => evalJs(`(() => {
+    const power = [...document.querySelectorAll('#settingsInner .card')].find(c => c.querySelector('h2')?.textContent === 'Power');
+    const sel = power?.querySelector('select');
+    return sel ? { value: sel.value, options: [...sel.options].map(o => o.value) } : null;
+  })()`);
+  const power = await awakeCard();
+  assert.deepEqual(power, { value: 'normal', options: ['normal', 'active', 'open'] }, 'Power card should expose the three keep-awake modes with normal as default');
+  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .card')].find(c => c.querySelector('h2')?.textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'open'; sel.onchange(new Event('change')); })()`);
+  const awakeConfig = async () => JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8').catch(() => '{}'));
+  for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'open') break; await delay(50); }
+  assert.equal((await awakeConfig()).awakeMode, 'open', 'Choosing a keep-awake mode should persist to config.json');
+  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .card')].find(c => c.querySelector('h2')?.textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'normal'; sel.onchange(new Event('change')); })()`);
+  for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'normal') break; await delay(50); }
   const oToggle = await evalJs(`(() => {
     const eUnread = document.getElementById('unreadFilter');
     const sBefore = eUnread.getAttribute('aria-pressed');
@@ -934,7 +1020,7 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
     iTurn++;
     yield { summaryDelta: `Thinking step ${iTurn}` };
     yield { textDelta: `Answer ${iTurn}.` };
-    yield { usage: { prompt_tokens: 10 * iTurn, completion_tokens: 5 * iTurn } };
+    yield { usage: { prompt_tokens: 10 * iTurn, completion_tokens: 5 * iTurn, cached_tokens: 4 * iTurn } };
   } };
   const options = { provider, port: 0, home: sHome, cwd: sRepo, model: 'fixture', updateStatus: async () => null };
   let service = await startWeb(options);
@@ -968,7 +1054,7 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   await call('send', { id, task: 'Follow-up prompt', effort: 'low' });
   const oDetail = await idle(id);
   assert.ok(Number.isFinite(oDetail.started));
-  assert.deepEqual(oDetail.tokens, { input: 30, output: 15 });
+  assert.deepEqual(oDetail.tokens, { input: 30, output: 15, cached: 12 });
   assert.equal(oDetail.turns.length, 2);
   assert.equal(oDetail.turns[0].prompt, 'First prompt');
   assert.equal(oDetail.turns[0].effort, 'high');
@@ -990,7 +1076,7 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   assert.equal(oRestored.started, oDetail.started);
   assert.deepEqual(oRestored.selection, oDetail.selection);
   assert.equal(oRestored.selection.effort, 'low');
-  assert.deepEqual(oRestored.tokens, { input: 30, output: 15 });
+  assert.deepEqual(oRestored.tokens, { input: 30, output: 15, cached: 12 });
   assert.equal(oRestored.turns.length, 2);
   assert.equal(oRestored.turns[1].summary, 'Thinking step 2');
 });
@@ -1511,4 +1597,48 @@ test('state strips draft attachment payloads while draft-detail returns them, an
   const oFullDetail = await call({ action: 'detail', id });
   const oFullTool = oFullDetail.messages.find(m => m.role === 'tool');
   assert.ok(oFullTool.content.includes(sBigStdout), 'default detail must preserve full tool output');
+});
+
+test('mark-complete clears Needs input status and persists across server restart', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-mark-complete-'));
+  const sProject = path.join(sHome, 'proj');
+  await mkdir(sProject, { recursive: true });
+  const provider = {
+    async *stream() {
+      yield { textDelta: 'All done! Let me know if you want me to deploy it.' };
+      yield { usage: { prompt_tokens: 1, completion_tokens: 1 } };
+    }
+  };
+  let oWeb = await startWeb({ home: sHome, cwd: sProject, port: 0, provider, updateStatus: async () => null });
+  t.after(async () => {
+    oWeb.server.closeAllConnections();
+    if (oWeb.server.listening) await new Promise(resolve => oWeb.server.close(resolve));
+    await rm(sHome, { recursive: true, force: true });
+  });
+  const call = async (oWebInst, oBody) => {
+    const oRes = await fetch(new URL('/api', oWebInst.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${new URL(oWebInst.url).hash.slice(1)}` },
+      body: JSON.stringify(oBody)
+    });
+    assert.equal(oRes.status, 200);
+    return oRes.json();
+  };
+  const { id } = await call(oWeb, { action: 'send', project: sProject, task: 'hello' });
+  for (let i = 0; i < 100; i++) {
+    if (!(await call(oWeb, { action: 'detail', id })).busy) break;
+    await delay(20);
+  }
+  const oBefore = (await call(oWeb, { action: 'state' })).chats.find(c => c.id === id);
+  assert.equal(oBefore.status, 'Needs input');
+
+  const oUpdated = await call(oWeb, { action: 'mark-complete', id });
+  assert.equal(oUpdated.status, 'Completed');
+
+  // Restart server and verify Completed status persists
+  oWeb.server.closeAllConnections();
+  await new Promise(resolve => oWeb.server.close(resolve));
+  oWeb = await startWeb({ home: sHome, cwd: sProject, port: 0, provider, updateStatus: async () => null });
+  const oAfterRestart = (await call(oWeb, { action: 'state' })).chats.find(c => c.id === id);
+  assert.equal(oAfterRestart.status, 'Completed');
 });
