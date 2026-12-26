@@ -336,17 +336,73 @@ async function verifyIconFile(sRootReal, sCandidatePath) {
   } catch { return null; }
 }
 
-// Read only the root manifest. Package names are display labels, not project IDs.
-export async function findProjectName(root) {
+const aProjectManifestCandidates = [
+  'package.json',
+  'manifest.webmanifest', 'manifest.json', 'site.webmanifest',
+  'public/manifest.webmanifest', 'public/manifest.json', 'public/site.webmanifest',
+  'web/public/manifest.webmanifest', 'web/public/manifest.json',
+  'src/manifest.webmanifest', 'src/manifest.json'
+];
+
+async function readManifestName(sRootReal, sCandidatePath) {
   try {
-    const realRoot = await realpath(root);
-    const manifest = await realpath(path.join(realRoot, 'package.json'));
-    if (!containsPath(realRoot, manifest)) return null;
-    const info = await stat(manifest);
-    if (!info.isFile() || info.size > 1024 * 1024) return null;
-    const { name } = JSON.parse((await readFile(manifest, 'utf8')).replace(/^\uFEFF/, '')) ?? {};
-    return typeof name === 'string' ? name.trim() || null : null;
+    const sReal = await realpath(sCandidatePath);
+    if (!containsPath(sRootReal, sReal)) return null;
+    const oInfo = await stat(sReal);
+    if (!oInfo.isFile() || oInfo.size > 1024 * 1024) return null;
+    const oManifest = JSON.parse((await readFile(sReal, 'utf8')).replace(/^\uFEFF/, '')) ?? {};
+    const sName = typeof oManifest.name === 'string' ? oManifest.name.trim() : '';
+    if (sName) return sName;
+    const sShortName = typeof oManifest.short_name === 'string' ? oManifest.short_name.trim() : '';
+    return sShortName || null;
   } catch { return null; }
+}
+
+function parseHtmlManifestHref(sHtml) {
+  const aLinks = sHtml.match(/<link\b[^>]*>/gi) ?? [];
+  for (const sTag of aLinks) {
+    const oRel = sTag.match(/\brel\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const sRel = (oRel?.[1] ?? oRel?.[2] ?? oRel?.[3] ?? '').toLowerCase();
+    if (!/\bmanifest\b/.test(sRel)) continue;
+    const oHref = sTag.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const sHref = (oHref?.[1] ?? oHref?.[2] ?? oHref?.[3] ?? '').trim();
+    if (!sHref || /^(?:https?:|data:|\/\/)/i.test(sHref)) continue;
+    return sHref.split(/[?#]/, 1)[0];
+  }
+  return '';
+}
+
+// Read package.json or PWA web manifest for a project display label (not a project ID).
+export async function findProjectName(root) {
+  let realRoot;
+  try { realRoot = await realpath(root); } catch { return null; }
+  for (const sRel of aProjectManifestCandidates) {
+    const sName = await readManifestName(realRoot, path.join(realRoot, sRel));
+    if (sName) return sName;
+  }
+  // Fall back to <link rel="manifest" href="..."> in common index.html locations.
+  for (const sHtmlRel of aIconHtmlCandidates) {
+    const sHtmlPath = path.join(realRoot, sHtmlRel);
+    let sHtml = '';
+    try {
+      const sRealHtml = await realpath(sHtmlPath);
+      if (!containsPath(realRoot, sRealHtml)) continue;
+      const oHandle = await open(sRealHtml, 'r');
+      try {
+        const oBuf = Buffer.alloc(16384);
+        const { bytesRead } = await oHandle.read(oBuf, 0, oBuf.length, 0);
+        sHtml = oBuf.subarray(0, bytesRead).toString('utf8');
+      } finally { await oHandle.close(); }
+    } catch { continue; }
+    const sHref = parseHtmlManifestHref(sHtml);
+    if (!sHref) continue;
+    const sTarget = sHref.startsWith('/')
+      ? path.join(realRoot, sHref.slice(1))
+      : path.join(path.dirname(sHtmlPath), sHref);
+    const sName = await readManifestName(realRoot, sTarget);
+    if (sName) return sName;
+  }
+  return null;
 }
 
 // Locate a project favicon/icon file inside sRoot (used for conversation inbox avatars).

@@ -57,3 +57,28 @@ test('usage metrics preserve turn attribution across model switches and keep leg
     inputTokens: 10, outputTokens: 8, elapsedMs: 45, created: 1, edited: 0, deleted: 0
   });
 });
+
+test('findProjectName reads PWA manifests and <link rel="manifest"> when package.json is absent', async t => {
+  const { findProjectName } = await import('../web/workspace.js');
+  const root = await mkdtemp(path.join(os.tmpdir(), 'thinloop-pwa-name-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const pwaRoot = path.join(root, 'pwa-root');
+  await mkdir(pwaRoot);
+  await writeFile(path.join(pwaRoot, 'manifest.webmanifest'), JSON.stringify({ name: 'InkScape', short_name: 'Ink' }));
+  assert.equal(await findProjectName(pwaRoot), 'InkScape');
+
+  const pwaShort = path.join(root, 'pwa-short');
+  await mkdir(pwaShort);
+  await writeFile(path.join(pwaShort, 'manifest.json'), JSON.stringify({ short_name: 'PP:UNDOC' }));
+  assert.equal(await findProjectName(pwaShort), 'PP:UNDOC');
+
+  const pwaLinked = path.join(root, 'pwa-linked');
+  await mkdir(path.join(pwaLinked, 'app'), { recursive: true });
+  await writeFile(path.join(pwaLinked, 'index.html'), '<html><head><link rel="manifest" href="app/app.webmanifest"></head></html>');
+  await writeFile(path.join(pwaLinked, 'app', 'app.webmanifest'), JSON.stringify({ name: 'Linked App' }));
+  assert.equal(await findProjectName(pwaLinked), 'Linked App');
+
+  // package.json still takes precedence when both exist.
+  await writeFile(path.join(pwaRoot, 'package.json'), JSON.stringify({ name: 'pkg-wins' }));
+  assert.equal(await findProjectName(pwaRoot), 'pkg-wins');
+});
