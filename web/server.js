@@ -17,6 +17,7 @@ import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from '.
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { executeTurn } from '../core/loop.js';
+import { compactMessages, estimateTokens, findLowQuotaWindow, oDefaultCompaction, resolveVendorCompaction } from '../core/compaction.js';
 import { findProjectIcon, findProjectName, workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
 import { copilotAccount, copilotLogin } from '../providers/copilot.js';
@@ -142,6 +143,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   let bWindowsNotifications = Boolean(oConfig.windowsNotifications);
   let sAwakeMode = AWAKE_MODES.includes(oConfig.awakeMode) ? oConfig.awakeMode : 'normal';
+  let oColdStartCompaction = resolveVendorCompaction(oConfig.coldStartCompaction);
   const oAwake = awakeSupported() ? makeAwakeController() : null;
   function conversationActive() {
     return dispatching || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
@@ -215,7 +217,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   function register(oSession, sTitle, iUpdated, iStarted = iUpdated) {
     const id = path.basename(oSession.directory);
-    const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, started: iStarted, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0,
+    const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, started: iStarted, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0, compactedQuotaKey: '',
       tokens: null, turns: [], currentTurn: null, rollback: null, babysit: Boolean(oConfig.babysit?.[id]) };
     oChats.set(id, oChat);
     return oChat;
@@ -424,7 +426,31 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               return '';
             }
             const { skills } = await discover(oChat.session.workspace, home);
-            return executeTurn({ session: oChat.session, skills, instructions: await instructions(home, task.setup), provider: bFixed ? provider : registry.build(selection), prices, task: sTask, userContent, resume, ephemeral, backend, beforeShell, signal,
+            const oActiveProvider = bFixed ? provider : registry.build(selection);
+            const prepareCompaction = async (aMessages, { signal: oSignal }) => {
+              const sProviderId = selection?.provider;
+              if (!sProviderId || !oColdStartCompaction[sProviderId]) return null;
+              if (estimateTokens(aMessages) < oDefaultCompaction.minContextTokens) return null;
+              const aUsage = await usage().catch(() => []);
+              const oLow = findLowQuotaWindow(aUsage, sProviderId, oDefaultCompaction.thresholdPercent);
+              if (!oLow) return null;
+              const sQuotaKey = `${sProviderId}:${oLow.label}:${oLow.reset ?? 'none'}`;
+              if (oChat.compactedQuotaKey === sQuotaKey) return null;
+              oChat.compactedQuotaKey = sQuotaKey;
+              try {
+                const oResult = await compactMessages(aMessages, oActiveProvider, { keepTokens: oDefaultCompaction.keepTokens, signal: oSignal });
+                if (oResult.compacted) {
+                  appendLive(oChat, 'recovery', `Compacted context before quota reset (${Math.round(oLow.remaining)}% ${oLow.label} left · ~${oResult.beforeTokens.toLocaleString()} → ~${oResult.afterTokens.toLocaleString()} est. tokens)`);
+                  oChat.base = oResult.messages;
+                  publish({ type: 'refresh', id: oChat.id });
+                }
+                return oResult;
+              } catch {
+                oChat.compactedQuotaKey = '';
+                return null;
+              }
+            };
+            return executeTurn({ session: oChat.session, skills, instructions: await instructions(home, task.setup), provider: oActiveProvider, prices, task: sTask, userContent, resume, ephemeral, backend, beforeShell, prepareCompaction, signal,
               onRetry: async (attempt, limit) => {
                 oChat.base = await oChat.session.read();
                 oChat.live = [];
@@ -708,10 +734,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { awakeMode: sAwakeMode };
     }
     if (oBody.action === 'model-visibility') return saveModelVisibility(oBody);
+    if (oBody.action === 'cold-start-compaction') {
+      const sProvider = oBody.provider;
+      if (!Object.hasOwn(oColdStartCompaction, sProvider)) throw new Error('Unsupported provider for cold-start compaction.');
+      if (typeof oBody.enabled !== 'boolean') throw new Error('Choose enabled true or false.');
+      await serializeMutation(() => updateConfig(home, oCfg => {
+        oCfg.coldStartCompaction = { ...resolveVendorCompaction(oCfg.coldStartCompaction), [sProvider]: oBody.enabled };
+      }));
+      oColdStartCompaction = { ...oColdStartCompaction, [sProvider]: oBody.enabled };
+      publish({ type: 'index' });
+      return { coldStartCompaction: oColdStartCompaction };
+    }
     if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)), ...await projectPresentation(),
       hiddenProjects: [...hiddenProjects], drafts: drafts.map(draftSummary), chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
       hiddenModels: savedHiddenModels,
+      coldStartCompaction: oColdStartCompaction,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       windowsNotifications: bWindowsNotifications, windowsNotificationsSupported: process.platform === 'win32',
       awakeMode: sAwakeMode, awakeSupported: awakeSupported(),

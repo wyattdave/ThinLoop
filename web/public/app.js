@@ -2936,6 +2936,34 @@ function showClosed(bRestart) {
 }
 byId('back').onclick = closeSettings;
 
+function vendorCompactionToggle(oProfile) {
+  if (!['openai-responses', 'opencode-go', 'copilot'].includes(oProfile.id)) return null;
+  const bDefault = oProfile.id !== 'copilot';
+  const eCheck = input('checkbox');
+  eCheck.checked = typeof oState.coldStartCompaction?.[oProfile.id] === 'boolean'
+    ? oState.coldStartCompaction[oProfile.id] : bDefault;
+  eCheck.setAttribute('aria-label', `Compact context before quota reset for ${oProfile.label}`);
+  eCheck.onchange = async () => {
+    const bNext = eCheck.checked;
+    eCheck.disabled = true;
+    try {
+      const oRes = await api('cold-start-compaction', { provider: oProfile.id, enabled: bNext });
+      oState.coldStartCompaction = oRes.coldStartCompaction;
+      eCheck.checked = Boolean(oRes.coldStartCompaction?.[oProfile.id]);
+      notice(`${oProfile.label}: pre-reset compaction ${eCheck.checked ? 'enabled' : 'disabled'}.`);
+    } catch (oError) {
+      eCheck.checked = !bNext;
+      showError(oError.message);
+    } finally {
+      eCheck.disabled = false;
+    }
+  };
+  const eLabel = element('label');
+  eLabel.className = 'inlineCheck';
+  eLabel.title = 'When remaining subscription quota drops to 8% or less, compact older history while prompt cache is still warm so resuming after reset avoids a cold-start token spike.';
+  eLabel.append(eCheck, 'Compact context near quota limit (≤8% left) for cold-start resume');
+  return eLabel;
+}
 function goAccountCard(oProfile) {
   const eCard = element('div');
   eCard.className = 'account';
@@ -2956,7 +2984,8 @@ function goAccountCard(oProfile) {
     if (bSettings) renderSettings();
   }));
   eRow.append(button('Check connection', async () => { await discoverModels(oProfile); renderSettings(); }));
-  eCard.append(element('h3', oProfile.label), eStatus, element('p', oProfile.endpoint), eRow, eLogin);
+  const eCompact = vendorCompactionToggle(oProfile);
+  eCard.append(element('h3', oProfile.label), eStatus, element('p', oProfile.endpoint), eRow, ...(eCompact ? [eCompact] : []), eLogin);
   return eCard;
 }
 // Option B: paste an OpenCode Go API key; the server validates it first.
@@ -3082,7 +3111,8 @@ function accountControls(oProfile) {
     }));
   }
   eRow.append(button('Check connection', async () => { await discoverModels(oProfile); renderSettings(); }));
-  eCard.append(element('h3', oProfile.label), eStatus, element('p', oProfile.endpoint), eRow, eLogin);
+  const eCompact = vendorCompactionToggle(oProfile);
+  eCard.append(element('h3', oProfile.label), eStatus, element('p', oProfile.endpoint), eRow, ...(eCompact ? [eCompact] : []), eLogin);
   return eCard;
 }
 // Shared device-code sign-in flow for GitHub, ChatGPT and OpenCode: the code and
