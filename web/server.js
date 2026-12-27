@@ -86,6 +86,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   let iActiveRequests = 0;
   let sInstalledVersion;
   let bUpdating = false;
+  let dispatching = false;
   function isWorking() {
     return iActiveRequests > 0 || dispatching || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
   }
@@ -1558,7 +1559,6 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oFailure.code !== 'EADDRINUSE') throw oFailure;
     if (iOffset >= 19) throw new Error(`Ports ${port} to ${port + 19} are all busy. Free one and retry.`);
   }
-  let dispatching = false;
   const timer = setInterval(async () => {
     if (dispatching || bClosing) return;
     dispatching = true;
