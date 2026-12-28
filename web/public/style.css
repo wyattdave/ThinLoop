@@ -267,7 +267,7 @@ details[open]>.projectSummary::before{content:"▾"}
 .iconButton{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;font-size:14px;line-height:1;vertical-align:middle;color:var(--muted)}
 .iconButton:hover{color:var(--text)}
 #mailRows>.empty{padding:12px}
-/* Narrow workbench: one pane at a time, with chat as the default. */
+/* Narrow workbench: one pane at a time, with Inbox as the default. */
 .sidebarHead,.sidebarFoot{display:flex;align-items:center;gap:6px}
 .sidebarHead{justify-content:space-between}
 #new,#settings{display:flex;align-items:center;gap:8px}
@@ -849,3 +849,67 @@ article[data-type=error] strong{color:inherit}
 .metrics-footnote,.metrics-muted{margin:0}
 @media(max-width:740px){.metrics-charts{grid-template-columns:1fr 1fr}.metrics-provider{grid-column:1/-1}.metrics-provider svg{margin-inline-start:0}}
 @media(max-width:480px){#usageMetricsBody,.metrics-heading{padding-inline:12px}.metrics-charts{grid-template-columns:1fr}.metrics-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics-totals div:nth-child(2n){border-inline-end:0}.metrics-totals div:nth-last-child(-n+4){border-bottom:1px solid var(--line)}.metrics-totals div:nth-last-child(-n+2){border-bottom:0}}
+
+/* Mobile conversation: fixed tab strip above independently scrolling content. */
+@media (max-width:950px) {
+  #canvas.mobileConversation.active,
+  #canvas.mobileConversation.active.centerFocus:has(#composer:focus-within) {
+    display:flex;align-items:stretch;overflow:auto;scrollbar-gutter:auto;
+    padding:0 12px max(6px,env(safe-area-inset-bottom));gap:8px
+  }
+  #mobileConversationTabs {
+    display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.2fr);
+    flex:none;margin-inline:-12px;padding-inline:12px;
+    border-bottom:1px solid var(--line);background:var(--rail)
+  }
+  #mobileConversationTabs button {
+    border-bottom:2px solid transparent;border-radius:0;min-height:44px;
+    padding:4px 2px;text-align:center;font-size:clamp(11px,3.5vw,14px);font-weight:600;color:var(--muted)
+  }
+  #mobileConversationTabs button[aria-selected=true] {
+    color:var(--accent);border-bottom-color:var(--accent);
+    background:color-mix(in srgb,var(--accent) 7%,var(--rail))
+  }
+  #mobileConversationTabs button:focus-visible,
+  .mobileConversation [role=tabpanel]:focus-visible {outline-offset:-2px}
+  .mobileConversation :is(#splitLeft,#mobileResponses,#splitRight) {
+    flex:1 0 96px;min-height:0;min-width:0;overflow:auto;scroll-padding:4px
+  }
+  .mobileConversation #splitRight {display:flex}
+  .mobileConversation :is(#splitLeft,#mobileResponses) {display:grid;align-content:start;gap:8px;padding:4px}
+  .mobileConversation #mobileResponses {position:relative}
+  .mobileConversation #splitFollowList {overflow:visible;padding:0}
+  .mobileConversation .splitFollow {overflow:visible}
+  .mobileConversation .splitFollowBar {display:none}
+  .mobileConversation :is(.splitPrimary,.splitPromptBody) {max-height:none;overflow:visible}
+  .mobileResponse {
+    min-width:0;margin:0;padding:12px;border:1px solid var(--line);
+    border-inline-start:3px solid var(--line);border-radius:10px;background:var(--surface)
+  }
+  .mobileResponse.selected {
+    border-color:var(--accent);background:color-mix(in srgb,var(--accent) 8%,var(--surface))
+  }
+  .mobileResponse .eyebrow {margin:0;text-transform:uppercase;letter-spacing:.06em}
+  .mobileResponse.selected .eyebrow {color:var(--accent)}
+  .mobileConversation #splitStats {width:100%;align-self:flex-start;grid-template-columns:repeat(auto-fit,minmax(112px,1fr))}
+  .mobileConversation .splitStat {background:var(--rail);border:1px solid var(--line);border-radius:6px;padding:8px}
+  .mobileConversation #splitFeedSection {flex:1;width:100%}
+  #canvas.mobileConversation.active #composer,
+  #canvas.mobileConversation.active #meter {position:static;width:100%;box-shadow:none}
+  #canvas.mobileConversation.active #composer {margin-top:4px}
+  .mobileConversation #task {height:clamp(130px,28vh,260px)}
+  #canvas.mobileConversation.active #meter {flex:none;padding:0}
+}
+
+/* The /mobile workbench reuses the same rails and responsive composer. */
+#mobileTools{padding:4px 10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#mobileTools button{display:inline-flex;align-items:center;gap:5px}
+#mobileSyncStatus,#mobileComposeStatus{color:var(--muted);font-size:12px;margin:0}
+#mobileSyncStatus{flex-basis:100%}
+#mobileComposeStatus{padding:6px 12px;border-bottom:1px solid var(--line)}
+#mobileRepair{font-size:12px}
+.mobileCamera{display:block;width:100%;max-height:48dvh;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:var(--rail)}
+#openMobileApp{font-size:12px;white-space:nowrap}
+#sidebar.collapsed #openMobileApp{white-space:normal;text-align:center}
+.mobileOutboxRow{flex-wrap:wrap}
+.mobileOutboxRow small{flex-basis:100%;color:var(--danger)}

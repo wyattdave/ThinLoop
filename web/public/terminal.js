@@ -29,7 +29,7 @@ function start(project) {
   }));
   term.open(host);
   fit.fit();
-  const socket = new WebSocket(`ws://${location.host}/terminal`);
+  const socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/terminal`);
   const send = frame => socket.send(JSON.stringify(frame));
   const size = () => ({ cols: term.cols, rows: term.rows });
   const pending = [];

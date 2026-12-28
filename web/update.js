@@ -11,7 +11,9 @@ const exec = promisify(execFile);
 export const oPackageInfo = {
   name: '@wyattdave/thinloop',
   registry: 'https://registry.npmjs.org/@wyattdave/thinloop',
-  npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop'
+  npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop',
+  stableTag: 'latest',
+  testTag: 'test'
 };
 
 export function isNewer(sLatest, sCurrent) {
@@ -36,7 +38,9 @@ async function installPrefix(sSelfUrl, inspect) {
   catch { return null; }
 }
 
-export async function updateStatus(sCurrent, { fetchImpl = fetch, selfUrl = import.meta.url, inspect = stat } = {}) {
+export async function updateStatus(sCurrent, { channel = 'stable', fetchImpl = fetch, selfUrl = import.meta.url, inspect = stat } = {}) {
+  // Early Release testers track the `test` dist-tag; everyone else tracks `latest`.
+  const sTag = channel === 'test' ? oPackageInfo.testTag : oPackageInfo.stableTag;
   let sLatest = null;
   let sTarball = null;
   try {
@@ -44,11 +48,12 @@ export async function updateStatus(sCurrent, { fetchImpl = fetch, selfUrl = impo
       signal: AbortSignal.timeout(10000) });
     if (oResponse.ok) {
       const oDoc = await oResponse.json();
-      sLatest = oDoc['dist-tags']?.latest ?? null;
+      sLatest = oDoc['dist-tags']?.[sTag] ?? null;
       sTarball = (sLatest && oDoc.versions?.[sLatest]?.dist?.tarball) || null;
     }
   } catch { /* Offline or blocked: the card offers a manual retry. */ }
-  return { current: sCurrent, latest: sLatest,
+  return { current: sCurrent, channel,
+    latest: sLatest,
     ...(sTarball && { tarball: sTarball }),
     upToDate: sLatest === null ? null : !isNewer(sLatest, sCurrent),
     install: await installPrefix(selfUrl, inspect) ? 'global' : /\/_npx\//i.test(selfUrl) ? 'npx' : 'source', npmUrl: oPackageInfo.npmUrl };
@@ -81,7 +86,7 @@ async function waitForTarball(sTarball, { fetchImpl = fetch, sleep = ms => new P
 }
 
 export async function runGlobalUpdate(run = exec, selfUrl = import.meta.url, inspect = stat,
-  { tarball = null, fetchImpl = fetch, sleep, retries = 3, baseDelayMs = 2000 } = {}) {
+  { tag = oPackageInfo.stableTag, tarball = null, fetchImpl = fetch, sleep, retries = 3, baseDelayMs = 2000 } = {}) {
   const sPrefix = await installPrefix(selfUrl, inspect);
   if (!sPrefix) throw new Error('This copy is not a global installation.');
   // A newly published package can appear in the npm metadata before the CDN
@@ -96,7 +101,7 @@ export async function runGlobalUpdate(run = exec, selfUrl = import.meta.url, ins
   const pause = sleep ?? (ms => new Promise(r => setTimeout(r, ms)));
   for (let iAttempt = 0; ; iAttempt++) {
     try {
-      const { stdout } = await run(sCmd, ['/d', '/s', '/c', `npm install --global ${oPackageInfo.name}@latest`], oRunOptions);
+      const { stdout } = await run(sCmd, ['/d', '/s', '/c', `npm install --global ${oPackageInfo.name}@${tag}`], oRunOptions);
       return stdout;
     } catch (oError) {
       const sText = [oError?.stderr, oError?.stdout, oError?.message].filter(Boolean).join('\n');

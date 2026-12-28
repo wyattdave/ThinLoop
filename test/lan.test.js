@@ -30,6 +30,8 @@ test('LAN pairing, expiry, access gates, live revocation and shutdown', { skip: 
   const { url: remote } = await manage('lan-enable');
   assert.notEqual(new URL(remote).hostname, '127.0.0.1');
   assert.equal((await fetch(remote, { redirect: 'manual' })).headers.get('location'), '/pair');
+  assert.equal((await fetch(`${remote}/mobile`, { redirect: 'manual' })).headers.get('location'), '/mobile/pair');
+  assert.equal((await fetch(`${remote}/mobile-worker.js`)).status, 401);
   const form = await fetch(`${remote}/pair`);
   assert.equal(form.status, 200);
   assert.match(await form.text(), /<form/); // The themed pairing page renders for manual entry.
@@ -77,6 +79,16 @@ test('LAN pairing, expiry, access gates, live revocation and shutdown', { skip: 
   const manual = await manage('lan-pair');
   const redeemed2 = await fetch(`${remote}/pair`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ code: manual.code }) });
   assert.equal(redeemed2.status, 303);
+  assert.equal(redeemed2.headers.get('location'), '/');
+  const mobilePair = await manage('lan-pair');
+  const mobileForm = await fetch(`${remote}/mobile/pair?code=${mobilePair.code}`);
+  assert.match(await mobileForm.text(), /action="\/mobile\/pair"/);
+  const mobilePairing = await fetch(`${remote}/mobile/pair`, { method: 'POST', redirect: 'manual',
+    body: new URLSearchParams({ code: mobilePair.code }) });
+  assert.equal(mobilePairing.status, 303);
+  assert.equal(mobilePairing.headers.get('location'), '/mobile');
+  const mobileCookie = mobilePairing.headers.get('set-cookie').split(';')[0];
+  assert.equal((await fetch(`${remote}/mobile`, { headers: { cookie: mobileCookie } })).status, 200);
   assert.equal((await manage('lan-disable')).enabled, false);
   assert.deepEqual(JSON.parse(await readFile(path.join(home, 'devices.json'))), []);
   await assert.rejects(fetch(`${remote}/pair`));
