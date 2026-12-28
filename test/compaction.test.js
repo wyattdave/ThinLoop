@@ -9,8 +9,10 @@ import {
   findCompactionBoundary,
   findLowQuotaWindow,
   pruneToolOutputs,
-  resolveVendorCompaction
+  resolveVendorCompaction,
+  shouldPruneToolOutputs
 } from '../core/compaction.js';
+import { executeTurn } from '../core/loop.js';
 import { createSession, openSession } from '../core/session.js';
 import { startWeb } from '../web/server.js';
 
@@ -124,13 +126,13 @@ test('compactMessages keeps system prefix byte-for-byte identical and rolls prev
 
 test('findLowQuotaWindow triggers when remaining quota is between >0% and thresholdPercent', () => {
   const aUsage = [
-    { id: 'openai-responses', windows: [{ label: '5 hour', remaining: 7, reset: 999 }, { label: 'Weekly', remaining: 60, reset: 1999 }] },
+    { id: 'openai-responses', windows: [{ label: '5 hour', remaining: 4, reset: 999 }, { label: 'Weekly', remaining: 60, reset: 1999 }] },
     { id: 'copilot', windows: [{ label: 'Coding', remaining: 50, reset: 999 }] },
     { id: 'opencode-go', windows: [{ label: '5 hour', remaining: 0, reset: 999 }] }
   ];
-  assert.equal(findLowQuotaWindow(aUsage, 'openai-responses', 8)?.label, '5 hour');
-  assert.equal(findLowQuotaWindow(aUsage, 'copilot', 8), null);
-  assert.equal(findLowQuotaWindow(aUsage, 'opencode-go', 8), null, '0% remaining means already exhausted');
+  assert.equal(findLowQuotaWindow(aUsage, 'openai-responses')?.label, '5 hour');
+  assert.equal(findLowQuotaWindow(aUsage, 'copilot'), null);
+  assert.equal(findLowQuotaWindow(aUsage, 'opencode-go'), null, '0% remaining means already exhausted');
 });
 
 test('model context survives reopening and appending but does not mask transcript edits or undone turns', async t => {
@@ -181,7 +183,7 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
   const oService = await startWeb({
     home: sHome, cwd: sHome, port: 0, model: 'fixture',
     provider: oProvider,
-    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 6, reset: iReset }] }],
+    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 4, reset: iReset }] }],
     updateStatus: async () => null
   });
   t.after(async () => {
@@ -221,7 +223,7 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
   const oService2 = await startWeb({
     home: sHome, cwd: sHome, port: 0, model: 'fixture',
     provider: oProvider,
-    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 6, reset: iReset }] }],
+    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 4, reset: iReset }] }],
     updateStatus: async () => null
   });
   t.after(async () => {
@@ -271,4 +273,117 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
   }
   assert.equal(bSawSummaryPrompt, false, 'should only compact once per quota window');
   assert.ok(aInferenceRequests[1].some(m => extractCompactedSummary(m) !== null), 'subsequent turns still use the summary');
+});
+
+test('executeTurn prunes bulky old tool outputs once per turn into the model context, transcript stays verbatim', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-prune-loop-'));
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  const oSession = await createSession(sHome, sHome);
+  const sBulky = 'x'.repeat(22000); // 3x outputs => ~66k saved chars clears the 15k-token batch trigger
+  // Seed history: one bulky tool output well outside the recent keep window, plus recent turns.
+  await oSession.append([
+    { role: 'user', content: 'inspect big file' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call1', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'cat big.txt', timeoutMs: 15000 }) } }] },
+    { role: 'tool', tool_call_id: 'call1', content: sBulky },
+    { role: 'assistant', content: 'done inspecting' },
+    { role: 'user', content: 'inspect again' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call9', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'cat big2.txt', timeoutMs: 15000 }) } }] },
+    { role: 'tool', tool_call_id: 'call9', content: sBulky },
+    { role: 'assistant', content: 'done again' },
+    { role: 'user', content: 'inspect more' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call3', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'cat big3.txt', timeoutMs: 15000 }) } }] },
+    { role: 'tool', tool_call_id: 'call3', content: sBulky },
+    { role: 'assistant', content: 'done more' },
+    // Recent window must exceed keepTokens so the bulky outputs land outside it.
+    { role: 'user', content: 'recent prompt ' + 'y'.repeat(50000) },
+    { role: 'assistant', content: 'recent reply ' + 'z'.repeat(15000) }
+  ]);
+  const aBefore = await oSession.read();
+  const aRequests = [];
+  let iInferenceCalls = 0;
+  const oProvider = {
+    async *stream(oReq) {
+      aRequests.push(oReq);
+      iInferenceCalls++;
+      if (iInferenceCalls === 1) {
+        yield { toolCall: { id: 'call2', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'echo hi', timeoutMs: 15000 }) } } };
+        yield { usage: { prompt_tokens: 10, completion_tokens: 5 } };
+      } else {
+        yield { textDelta: 'Finished.' };
+        yield { usage: { prompt_tokens: 10, completion_tokens: 5 } };
+      }
+    }
+  };
+  const aPrunes = [];
+  await executeTurn({ session: oSession, provider: oProvider, task: 'continue', backend: { kind: 'bash', executable: 'bash' },
+    onTool: () => {}, onText: () => {}, onMeter: () => {}, onPrune: o => aPrunes.push(o) });
+  // The cache-break notice fires once, before the turn's first inference.
+  assert.equal(aPrunes.length, 1);
+  assert.equal(aPrunes[0].prunedCount, 3);
+  assert.ok(aPrunes[0].afterTokens < aPrunes[0].beforeTokens - 10000);
+  // Transcript keeps the bulky output verbatim.
+  const aAfter = await oSession.read();
+  assert.equal(aAfter.find(m => m.role === 'tool' && m.tool_call_id === 'call1')?.content, sBulky, 'transcript stays verbatim');
+  // Both inference requests used the pruned model context: the bulky output is stubbed,
+  // the tool call arguments are preserved, and the stub is byte-identical across iterations.
+  const aToolMsgs1 = aRequests[0].messages.filter(m => m.role === 'tool' && m.tool_call_id === 'call1');
+  const aToolMsgs2 = aRequests[1]?.messages?.filter(m => m.role === 'tool' && m.tool_call_id === 'call1') ?? [];
+  assert.equal(aToolMsgs1.length, 1);
+  assert.match(aToolMsgs1[0].content, /^\[Output pruned: shell \(\d+ chars\)\]$/);
+  if (aToolMsgs2.length) assert.equal(aToolMsgs2[0].content, aToolMsgs1[0].content, 'stable prefix across tool iterations');
+  // The tool call that produced it is still visible to the model.
+  assert.ok(aRequests[0].messages.some(m => Array.isArray(m.tool_calls) && m.tool_calls.some(c => c.id === 'call1')));
+});
+
+test('executeTurn skips pruning when savings do not clear the re-cache threshold', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-prune-gate-'));
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  const oSession = await createSession(sHome, sHome);
+  const sModest = 'z'.repeat(1200); // > minPruneChars but far below the batch trigger
+  await oSession.append([
+    { role: 'user', content: 'inspect' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'call1', type: 'function', function: { name: 'shell', arguments: JSON.stringify({ command: 'cat small.txt', timeoutMs: 15000 }) } }] },
+    { role: 'tool', tool_call_id: 'call1', content: sModest },
+    { role: 'assistant', content: 'done' },
+    { role: 'user', content: 'recent ' + 'y'.repeat(6000) },
+    { role: 'assistant', content: 'ok' }
+  ]);
+  const aBefore = await oSession.read();
+  const oProvider = {
+    async *stream() {
+      yield { textDelta: 'Fine.' };
+      yield { usage: { prompt_tokens: 10, completion_tokens: 5 } };
+    }
+  };
+  const aPrunes = [];
+  await executeTurn({ session: oSession, provider: oProvider, task: 'go', backend: { kind: 'bash', executable: 'bash' },
+    onTool: () => {}, onText: () => {}, onMeter: () => {}, onPrune: o => aPrunes.push(o) });
+  assert.equal(aPrunes.length, 0, 'below the batch trigger no prune notice fires');
+  // No pruning persisted: the model context equals the transcript (no compacted-context.json content used).
+  const aCtx = await oSession.readModelContext();
+  assert.equal(aCtx.find(m => m.role === 'tool' && m.tool_call_id === 'call1')?.content, sModest, 'small savings keep the prefix untouched');
+});
+
+test('shouldPruneToolOutputs batch and ceiling triggers', () => {
+  const oSystem = { role: 'system', content: 'sys' };
+  const oOldTool = { role: 'tool', tool_call_id: 'c1', content: 'x'.repeat(4000) };
+  const aMessages = [oSystem,
+    { role: 'user', content: 'a' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'shell', arguments: '{}' } }] },
+    oOldTool,
+    { role: 'assistant', content: 'b' },
+    { role: 'user', content: 'recent' }
+  ];
+  const oSmall = { savedChars: 1200 };   // ~300 tokens prunable — drip
+  const oBatch = { savedChars: 60000 };  // ~15k tokens prunable — full batch
+  // Small drip: never fires, regardless of context size.
+  assert.equal(shouldPruneToolOutputs(aMessages, oSmall), false);
+  assert.equal(shouldPruneToolOutputs([...aMessages, { role: 'user', content: 'c'.repeat(240000) }], oSmall), false,
+    'ceiling-crossing context still ignores drip savings');
+  // Full batch fires below the ceiling.
+  assert.equal(shouldPruneToolOutputs(aMessages, oBatch), true);
+  // Ceiling: 60k+ context fires on a third of a keep-window (5k tokens / 20k chars).
+  const aHuge = [...aMessages, { role: 'user', content: 'c'.repeat(240000) }];
+  assert.equal(shouldPruneToolOutputs(aHuge, { savedChars: 20000 }), true);
+  assert.equal(shouldPruneToolOutputs(aHuge, { savedChars: 1200 }), false);
 });

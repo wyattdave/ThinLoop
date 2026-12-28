@@ -486,6 +486,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
                 publish({ type: 'refresh', id: oChat.id });
               },
               onText: s => appendLive(oChat, 'text', s),
+              onPrune: o => appendLive(oChat, 'recovery', `Pruned ${o.prunedCount} stale shell output${o.prunedCount === 1 ? '' : 's'} from context (~${o.beforeTokens.toLocaleString()} → ~${o.afterTokens.toLocaleString()} est. tokens · recent turns kept verbatim)`),
               onTool: s => { iTurnShellCount++; appendLive(oChat, 'command', s); },
               onSummary: s => {
                 sTurnSummary += s;

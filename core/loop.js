@@ -5,6 +5,7 @@ import { runShell, shellTool } from '../tools/shell.js';
 import { revealChildren, skillLine } from './discovery.js';
 import { resolveShell } from '../tools/shell-backend.js';
 import { flushPendingChanges, scheduleRecordChanges, snapshot } from './changes.js';
+import { estimateTokens, oDefaultCompaction, pruneToolOutputs, shouldPruneToolOutputs } from './compaction.js';
 
 export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
@@ -67,7 +68,7 @@ async function readCompletion(provider, request, { onSummary, onText, onRetry, o
   }
 }
 
-export async function executeTurn({ session, provider, skills, instructions, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, takeSteering, prepareCompaction, signal }) {
+export async function executeTurn({ session, provider, skills, instructions, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, onPrune, takeSteering, prepareCompaction, signal }) {
   const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
@@ -86,6 +87,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
     description: shellTool.function.description.replace('a Git Bash script', 'a native PowerShell script (Git Bash unavailable)') } } : shellTool;
   if (!resume) await session.append([{ role: 'user', ...oUser }]);
   let iEphemeralIndex = -1;
+  let bFirstIteration = true;
   try {
     while (true) {
       signal?.throwIfAborted();
@@ -98,6 +100,21 @@ export async function executeTurn({ session, provider, skills, instructions, tas
           await session.saveModelContext(aTranscript, oCompacted.messages);
           aMessages = oCompacted.messages;
           iEphemeralIndex = -1;
+        }
+      }
+      // Tier-1 prune runs once, before the turn's first inference, so the pruned
+      // context is saved once and every later tool iteration reuses a stable prefix.
+      // The transcript stays verbatim; only the model context gets the stubs.
+      if (bFirstIteration) {
+        bFirstIteration = false;
+        const oPruned = pruneToolOutputs(aMessages, oDefaultCompaction.keepTokens);
+        // Batch trigger: only persist when the one-off tail re-cache is clearly
+        // outweighed — a whole keep-window of stale bulk, or a ceiling-crossing context.
+        if (shouldPruneToolOutputs(aMessages, oPruned)) {
+          await session.saveModelContext(aTranscript, oPruned.messages);
+          onPrune?.({ prunedCount: oPruned.prunedCount, savedChars: oPruned.savedChars,
+            beforeTokens: estimateTokens(aMessages), afterTokens: estimateTokens(oPruned.messages) });
+          aMessages = oPruned.messages;
         }
       }
       // One-shot skill bodies ride along for this turn's inference only —

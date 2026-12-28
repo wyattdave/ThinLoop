@@ -9,10 +9,15 @@ const iCharsPerToken = 4;
 
 export const oDefaultCompaction = {
   enabled: true,
-  thresholdPercent: 8,
+  thresholdPercent: 5,
   keepTokens: 15000,
   minContextTokens: 20000,
-  minPruneChars: 500
+  minPruneChars: 500,
+  // High-water-mark triggers for Tier-1 pruning: batch-prune only when the total
+  // context crosses the ceiling or stale prunable bulk rivals the keep window,
+  // so tiny prunes never churn the cached tail.
+  pruneCeilingTokens: 60000,
+  pruneBatchTokens: 15000
 };
 
 export const oDefaultVendorCompaction = {
@@ -115,6 +120,17 @@ export function pruneToolOutputs(aMessages, iKeepTokens = oDefaultCompaction.kee
   });
 
   return { messages: aNext, prunedCount: iPruned, savedChars: iSavedChars };
+}
+// High-water-mark trigger for Tier-1 pruning. Fires only when stale prunable bulk
+// reaches a whole keep-window's worth of tokens (batch), or the total context crosses
+// the ceiling and there is at least a third of a keep-window to reclaim. Small drips
+// below both triggers never invalidate the cached tail.
+export function shouldPruneToolOutputs(aMessages, oPruned, oOptions = oDefaultCompaction) {
+  const iPrunableTokens = Math.ceil((oPruned?.savedChars ?? 0) / iCharsPerToken);
+  if (estimateTokens(aMessages) >= oOptions.pruneCeilingTokens) {
+    return iPrunableTokens >= Math.ceil(oOptions.keepTokens / 3);
+  }
+  return iPrunableTokens >= oOptions.pruneBatchTokens;
 }
 
 // Group messages after the static prefix into atomic units so an assistant message
