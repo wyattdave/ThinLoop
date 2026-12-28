@@ -10,7 +10,11 @@ import {
   findLowQuotaWindow,
   pruneToolOutputs,
   resolveVendorCompaction,
-  shouldPruneToolOutputs
+  shouldPruneToolOutputs,
+  estimateTokens,
+  estimateTokensWithAnchor,
+  findAnchorIndex,
+  isContextOverflow
 } from '../core/compaction.js';
 import { executeTurn } from '../core/loop.js';
 import { createSession, openSession } from '../core/session.js';
@@ -386,4 +390,157 @@ test('shouldPruneToolOutputs batch and ceiling triggers', () => {
   const aHuge = [...aMessages, { role: 'user', content: 'c'.repeat(240000) }];
   assert.equal(shouldPruneToolOutputs(aHuge, { savedChars: 20000 }), true);
   assert.equal(shouldPruneToolOutputs(aHuge, { savedChars: 1200 }), false);
+});
+
+test('isContextOverflow matches provider context-length rejections and ignores other errors', () => {
+  assert.equal(isContextOverflow(new Error('Responses HTTP 400 (context_length_exceeded). Check sign-in, subscription and model.')), true);
+  assert.equal(isContextOverflow(new Error('This model\'s maximum context length is 8192 tokens.')), true);
+  assert.equal(isContextOverflow(new Error('prompt is too long: 21312 tokens > 8192 maximum')), true);
+  assert.equal(isContextOverflow(new Error('The context window is full, reduce input.')), true);
+  assert.equal(isContextOverflow(new Error('Responses HTTP 401. Check sign-in.')), false);
+  assert.equal(isContextOverflow(new Error('Model connection still unavailable.')), false);
+  assert.equal(isContextOverflow(null), false);
+});
+
+test('estimateTokensWithAnchor prefers the measured prompt size and scales the tail by the observed correction', () => {
+  const aMessages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'a'.repeat(4000) },
+    { role: 'assistant', content: 'b'.repeat(1000) },
+    { role: 'user', content: 'new work' }
+  ];
+  const iPlain = estimateTokens(aMessages);
+  assert.equal(findAnchorIndex(aMessages), 3);
+  // No anchor: identical to the plain estimate.
+  assert.equal(estimateTokensWithAnchor(aMessages, 0), iPlain);
+  // Code is denser than chars/4, so a provider-reported count for the prefix is usually higher.
+  const iAnchor = estimateTokens(aMessages.slice(0, 3));
+  const iMeasured = Math.round(iAnchor * 1.2);
+  const iWithAnchor = estimateTokensWithAnchor(aMessages, iMeasured);
+  assert.ok(iWithAnchor > iPlain - 2 && iWithAnchor < iPlain + iMeasured, 'anchor estimate stays proportionate');
+  assert.equal(estimateTokensWithAnchor([], 500), 0);
+});
+
+test('executeTurn compacts once and retries when the provider rejects the request as too long', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-overflow-'));
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  const oSession = await createSession(sHome, sHome);
+  // Seed a context large enough that compaction has something to summarize.
+  await oSession.append([
+    { role: 'user', content: 'inspect ' + 'a'.repeat(3000) },
+    { role: 'assistant', content: 'looked ' + 'b'.repeat(3000) },
+    { role: 'user', content: 'more ' + 'c'.repeat(3000) },
+    { role: 'assistant', content: 'done ' + 'd'.repeat(3000) }
+  ]);
+  const aRequests = [];
+  let iCalls = 0;
+  let iForcedCompactions = 0;
+  const oProvider = {
+    async *stream(oReq) {
+      aRequests.push(oReq);
+      iCalls++;
+      if (iCalls === 1) {
+        // First inference is rejected outright for exceeding the context window.
+        throw new Error('Responses HTTP 400 (context_length_exceeded). Check sign-in, subscription and model.');
+      }
+      yield { textDelta: 'Recovered.' };
+      yield { usage: { prompt_tokens: 40, completion_tokens: 8, cached_tokens: 30 } };
+    }
+  };
+  const prepareCompaction = async (aMessages, oOpts = {}) => {
+    if (oOpts.force) iForcedCompactions++;
+    return { compacted: true, messages: [aMessages[0], { role: 'user', content: '<compacted_history>Summary</compacted_history>' }] };
+  };
+  const aOverflowNotices = [];
+  const sReply = await executeTurn({ session: oSession, provider: oProvider, task: 'continue',
+    backend: { kind: 'bash', executable: 'bash' }, prepareCompaction,
+    onTool: () => {}, onText: () => {}, onMeter: () => {}, onOverflow: sMessage => aOverflowNotices.push(sMessage) });
+  assert.equal(sReply, 'Recovered.');
+  assert.equal(iForcedCompactions, 1, 'overflow forces exactly one compaction');
+  assert.equal(aOverflowNotices.length, 1, 'overflow notice fires once');
+  assert.equal(aRequests.length, 2, 'the inference is retried once after compaction');
+  // The retry used the compacted model context while the transcript kept every message.
+  assert.ok(aRequests[1].messages.some(m => typeof m.content === 'string' && m.content.startsWith('<compacted_history>')));
+  const aAfter = await oSession.read();
+  assert.ok(aAfter.every(m => !m.turnError), 'no turn error is recorded');
+});
+
+test('executeTurn records the cache hit ratio on the meter', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-cache-ratio-'));
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  const oSession = await createSession(sHome, sHome);
+  const oProvider = {
+    async *stream() {
+      yield { textDelta: 'Done.' };
+      yield { usage: { prompt_tokens: 100, completion_tokens: 20, cached_tokens: 75 } };
+    }
+  };
+  const aMeters = [];
+  await executeTurn({ session: oSession, provider: oProvider, task: 'go',
+    backend: { kind: 'bash', executable: 'bash' },
+    onTool: () => {}, onText: () => {}, onMeter: o => aMeters.push(o) });
+  assert.equal(aMeters[0].cacheHitRatio, 0.75);
+});
+
+test('background precompute is held at 12% quota and swapped in at the 5% trigger without a second summarize call', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-precompute-'));
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  let iQuotaPercent = 12;
+  let iSummaryCalls = 0;
+  const aInferenceRequests = [];
+  const oProvider = {
+    async *stream({ messages }) {
+      if (messages[0]?.role === 'system' && messages[0].content.includes('compacting an ongoing coding-agent conversation')) {
+        iSummaryCalls++;
+        yield { textDelta: '## 1. User Goal & Hard Constraints\\nPrecompute goal\\n## 2. Key Decisions & Findings\\nOK\\n## 3. Files Modified / Inspected\\nnone\\n## 4. Current State & Exact Next Steps\\nContinue' };
+        return;
+      }
+      aInferenceRequests.push(messages);
+      yield { textDelta: 'Answered.' };
+      yield { usage: { prompt_tokens: 60, completion_tokens: 10 } };
+    }
+  };
+  const oService = await startWeb({ home: sHome, cwd: sHome, port: 0, model: 'fixture', provider: oProvider,
+    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: iQuotaPercent, reset: Date.now() + 60000 }] }],
+    updateStatus: async () => null });
+  t.after(async () => { oService.server.closeAllConnections(); await new Promise(r => oService.server.close(r)); });
+  const oSession = await createSession(sHome, path.join(sHome, 'sessions'));
+  await oSession.append([
+    { role: 'user', content: 'big turn 1 ' + 'a'.repeat(50000) },
+    { role: 'assistant', content: 'big reply ' + 'b'.repeat(50000) }
+  ]);
+  const sId = path.basename(oSession.directory);
+  // Restart so the server restores the seeded session (same pattern as the cold-start test).
+  oService.server.closeAllConnections();
+  await new Promise(r => oService.server.close(r));
+  const oService2 = await startWeb({ home: sHome, cwd: sHome, port: 0, model: 'fixture', provider: oProvider,
+    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: iQuotaPercent, reset: Date.now() + 60000 }] }],
+    updateStatus: async () => null });
+  t.after(async () => { oService2.server.closeAllConnections(); await new Promise(r => oService2.server.close(r)); });
+  const oUrl2 = new URL(oService2.url);
+  const call = async (sAction, oFields = {}) => {
+    const oRes = await fetch(`${oUrl2.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${oUrl2.hash.slice(1)}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: sAction, project: sHome, ...oFields }) });
+    const oData = await oRes.json();
+    assert.equal(oRes.status, 200, JSON.stringify(oData));
+    return oData;
+  };
+  const waitComplete = async () => {
+    for (let i = 0; i < 80; i++) { const d = await call('detail', { id: sId }); if (!d.busy && d.status === 'Completed') break; await new Promise(r => setTimeout(r, 50)); }
+  };
+  // Turn 1 at 12%: above the 5% trigger, inside the draining band (5-30%). After the turn
+  // completes, the idle scheduler precomputes the summary and holds it.
+  await call('send', { id: sId, task: 'continue turn one' });
+  await waitComplete();
+  await new Promise(r => setTimeout(r, 300)); // let the detached precompute finish
+  assert.equal(iSummaryCalls, 1, 'the background precompute ran exactly once');
+  // Quota falls to 4%: the next turn's 5% trigger swaps the held summary in —
+  // no second summarize call, so the quota-scarce moment is nearly free.
+  iQuotaPercent = 4;
+  await call('send', { id: sId, task: 'turn two under low quota' });
+  await waitComplete();
+  assert.equal(iSummaryCalls, 1, 'the held summary is swapped in without re-summarizing');
+  assert.ok(aInferenceRequests.at(-1).some(m => typeof m.content === 'string' && m.content.includes('Precompute goal')),
+    'the swapped-in context carries the precomputed summary');
+  const aAfter = await oSession.read();
+  assert.ok(aAfter.some(m => m.role === 'user' && m.content === 'turn two under low quota'), 'transcript keeps both turns verbatim');
 });

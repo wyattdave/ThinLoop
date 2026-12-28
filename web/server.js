@@ -17,7 +17,7 @@ import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from '.
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { executeTurn } from '../core/loop.js';
-import { compactMessages, estimateTokens, findLowQuotaWindow, oDefaultCompaction, resolveVendorCompaction } from '../core/compaction.js';
+import { compactMessages, estimateTokens, estimateTokensWithAnchor, findLowQuotaWindow, oDefaultCompaction, resolveVendorCompaction } from '../core/compaction.js';
 import { findProjectIcon, findProjectName, workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
 import { copilotAccount, copilotLogin } from '../providers/copilot.js';
@@ -246,7 +246,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   }
   function register(oSession, sTitle, iUpdated, iStarted = iUpdated) {
     const id = path.basename(oSession.directory);
-    const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, started: iStarted, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0, compactedQuotaKey: '',
+    const oChat = { id, session: oSession, title: sTitle, updated: iUpdated, started: iStarted, busy: false, queue: [], steer: [], live: [], meter: null, cost: 0, compactedQuotaKey: '', precomputed: null,
       tokens: null, turns: [], currentTurn: null, rollback: null, babysit: Boolean(oConfig.babysit?.[id]) };
     oChats.set(id, oChat);
     return oChat;
@@ -381,6 +381,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     } catch (oError) { console.error(`Skipping session ${id}: ${oError.message}`); }
   }
   for (const id of aSessionIds.filter(isSessionId)) await restoreSession(id);
+  // Digest of the transcript prefix a held background summary covers, so a summary is
+  // swapped in only when the history it summarized is still the history in front of it.
+  async function transcriptPrefixDigest(oChat, iLength) {
+    if (!Number.isFinite(iLength) || iLength < 0) return null;
+    const aMessages = await oChat.session.read();
+    if (aMessages.length < iLength) return null;
+    return createHash('sha256').update(JSON.stringify(aMessages.slice(0, iLength))).digest('hex');
+  }
   function appendLive(oChat, type, text, images = null, extra = null) {
     oChat.sequence = (oChat.sequence ?? 0) + 1;
     const meta = { ...(type === 'user' ? { selection: oChat.activeSelection } : {}), ...(extra ?? {}) };
@@ -388,6 +396,35 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if ((type === 'text' || type === 'summary') && oLast?.type === type) oLast.text += text;
     else oChat.live.push({ type, text, ...meta, ...(images?.length && { images }) });
     publish({ id: oChat.id, type, text, ...meta, sequence: oChat.sequence, ...(images?.length && { images }) });
+  }
+  // Schedules a held compaction summary for chats nearing their quota trigger. Runs once
+  // per idle transition, only while the provider allows compaction and the quota window is
+  // between the 5% trigger and a healthy 30% band, so summaries are not paid for needlessly.
+  async function schedulePrecompute(oChat, selection, provider, bFixed, usage) {
+    if (oChat.busy || oChat.precomputed) return;
+    const sProviderId = selection?.provider;
+    if (!sProviderId || !oColdStartCompaction[sProviderId]) return;
+    const aUsage = await usage().catch(() => []);
+    const oAccount = (aUsage ?? []).find(oRow => oRow?.id === sProviderId);
+    const oDraining = oAccount?.windows?.find(oWindow =>
+      Number.isFinite(oWindow?.remaining) && oWindow.remaining > oDefaultCompaction.thresholdPercent &&
+      oWindow.remaining <= 30 && (oWindow.reset ?? 0) > Date.now());
+    if (!oDraining) return;
+    const oActiveProvider = bFixed ? provider : registry.build(selection);
+    const aMessages = await oChat.session.readModelContext();
+    if (estimateTokens(aMessages) < oDefaultCompaction.minContextTokens) return;
+    const aTranscript = await oChat.session.read();
+    const oResult = await compactMessages(aMessages, oActiveProvider, { keepTokens: oDefaultCompaction.keepTokens });
+    if (!oResult.compacted) return;
+    oChat.precomputed = {
+      length: aTranscript.length,
+      digest: createHash('sha256').update(JSON.stringify(aTranscript)).digest('hex'),
+      messages: oResult.messages,
+      beforeTokens: oResult.beforeTokens,
+      afterTokens: oResult.afterTokens
+    };
+    appendLive(oChat, 'recovery', `Precomputed compaction summary in the background (~${oResult.beforeTokens.toLocaleString()} → ~${oResult.afterTokens.toLocaleString()} est. tokens · ready for the quota reset swap)`);
+    publish({ type: 'refresh', id: oChat.id });
   }
   function startDrain(chat) {
     if (!chat.busy) void drain(chat).catch(error => {
@@ -404,10 +441,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     oChat.rollback = null;
     oChat.busy = true;
     applyAwakeMode();
+    let oLastTurn = null; // selection context for the idle background precompute
     try {
       while (oChat.queue.length) {
         const { recoveryId, ...task } = oChat.queue.shift();
         const { task: sTask, prompt: sPromptText, userContent, selection, shell, ephemeral } = task;
+        oLastTurn = { selection, bFixed: provider && selection.provider === registry.default.provider && selection.model === registry.default.model };
         oChat.activeSelection = selection;
         let paused = false;
         oChat.live = [];
@@ -456,20 +495,34 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             }
             const { skills } = await discover(oChat.session.workspace, home);
             const oActiveProvider = bFixed ? provider : registry.build(selection);
-            const prepareCompaction = async (aMessages, { signal: oSignal }) => {
+            const prepareCompaction = async (aMessages, { signal: oSignal, force = false, anchorTokens = 0 } = {}) => {
               const sProviderId = selection?.provider;
               if (!sProviderId || !oColdStartCompaction[sProviderId]) return null;
-              if (estimateTokens(aMessages) < oDefaultCompaction.minContextTokens) return null;
-              const aUsage = await usage().catch(() => []);
-              const oLow = findLowQuotaWindow(aUsage, sProviderId, oDefaultCompaction.thresholdPercent);
-              if (!oLow) return null;
-              const sQuotaKey = `${sProviderId}:${oLow.label}:${oLow.reset ?? 'none'}`;
-              if (oChat.compactedQuotaKey === sQuotaKey) return null;
-              oChat.compactedQuotaKey = sQuotaKey;
+              let oLow = null;
+              if (!force) {
+                const iContextTokens = estimateTokensWithAnchor(aMessages, anchorTokens);
+                if (iContextTokens < oDefaultCompaction.minContextTokens) return null;
+                const aUsage = await usage().catch(() => []);
+                oLow = findLowQuotaWindow(aUsage, sProviderId, oDefaultCompaction.thresholdPercent);
+                if (!oLow) return null;
+                const sQuotaKey = `${sProviderId}:${oLow.label}:${oLow.reset ?? 'none'}`;
+                if (oChat.compactedQuotaKey === sQuotaKey) return null;
+                oChat.compactedQuotaKey = sQuotaKey;
+              }
+              // A held background summary of an unchanged prefix swaps in without a new
+              // summarize call, so the quota-scarce moment pays nothing on the critical path.
+              const oHeld = oChat.precomputed;
+              if (oHeld && oHeld.digest === await transcriptPrefixDigest(oChat, oHeld.length)) {
+                oChat.precomputed = null;
+                appendLive(oChat, 'recovery', `Swapped in background-compacted context (~${oHeld.beforeTokens.toLocaleString()} → ~${oHeld.afterTokens.toLocaleString()} est. tokens)`);
+                return { compacted: true, messages: oHeld.messages };
+              }
+              oChat.precomputed = null;
               try {
                 const oResult = await compactMessages(aMessages, oActiveProvider, { keepTokens: oDefaultCompaction.keepTokens, signal: oSignal });
                 if (oResult.compacted) {
-                  appendLive(oChat, 'recovery', `Compacted context before quota reset (${Math.round(oLow.remaining)}% ${oLow.label} left · ~${oResult.beforeTokens.toLocaleString()} → ~${oResult.afterTokens.toLocaleString()} est. tokens)`);
+                  const sReason = force ? ' after a context-length rejection' : ` before quota reset${oLow ? ` (${Math.round(oLow.remaining)}% ${oLow.label} left)` : ''}`;
+                  appendLive(oChat, 'recovery', `Compacted context${sReason} · ~${oResult.beforeTokens.toLocaleString()} → ~${oResult.afterTokens.toLocaleString()} est. tokens`);
                   publish({ type: 'refresh', id: oChat.id });
                 }
                 return oResult;
@@ -487,6 +540,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               },
               onText: s => appendLive(oChat, 'text', s),
               onPrune: o => appendLive(oChat, 'recovery', `Pruned ${o.prunedCount} stale shell output${o.prunedCount === 1 ? '' : 's'} from context (~${o.beforeTokens.toLocaleString()} → ~${o.afterTokens.toLocaleString()} est. tokens · recent turns kept verbatim)`),
+              onOverflow: sMessage => appendLive(oChat, 'recovery', 'Context exceeded the model window — compacting and retrying once.'),
               onTool: s => { iTurnShellCount++; appendLive(oChat, 'command', s); },
               onSummary: s => {
                 sTurnSummary += s;
@@ -565,6 +619,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             inputTokens: oTurnMeter?.inputTokens ?? null,
             outputTokens: oTurnMeter?.outputTokens ?? null,
             ...(Number.isFinite(oTurnMeter?.cachedInputTokens) && { cachedInputTokens: oTurnMeter.cachedInputTokens }),
+            ...(Number.isFinite(oTurnMeter?.cacheHitRatio) && { cacheHitRatio: oTurnMeter.cacheHitRatio }),
             elapsedMs: oTurnMeter?.elapsedMs ?? (oChat.updated - (oChat.currentTurn.executionStartedAt ?? iTurnStart))
           };
           oChat.turns.push(oRecorded);
@@ -596,6 +651,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         }));
         if (paused) break;
       }
+
+
       if (!oChat.stopped && !oChat.otherOwner && !oChat.reconnect && !drafts.some(d => d.waiting && d.id === oChat.id)) {
         const sKind = oChat.uncertain ? 'question' :
           (oChat.error || oChat.meter?.status === 'failed') ? 'error' :
@@ -613,6 +670,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.currentTurn = null;
       publish({ type: 'refresh', id: oChat.id });
       applyAwakeMode();
+      // Background precompute of the compaction summary: while quota is comfortable (above
+      // the 5% trigger) but visibly draining, and the context is large, summarize the current
+      // transcript off the critical path and hold it for the moment the 5% trigger fires.
+      // A held summary makes the quota-scarce swap nearly free and rides a warm prompt cache.
+      if (oLastTurn) { const { selection, bFixed } = oLastTurn; void schedulePrecompute(oChat, selection, provider, bFixed, usage).catch(() => {}); }
     }
   }
   // Pasted images arrive as data: URLs from the workbench composer. Allow only

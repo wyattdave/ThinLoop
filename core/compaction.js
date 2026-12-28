@@ -7,6 +7,40 @@ const sOpenTag = '<compacted_history>';
 const sCloseTag = '</compacted_history>';
 const iCharsPerToken = 4;
 
+// A request the provider rejected for exceeding the context window. The pattern
+// matches OpenAI-style `context_length_exceeded` codes and the wording of other vendors.
+export function isContextOverflow(oError) {
+  if (!oError || typeof oError.message !== 'string') return false;
+  return /\b(?:context[_ ]length[_ ]exceeded|max[_ ](?:prompt|completion)|context window|prompt is too long|maximum context length|too many tokens)\b/i.test(oError.message);
+}
+
+// Size of the prefix (messages [0, anchorCount)) the provider just processed: the exact
+// count it reported for that request, rather than a chars/4 estimate that overstates code
+// and reasoning providers drop. Messages after the anchor still use the char estimate.
+export function estimateTokensWithAnchor(aMessages, iMeasuredAnchorTokens) {
+  if (!Array.isArray(aMessages) || !aMessages.length) return 0;
+  if (!Number.isFinite(iMeasuredAnchorTokens) || iMeasuredAnchorTokens <= 0) return estimateTokens(aMessages);
+  const iEstimateTotal = estimateTokens(aMessages);
+  const iAnchorIndex = findAnchorIndex(aMessages);
+  if (iAnchorIndex < 0) return iEstimateTotal;
+  const iEstimatePrefix = estimateTokens(aMessages.slice(0, iAnchorIndex));
+  if (iEstimatePrefix <= 0) return iEstimateTotal;
+  // Scale the un-anchored tail by the observed correction factor so the anchor and the
+  // estimate agree on tokenizer behaviour rather than doubling the measured count.
+  const iCorrection = iMeasuredAnchorTokens / iEstimatePrefix;
+  const iEstimatedTail = iEstimateTotal - iEstimatePrefix;
+  return iMeasuredAnchorTokens + Math.max(0, Math.round(iEstimatedTail * Math.min(1.5, iCorrection)));
+}
+
+// The last message whose provider-reported usage covers everything before it:
+// the newest assistant reply (its tools are resolved by then).
+export function findAnchorIndex(aMessages) {
+  for (let i = aMessages.length - 1; i >= 0; i--) {
+    if (aMessages[i]?.role === 'assistant') return i + 1;
+  }
+  return -1;
+}
+
 export const oDefaultCompaction = {
   enabled: true,
   thresholdPercent: 5,
@@ -260,9 +294,10 @@ export async function summarizeHistory(aToSummarize, sPreviousSummary, oProvider
   return { summary: sSummary.trim(), usage: oUsage };
 }
 
-export async function compactMessages(aMessages, oProvider, { keepTokens = oDefaultCompaction.keepTokens, minPruneChars = oDefaultCompaction.minPruneChars, signal } = {}) {
-  const iBeforeTokens = estimateTokens(aMessages);
-  const oPruned = pruneToolOutputs(aMessages, keepTokens, { minPruneChars });
+export async function compactMessages(aMessages, oProvider, { keepTokens = oDefaultCompaction.keepTokens, minPruneChars = oDefaultCompaction.minPruneChars, messages: aOverride, signal } = {}) {
+  const aScoped = aOverride ?? aMessages;
+  const iBeforeTokens = estimateTokens(aScoped);
+  const oPruned = pruneToolOutputs(aScoped, keepTokens, { minPruneChars });
   const oSplit = findCompactionBoundary(oPruned.messages, keepTokens);
   if (!oSplit.toSummarize.length) {
     return {

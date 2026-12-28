@@ -282,7 +282,7 @@ Run the requested CLI's version command and report the output.
 
 `thinloop trust <folder>` enables that folder's `AGENTS.md`/`CLAUDE.md` instructions and project skills (discovery only — it never restricts shell permissions). Optionally add `%USERPROFILE%\.myharness\tools.json` with one-line CLI notes, or `mcpServers` / custom `commands` entries in `config.json` for MCP prompts and slash-command macros.
 
-Three starter skills install to the global folder on first run: **windows-shell** (Git Bash guidance), **playwright** (zero-MCP browser automation: availability check, one-off temp scripts, headless Chromium with `try/finally` cleanup) and **web-search** (read a URL as clean Markdown or search the web via Jina's reader/search endpoints, falling back to Playwright for blocked pages). The `mode:` frontmatter picks a skill's visibility: a **normal** skill (no mode) is advertised to the model, a **child** skill (add `parent: parent-name`) stays hidden until its parent is invoked or read, and a **manual** skill is never added to the model's context until you attach it yourself with `/<skill-name>`. A fourth mode, `mode: once`, is one-shot: its instructions are attached only to the inference turn that invokes it (`/<skill-name> …`) and never persist in the conversation afterwards, so it does not occupy the context window on later turns.
+Three starter skills install to the global folder on first run: **windows-shell** (Git Bash guidance), **playwright** (zero-MCP browser automation: availability check, one-off temp scripts, headless Chromium with `try/finally` cleanup) and **web-search** (read a URL as clean Markdown or search the web via Jina's reader/search endpoints, falling back to Playwright for blocked pages). The `mode:` frontmatter picks a skill's visibility: a **normal** skill (no mode) is advertised to the model, a **child** skill (add `parent: parent-name`) stays hidden until its parent is invoked or read, and a **manual** skill is never added to the model's context until you attach it yourself with `/<skill-name>`.
 
 ## Files and folders
 
@@ -298,6 +298,18 @@ Everything thinloop keeps lives under `%USERPROFILE%\.myharness`:
 Cold-start compaction shortens the context sent to the model, not the conversation you see. The full prompts, replies, and attachments stay in the transcript and conversation exports.
 
 Delete the folder to reset everything.
+
+## Context management and token efficiency
+
+ThinLoop keeps the model's working context lean throughout a conversation, in two layers. Both only ever change what the model sees — the transcript stays verbatim, so `/undo`, exports and the conversation view are unaffected.
+
+- **Steady-state pruning** — once per turn, before the first inference, stale shell outputs outside the recent window are replaced with compact stubs in the model context only. Pruning is batched behind a high-water-mark trigger (a whole keep-window of prunable tokens, or a 60K-token ceiling with a third of a window to reclaim), so tiny prunes never churn the provider prompt cache. Tool-call arguments are always preserved, and the turn meter shows each cache break as a `Pruned … stale shell outputs` notice in the work feed.
+- **Cold-start compaction** — when a provider rejects a request as too long, or when remaining subscription quota drops to 5% or less, older history is summarized once into `compacted-context.json` and the turn continues (or resumes after the quota reset) from that shorter context. A failed compaction never takes the turn down; the context is re-sent un-compacted.
+
+Two efficiency features work behind those triggers:
+
+- **Background precompute** — while quota is draining but still comfortable (6-30% left), the compaction summary is computed in the background after a turn ends and held. When the 5% trigger fires, the held summary is swapped in without a new summarize call, so the quota-scarce moment costs almost nothing and rides a warm prompt cache. The swap appears as a `Precomputed compaction summary` / `Swapped in background-compacted context` notice.
+- **Measured token accounting** — compaction decisions use the provider-reported prompt size of the last accepted request as an anchor for the covered prefix instead of a pure characters-divided-by-four estimate, correcting for tokenizer density (code runs denser than prose). The turn meter also shows the prompt cache hit ratio per turn (`N cached · X% hit`), so a subscription's cache efficiency is visible at a glance.
 
 ## Uninstall
 

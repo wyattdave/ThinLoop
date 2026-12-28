@@ -1957,7 +1957,7 @@ async function detail() {
   const sCost = m?.estimatedUsd == null ? 'cost unknown' : `${m.estimatedUsd.toFixed(6)}`;
   byId('meter').textContent = oDetail.retryAt ? `Waiting for connection · retry at ${new Date(oDetail.retryAt).toLocaleTimeString()}` :
     (oDetail.status === 'Stopped' ? 'Stopped by user.' : oDetail.busy ? `${oDetail.status} · ${oDetail.queued} queued · ${oDetail.steering} steering` :
-    m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in${Number.isFinite(m.cachedInputTokens) ? ` (${m.cachedInputTokens} cached)` : ''} / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
+    m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in${Number.isFinite(m.cachedInputTokens) ? ` (${m.cachedInputTokens} cached · ${Math.round((m.cacheHitRatio ?? m.cachedInputTokens / m.inputTokens) * 100)}% hit)` : ''} / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
   if (bSplit) {
     renderConversationPanels();
@@ -3225,8 +3225,8 @@ function vendorCompactionToggle(oProfile) {
   };
   const eLabel = element('label');
   eLabel.className = 'inlineCheck';
-  eLabel.title = 'When remaining subscription quota drops to 8% or less, compact older history while prompt cache is still warm so resuming after reset avoids a cold-start token spike.';
-  eLabel.append(eCheck, 'Compact context near quota limit (≤8% left) for cold-start resume');
+  eLabel.title = 'While quota is draining (6-30% left), precompute the compaction summary in the background so the swap is nearly free. When remaining quota drops to 5% or less, compact older history before the reset so resuming after it avoids a cold-start token spike.';
+  eLabel.append(eCheck, 'Compact context near quota limit (≤5% left) for cold-start resume');
   return eLabel;
 }
 function goAccountCard(oProfile) {
@@ -4049,7 +4049,6 @@ function renderSkillEditor() {
   parent.value = oSkillDraft.parent || '';
   const mode = element('select');
   mode.add(new Option('Normal — advertised to the model', ''));
-  mode.add(new Option('One-shot — attached once via /', 'once'));
   mode.add(new Option('Manual — attached only via /', 'manual'));
   mode.value = oSkillDraft.mode || '';
   const eName = input('text', oSkillDraft.name);

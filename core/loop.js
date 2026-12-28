@@ -5,7 +5,7 @@ import { runShell, shellTool } from '../tools/shell.js';
 import { revealChildren, skillLine } from './discovery.js';
 import { resolveShell } from '../tools/shell-backend.js';
 import { flushPendingChanges, scheduleRecordChanges, snapshot } from './changes.js';
-import { estimateTokens, oDefaultCompaction, pruneToolOutputs, shouldPruneToolOutputs } from './compaction.js';
+import { estimateTokens, estimateTokensWithAnchor, isContextOverflow, oDefaultCompaction, pruneToolOutputs, shouldPruneToolOutputs } from './compaction.js';
 
 export function runTurn(oOptions) {
   return oOptions.session.turn(() => executeTurn(oOptions));
@@ -68,7 +68,7 @@ async function readCompletion(provider, request, { onSummary, onText, onRetry, o
   }
 }
 
-export async function executeTurn({ session, provider, skills, instructions, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, onPrune, takeSteering, prepareCompaction, signal }) {
+export async function executeTurn({ session, provider, skills, instructions, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, onPrune, onOverflow, takeSteering, prepareCompaction, signal }) {
   const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
@@ -77,6 +77,8 @@ export async function executeTurn({ session, provider, skills, instructions, tas
   let bCachedKnown = false;
   let bUsageKnown = true;
   let bFinished = false;
+  let iMeasuredAnchorTokens = 0; // provider-reported prompt size of the last accepted request
+  let bOverflowCompactAttempted = false;
   let iContextBytes = 0;
   let textOnly = false;
   let sFinal = '';
@@ -95,7 +97,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       const iBeforeShellLen = aTranscript.length;
       let aMessages = session.readModelContext ? await session.readModelContext(aTranscript) : aTranscript;
       if (prepareCompaction) {
-        const oCompacted = await prepareCompaction(aMessages, { signal });
+        const oCompacted = await prepareCompaction(aMessages, { signal, anchorTokens: iMeasuredAnchorTokens });
         if (oCompacted?.compacted) {
           await session.saveModelContext(aTranscript, oCompacted.messages);
           aMessages = oCompacted.messages;
@@ -117,8 +119,9 @@ export async function executeTurn({ session, provider, skills, instructions, tas
           aMessages = oPruned.messages;
         }
       }
-      // One-shot skill bodies ride along for this turn's inference only —
-      // pinned to the turn's user message so tool iterations keep a stable prefix.
+      // Ephemeral skill bodies (web slash-commands) ride along for this turn's
+      // inference only — pinned to the turn's user message so tool iterations
+      // keep a stable prefix for prompt caching.
       if (ephemeral) {
         if (iEphemeralIndex < 0) iEphemeralIndex = aMessages.findLastIndex(oMessage => oMessage.role === 'user');
         if (iEphemeralIndex >= 0 && iEphemeralIndex < aMessages.length) {
@@ -171,7 +174,21 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       iContextBytes = Buffer.byteLength(JSON.stringify(aWire));
       const completion = await readCompletion(provider, { messages: aWire, tools: [tool], showSummary: Boolean(onSummary), cacheKey: sCacheKey },
         { onSummary, onText, signal, onStoppedText: content => session.append([{ role: 'assistant', content }]),
-          onRetry: onRetry && (async (...args) => { bUsageKnown = false; await onRetry(...args); }) }).catch(error => {
+          onRetry: onRetry && (async (...args) => { bUsageKnown = false; await onRetry(...args); }) }).catch(async error => {
+          // A request the provider rejected outright as too long: compact the context once
+          // and let the loop retry the same inference against the shrunken model context.
+          if (isContextOverflow(error) && !bOverflowCompactAttempted && prepareCompaction) {
+            bOverflowCompactAttempted = true;
+            await onOverflow?.(error.message);
+            const oCompacted = await prepareCompaction(aMessages, { signal, force: true }).catch(() => null);
+            if (oCompacted?.compacted) {
+              await session.saveModelContext(aTranscript, oCompacted.messages);
+              aMessages = oCompacted.messages;
+              iEphemeralIndex = -1;
+              return null; // next loop iteration rebuilds the wire format from the compacted context
+            }
+            throw error;
+          }
           // Only retry a rejected request, never a partial stream or a new image prompt.
           if (error.code !== 'TEXT_ONLY' || textOnly || !aMessages.some(m => m.images?.length)) throw error;
           if (aMessages.findLast(m => m.role === 'user')?.images?.length) {
@@ -182,6 +199,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         });
       if (!completion) continue;
       const { aCalls, sText, oUsage } = completion;
+      if (Number.isFinite(oUsage?.prompt_tokens)) iMeasuredAnchorTokens = oUsage.prompt_tokens;
       if (Number.isFinite(oUsage?.prompt_tokens) && Number.isFinite(oUsage?.completion_tokens)) {
         iInput += oUsage.prompt_tokens;
         iOutput += oUsage.completion_tokens;
@@ -267,6 +285,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       status: bFinished ? 'completed' : signal?.aborted ? 'stopped' : 'failed', contextBytes: iContextBytes,
       inputTokens: bUsageKnown ? iInput : null, outputTokens: bUsageKnown ? iOutput : null,
       cachedInputTokens: bUsageKnown && bCachedKnown ? iCached : null,
+      cacheHitRatio: bUsageKnown && bCachedKnown && iInput > 0 ? Math.round(100 * iCached / iInput) / 100 : null,
       estimatedUsd: bUsageKnown && prices ? (iInput * prices.input + iOutput * prices.output) / 1e6 : null,
       elapsedMs: Math.round(performance.now() - iStart)
     };
