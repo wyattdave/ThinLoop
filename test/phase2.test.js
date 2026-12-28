@@ -54,7 +54,7 @@ test('discovery respects trust, precedence, repository boundaries and on-demand 
   assert.equal((await readConfig(sHome)).trustedFolders.length, 1);
 });
 
-test('one-shot skills carry mode: once and invalid modes are rejected', async oTest => {
+test('manual skills hide from model context and invalid modes are rejected', async oTest => {
   const sTemp = await mkdtemp(path.join(tmpdir(), 'thinloop-once-'));
   oTest.after(() => rm(sTemp, { recursive: true, force: true }));
   const sHome = path.join(sTemp, 'home');
@@ -65,14 +65,11 @@ test('one-shot skills carry mode: once and invalid modes are rejected', async oT
     await writeFile(path.join(sHome, 'skills', sName, 'SKILL.md'),
       `---\nname: ${sName}\ndescription: ${sName} skill.\n${sFrontmatter}\n---\nBody of ${sName}.`);
   }
-  await put('once-demo', 'mode: once');
   await put('manual-demo', 'mode: manual');
-  await put('bad-mode', 'mode: sometimes');
+  await put('bad-mode', 'mode: once');
   const oDiscovery = await discover(sWorkspace, sHome);
-  assert.equal(oDiscovery.skills.get('once-demo').mode, 'once');
-  assert.match(oDiscovery.context, /once-demo \| once-demo skill\./); // Still listed one-line.
   assert.ok(!oDiscovery.skills.has('bad-mode'), 'an invalid mode must exclude the skill');
-  assert.ok(oDiscovery.warnings.some(sWarning => /mode must be 'once' or 'manual'/.test(sWarning)), oDiscovery.warnings.join('\n'));
+  assert.ok(oDiscovery.warnings.some(sWarning => /mode must be 'manual'/.test(sWarning)), oDiscovery.warnings.join('\n'));
   // Manual skills stay out of the model's context until the user sends /manual-demo.
   const oManual = oDiscovery.skills.get('manual-demo');
   assert.equal(oManual.mode, 'manual');
@@ -80,5 +77,4 @@ test('one-shot skills carry mode: once and invalid modes are rejected', async oT
   assert.match(await loadSkill(oManual), /Body of manual-demo/);
   const aIndex = slashSkillIndex(oDiscovery.skills);
   assert.match(aIndex.find(oSkill => oSkill.name === 'manual-demo').description, /manual \| attach via \/manual-demo/);
-  assert.match(aIndex.find(oSkill => oSkill.name === 'once-demo').description, /^once-demo skill\.$/);
 });

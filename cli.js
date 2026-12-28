@@ -215,7 +215,6 @@ async function main() {
   console.error(`thinloop | ${selection.model}\nWorkspace: ${oSession.workspace}\nSession: ${oSession.directory}`);
   let sTheme = 'system';
   async function dispatch(sTask) {
-    let sEphemeral = '';
     if (sTask.startsWith('/')) {
       const [sCommand, ...aArgs] = sTask.split(/\s+/);
       const sArg = aArgs.join(' ');
@@ -244,15 +243,12 @@ async function main() {
         default: {
           const oSkill = oDiscovery.skills.get(sCommand.slice(1));
           if (!oSkill) throw new Error('Unknown command. Use /help or /skills.');
-          const sBody = `${oSkill.file}\n${await loadSkill(oSkill)}`;
-          // One-shot skills inject for this turn only; the transcript keeps just the command line.
-          if (oSkill.mode === 'once') sEphemeral = sBody;
-          else sTask = `${sTask}\n\n${sBody}`;
+          sTask = `${sTask}\n\n${oSkill.file}\n${await loadSkill(oSkill)}`;
         }
       }
     }
     const sReply = await runTurn({
-      session: oSession, skills: oDiscovery.skills, instructions: await instructions(), userContent: { content: sTask, selection }, provider: registry.build(selection), prices: oPrices, task: sTask, ephemeral: sEphemeral, backend,
+      session: oSession, skills: oDiscovery.skills, instructions: await instructions(), userContent: { content: sTask, selection }, provider: registry.build(selection), prices: oPrices, task: sTask, backend,
       onText: s => { if (!bHeadless) process.stdout.write(s); },
       onTool: s => console.error(`\n[shell] ${s}`),
       onMeter: m => console.error(`\n[${m.status} | context ${m.contextBytes} B | tokens ${m.inputTokens ?? '?'} in${Number.isFinite(m.cachedInputTokens) ? ` (${m.cachedInputTokens} cached)` : ''} / ${m.outputTokens ?? '?'} out | ${m.estimatedUsd === null ? 'cost unknown' : `$${m.estimatedUsd.toFixed(6)}`} | ${m.elapsedMs} ms]`)

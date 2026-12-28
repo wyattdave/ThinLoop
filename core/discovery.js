@@ -109,7 +109,7 @@ export function parseSkillText(sText) {
   const parent = oMeta?.parent;
   if (parent != null && (typeof parent !== 'string' || !sSkillName.test(parent) || parent === name)) throw new Error('Invalid parent skill');
   const sMode = oMeta?.mode;
-  if (sMode != null && !['once', 'manual'].includes(sMode)) throw new Error("Skill mode must be 'once' or 'manual' when set");
+  if (sMode != null && sMode !== 'manual') throw new Error("Skill mode must be 'manual' when set");
   return { name, description, ...(parent && { parent }), body: sText.slice(aMatch[0].length), ...(sMode && { mode: sMode }) };
 }
 
@@ -187,7 +187,7 @@ export async function saveSkill(sHome, sWorkspace, { file, scope, name, descript
       seen.add(next);
     }
   }
-  if (mode != null && !['', 'once', 'manual'].includes(mode)) throw new Error("Skill mode must be 'once' or 'manual'");
+  if (mode != null && !['', 'manual'].includes(mode)) throw new Error("Skill mode must be 'manual'");
   if (file) {
     return writeSkill(path.dirname(sReal), { name, description, body, parent, mode });
   }
