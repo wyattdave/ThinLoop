@@ -89,16 +89,17 @@ export async function executeTurn({ session, provider, skills, instructions, tas
   try {
     while (true) {
       signal?.throwIfAborted();
-      let aMessages = await session.read();
+      const aTranscript = await session.read();
+      const iBeforeShellLen = aTranscript.length;
+      let aMessages = session.readModelContext ? await session.readModelContext(aTranscript) : aTranscript;
       if (prepareCompaction) {
         const oCompacted = await prepareCompaction(aMessages, { signal });
         if (oCompacted?.compacted) {
-          await session.replace(oCompacted.messages);
-          aMessages = await session.read();
+          await session.saveModelContext(aTranscript, oCompacted.messages);
+          aMessages = oCompacted.messages;
           iEphemeralIndex = -1;
         }
       }
-      const iBeforeShellLen = aMessages.length;
       // One-shot skill bodies ride along for this turn's inference only —
       // pinned to the turn's user message so tool iterations keep a stable prefix.
       if (ephemeral) {

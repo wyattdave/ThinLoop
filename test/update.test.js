@@ -15,6 +15,29 @@ test('version comparison only flags genuinely newer releases', () => {
   assert.equal(isNewer('0.10.0', '0.9.0'), true);
 });
 
+test('prereleases follow npm version precedence', () => {
+  assert.equal(isNewer('0.12.2-test.0', '0.12.1'), true);
+  assert.equal(isNewer('0.12.2-test.10', '0.12.2-test.9'), true);
+  assert.equal(isNewer('0.12.2-test.9', '0.12.2-test.10'), false);
+  assert.equal(isNewer('0.12.2', '0.12.2-test.10'), true);
+  assert.equal(isNewer('0.12.2-test.10', '0.12.2'), false);
+  assert.equal(isNewer('0.12.2+build.2', '0.12.2+build.1'), false);
+  assert.equal(isNewer(null, '0.12.2'), false);
+  assert.equal(isNewer('0.12.2', 'unknown'), false);
+});
+
+test('the same registry advertises a prerelease only to Early Release installs', async () => {
+  const fetchImpl = async () => Response.json({ 'dist-tags': { latest: '0.12.1', test: '0.12.2-test.1' } });
+  const stable = await updateStatus('0.12.1', { fetchImpl });
+  const preview = await updateStatus('0.12.1', { fetchImpl, channel: 'test' });
+  const nextPreview = await updateStatus('0.12.2-test.0', { fetchImpl, channel: 'test' });
+  assert.equal(stable.latest, '0.12.1');
+  assert.equal(stable.upToDate, true);
+  assert.equal(preview.latest, '0.12.2-test.1');
+  assert.equal(preview.upToDate, false);
+  assert.equal(nextPreview.upToDate, false);
+});
+
 test('update status reads dist-tags and detects the install kind', async () => {
   const oGlobal = await updateStatus('0.8.0', {
     fetchImpl: async sUrl => {

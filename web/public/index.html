@@ -29,7 +29,7 @@
   </div>
   <div id="searchBox" role="search">
     <input id="searchInput" type="search" placeholder="Filter conversations…" aria-label="Search conversations by prompt text">
-    <select id="searchProject" aria-label="Filter by project"></select>
+    <div id="searchProject"></div>
   </div>
   <div id="mailFolders" role="group" aria-label="Sidebar view">
     <button aria-pressed="true">Inbox</button><button aria-pressed="false">Drafts</button><button aria-pressed="false">Archive</button><button aria-pressed="false">Projects</button>
@@ -41,7 +41,6 @@
   </div>
   <div class="row sidebarFoot"><button id="settings" aria-label="Settings" title="Settings" disabled><span aria-hidden="true">⚙</span><span class="menuLabel">Settings</span><span id="updateDot" hidden title="Update available">↑</span></button>
     <button id="searchConversations" type="button" title="Search conversations (Ctrl+Shift+F)" aria-label="Search conversations" disabled><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.4 10.4L14 14"/></svg></button>
-    <a id="openMobileApp" href="/mobile" title="Open installable mobile workbench">Mobile app</a>
     <button id="shutdown" hidden title="Shut down Thinloop" aria-label="Shut down Thinloop">⏻</button></div>
 </aside>
 <main>
@@ -146,7 +145,15 @@
   <header class="panelTitle metrics-heading"><div><span class="metrics-kicker">WORKBENCH / PROVIDERS</span><h2 id="usageMetricsTitle">Usage metrics</h2></div><button id="closeUsageMetrics" aria-label="Close usage metrics" autofocus>×</button></header>
   <div id="usageMetricsBody"></div>
 </dialog>
-<dialog id="dialog"><div class="panelTitle"><h2 id="dialogTitle"></h2><button id="closeDialog" aria-label="Close dialog">×</button></div><div id="dialogBody"></div></dialog>
+<dialog id="mobileInstallDialog" aria-labelledby="mobileInstallTitle" aria-describedby="mobileInstallHelp">
+  <h2 id="mobileInstallTitle">Install ThinLoop</h2>
+  <p id="mobileInstallHelp"></p>
+  <form method="dialog" class="mobileInstallActions">
+    <button type="submit">Not now</button>
+    <button type="button" id="confirmMobileInstall" hidden>Install app</button>
+  </form>
+</dialog>
+<dialog id="dialog" aria-labelledby="dialogTitle"><div class="panelTitle"><h2 id="dialogTitle"></h2><button id="closeDialog" aria-label="Close dialog">×</button></div><div id="dialogBody"></div></dialog>
 <div id="notice" role="status" hidden></div>
 <div id="toastStack" aria-live="polite" aria-label="Conversation notifications"></div>
 <script type="module" src="/app.js"></script>

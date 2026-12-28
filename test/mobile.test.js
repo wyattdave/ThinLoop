@@ -24,6 +24,8 @@ test('mobile serves the same workbench and caches only its versioned shell', asy
   const { origin } = await start(t);
   const [regular, mobile] = await Promise.all(['/', '/mobile'].map(route => fetch(origin + route).then(response => response.text())));
   assert.match(regular, /id="mobileCamera" hidden/);
+  assert.doesNotMatch(regular, /id="openMobileApp"/);
+  assert.match(mobile, /<dialog id="mobileInstallDialog"/);
   assert.equal(regular, mobile.replace(' data-mobile-app', '').replace('/mobile-site.webmanifest', '/manifest.json')
     .replace('<link rel="apple-touch-icon" href="/mobile-icon-192.png">', ''));
   const manifest = await fetch(`${origin}/mobile-site.webmanifest`).then(response => response.json());
@@ -34,21 +36,27 @@ test('mobile serves the same workbench and caches only its versioned shell', asy
   const handlers = new Map(), shell = new Map();
   const cache = { put: async (key, response) => shell.set(key, response), match: async key => shell.get(key) };
   let offline = false;
+  let requests = 0;
   runInNewContext(worker, {
     URL, self: { location: { origin }, addEventListener: (name, handler) => handlers.set(name, handler), skipWaiting: async () => {} },
-    caches: { open: async () => cache }, fetch: (request, options) => offline ? Promise.reject(Error('offline')) : fetch(origin + request, options)
+    caches: { open: async () => cache }, fetch: (request, options) => {
+      requests++;
+      return offline ? Promise.reject(Error('offline')) : fetch(origin + request, options);
+    }
   });
   const install = new Promise(resolve => handlers.get('install')({ waitUntil: resolve }));
   await install;
   for (const route of ['/mobile', '/app.js', '/style.css', '/mobile-qr.js', ...manifest.icons.map(icon => icon.src)]) assert.ok(shell.has(route));
   for (const route of ['/', '/api', '/events', '/pair', '/mobile/pair']) assert.ok(!shell.has(route));
   offline = true;
+  const requestsBeforeLaunch = requests;
   const respond = (route, method = 'GET') => {
     let result;
     handlers.get('fetch')({ request: { url: origin + route, method, mode: 'navigate' }, respondWith: value => { result = value; } });
     return result;
   };
   assert.equal(await respond('/mobile'), shell.get('/mobile'));
+  assert.equal(requests, requestsBeforeLaunch, 'offline launch does not wait for a network timeout');
   assert.equal(respond('/mobile/pair'), undefined);
   assert.equal(respond('/api', 'POST'), undefined);
 });
@@ -65,10 +73,26 @@ test('mobile sync is idempotent across concurrent retries and never runs a promp
   assert.equal(state.drafts.length, 1);
   assert.equal(state.drafts[0].runAt, null);
   assert.equal(state.drafts[0].imageCount, 1);
+  assert.match(state.drafts[0].error, /Missed schedule/);
   assert.equal((await post('mobile-draft', { ...pending, syncKey: randomUUID(), id: 'deleted' })).status, 400);
   assert.equal((await post('discard-draft', { project: projects[0], key: pending.syncKey })).status, 200);
   assert.equal((await post('mobile-draft', pending)).status, 200);
   assert.equal((await (await post('state')).json()).drafts.length, 0);
+});
+
+test('mobile sync retains future schedule times and rejects invalid or interactive schedules', async t => {
+  const { post } = await start(t);
+  const { projects } = await (await post('state')).json();
+  const runAt = Date.now() + 3600000;
+  const pending = { syncKey: randomUUID(), project: projects[0], task: 'Scheduled offline', runAt };
+  const results = await Promise.all([post('mobile-draft', pending), post('mobile-draft', pending)]);
+  for (const result of results) assert.deepEqual(await result.json(), { key: pending.syncKey });
+  const state = await (await post('state')).json();
+  assert.equal(state.chats.length, 0);
+  assert.equal(state.drafts.length, 1);
+  assert.equal(state.drafts[0].runAt, runAt);
+  assert.equal((await post('mobile-draft', { ...pending, syncKey: randomUUID(), runAt: 'tomorrow' })).status, 400);
+  assert.equal((await post('mobile-draft', { ...pending, syncKey: randomUUID(), task: '/help' })).status, 400);
 });
 
 test('scanner extracts the LAN origin and rewrites only standard ThinLoop pairing URLs', () => {
@@ -87,10 +111,10 @@ test('scanner extracts the LAN origin and rewrites only standard ThinLoop pairin
   });
   const scan = jsQR(rgba, size, size);
   assert.equal(scan?.data, source);
-  assert.deepEqual(pairingTarget(scan.data), {
-    origin: 'https://192.168.1.2:4322', url: `https://192.168.1.2:4322/mobile/pair?code=${code}`
-  });
-  for (const value of ['https://example.com', `https://example.com:4322/pair?code=${code}`,
+  const target = { origin: 'https://192.168.1.2:4322', url: `https://192.168.1.2:4322/mobile/pair?code=${code}` };
+  assert.deepEqual(pairingTarget(scan.data), target);
+  assert.deepEqual(pairingTarget(target.url), target);
+  for (const value of [source.replace('https:', 'http:'), 'https://example.com', `https://example.com:4322/pair?code=${code}`,
     `https://name:pass@192.168.1.2:4322/pair?code=${code}`, `https://192.168.1.2:4322/api?code=${code}`, 'javascript:void(0)']) {
     assert.equal(pairingTarget(value), null);
   }

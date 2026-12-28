@@ -11,8 +11,7 @@ import {
   pruneToolOutputs,
   resolveVendorCompaction
 } from '../core/compaction.js';
-import { createSession } from '../core/session.js';
-import { executeTurn } from '../core/loop.js';
+import { createSession, openSession } from '../core/session.js';
 import { startWeb } from '../web/server.js';
 
 test('vendor compaction defaults enable Codex and OpenCode Go and disable GitHub Copilot', () => {
@@ -134,10 +133,37 @@ test('findLowQuotaWindow triggers when remaining quota is between >0% and thresh
   assert.equal(findLowQuotaWindow(aUsage, 'opencode-go', 8), null, '0% remaining means already exhausted');
 });
 
+test('model context survives reopening and appending but does not mask transcript edits or undone turns', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-compact-session-'));
+  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
+  const oSession = await createSession(sHome, sHome);
+  await oSession.append([{ role: 'user', content: 'Original prompt' }, { role: 'assistant', content: 'Original reply' }]);
+  const aOriginal = await oSession.read();
+  const oFollowup = { role: 'user', content: 'Follow-up' };
+  const aCompacted = [aOriginal[0], { role: 'user', content: '<compacted_history>Summary</compacted_history>' }, oFollowup];
+  await oSession.turn(async () => {
+    await oSession.append([oFollowup]);
+    await oSession.saveModelContext(await oSession.read(), aCompacted);
+  });
+  const oReloaded = openSession(oSession.directory, sHome);
+  const oReply = { role: 'assistant', content: 'Follow-up reply' };
+  await oReloaded.append([oReply]);
+  assert.deepEqual(await oReloaded.readModelContext(), [...aCompacted, oReply]);
+  assert.deepEqual(await oReloaded.read(), [...aOriginal, oFollowup, oReply]);
+
+  const aEdited = await oReloaded.read();
+  aEdited[1].content = 'Edited original prompt';
+  await oReloaded.replace(aEdited);
+  assert.deepEqual(await oReloaded.readModelContext(), aEdited);
+  await oReloaded.undo();
+  assert.deepEqual(await oReloaded.readModelContext(), aOriginal);
+});
+
 test('web server persists per-vendor cold-start compaction setting and runs compaction once when quota is low', async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-compact-web-'));
   let iStreamCalls = 0;
   let bSawSummaryPrompt = false;
+  const aInferenceRequests = [];
   const oProvider = {
     async *stream({ messages }) {
       iStreamCalls++;
@@ -146,14 +172,16 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
         yield { textDelta: '## 1. User Goal & Hard Constraints\nStay fast\n## 2. Key Decisions & Findings\nOK\n## 3. Files Modified / Inspected\nnone\n## 4. Current State & Exact Next Steps\nContinue' };
         return;
       }
+      aInferenceRequests.push(messages);
       yield { textDelta: 'All good.' };
       yield { usage: { prompt_tokens: 50, completion_tokens: 10 } };
     }
   };
+  const iReset = Date.now() + 60_000;
   const oService = await startWeb({
     home: sHome, cwd: sHome, port: 0, model: 'fixture',
     provider: oProvider,
-    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 6, reset: Date.now() + 60_000 }] }],
+    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 6, reset: iReset }] }],
     updateStatus: async () => null
   });
   t.after(async () => {
@@ -182,9 +210,10 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
   // Seed a session large enough (>20k est tokens) so the low-quota trigger compacts before the turn runs.
   const oSession = await createSession(sHome, path.join(sHome, 'sessions'));
   await oSession.append([
-    { role: 'user', content: 'old context ' + 'a'.repeat(50000) },
+    { role: 'user', content: 'old context ' + 'a'.repeat(50000), images: [{ url: 'data:image/png;base64,AAAA' }] },
     { role: 'assistant', content: 'old reply ' + 'b'.repeat(50000) }
   ]);
+  const aBefore = await oSession.read();
   const sSessionId = path.basename(oSession.directory);
   // Reload via a fresh server instance to pick up the seeded session and verify persisted setting.
   oService.server.closeAllConnections();
@@ -192,7 +221,7 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
   const oService2 = await startWeb({
     home: sHome, cwd: sHome, port: 0, model: 'fixture',
     provider: oProvider,
-    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 6, reset: Date.now() + 60_000 }] }],
+    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: 6, reset: iReset }] }],
     updateStatus: async () => null
   });
   t.after(async () => {
@@ -222,7 +251,15 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
   assert.equal(bSawSummaryPrompt, true, 'low quota triggered pre-reset compaction');
   assert.equal(iStreamCalls, 2, 'one compaction call + one normal inference call');
   const aAfter = await oSession.read();
-  assert.ok(aAfter.some(m => extractCompactedSummary(m) !== null), 'transcript now holds compacted_history');
+  assert.deepEqual(aAfter.slice(0, aBefore.length), aBefore, 'original transcript and attachment are intact');
+  assert.equal(aAfter.at(-1).content, 'All good.');
+  assert.ok(aInferenceRequests[0].some(m => extractCompactedSummary(m) !== null), 'only the model context includes the summary');
+  assert.ok(!aInferenceRequests[0].some(m => m.content === aBefore[1].content));
+  const oDetail = await call2('detail', { id: sSessionId });
+  assert.deepEqual(oDetail.messages, aAfter);
+  assert.equal(oDetail.turns.at(-1).userIndex, aBefore.length);
+  const oExport = await call2('export-conversations', { ids: [sSessionId] });
+  assert.deepEqual(oExport.conversations[0].messages, aAfter);
 
   // A second turn in the same quota window must NOT compact again.
   bSawSummaryPrompt = false;
@@ -233,4 +270,5 @@ test('web server persists per-vendor cold-start compaction setting and runs comp
     await new Promise(r => setTimeout(r, 50));
   }
   assert.equal(bSawSummaryPrompt, false, 'should only compact once per quota window');
+  assert.ok(aInferenceRequests[1].some(m => extractCompactedSummary(m) !== null), 'subsequent turns still use the summary');
 });

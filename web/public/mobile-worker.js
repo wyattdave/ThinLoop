@@ -24,10 +24,10 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== self.location.origin || url.search || !shell.includes(url.pathname) ||
       (request.mode === 'navigate' && url.pathname !== '/mobile')) return;
-  // Preserve real redirects/401s. Never cache API data, authenticated streams, or pairing pages.
-  event.respondWith(fetch(request).catch(async error => {
+  // Serve a complete version of the shell promptly, even on Wi-Fi with no
+  // route to the PC. API requests and pairing are always network-only.
+  event.respondWith((async () => {
     const cached = await (await caches.open(cacheName)).match(url.pathname);
-    if (!cached) throw error;
-    return cached;
-  }));
+    return cached ?? fetch(request);
+  })());
 });

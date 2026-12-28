@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stat } from 'node:fs/promises';
+import semver from 'semver';
 
 const exec = promisify(execFile);
 
@@ -17,12 +18,9 @@ export const oPackageInfo = {
 };
 
 export function isNewer(sLatest, sCurrent) {
-  const aLatest = String(sLatest).split('.').map(Number);
-  const aCurrent = String(sCurrent).split('.').map(Number);
-  for (let i = 0; i < 3; i++) {
-    if ((aLatest[i] || 0) !== (aCurrent[i] || 0)) return (aLatest[i] || 0) > (aCurrent[i] || 0);
-  }
-  return false;
+  const latest = semver.parse(sLatest);
+  const current = semver.parse(sCurrent);
+  return Boolean(latest && current && latest.compare(current) > 0);
 }
 
 // How this instance was launched: a global `thinloop` install can update

@@ -1,3 +1,5 @@
+import { searchableProjectPicker } from './project-picker.js';
+
 const dimensions = [ ['provider', 'Providers'], ['model', 'Models'], ['project', 'Projects'] ];
 const measures = [ ['conversations', 'Conversations'], ['turns', 'Turns'], ['tokens', 'Total tokens'], ['inputTokens', 'Tokens in'], ['cachedInputTokens', 'Tokens cached'], ['outputTokens', 'Tokens out'], ['elapsedMs', 'Run time'], ['files', 'File changes'] ];
 const colors = ['#66ad89', '#669ddd', '#d69b55', '#b887cb', '#df8275', '#75b8bd', '#b9ac58', '#a59381'];
@@ -115,7 +117,8 @@ export function usageMetricsView(rows, providers, names = {}) {
   const providerNames = new Map(providers.map(provider => [provider.id, provider.label]));
   const projectName = value => names[value] || value.split(/[\\/]/).filter(Boolean).at(-1) || value;
   const projectNames = new Map();
-  new Set(rows.map(row => row.project)).forEach(project => {
+  const projects = [...new Set(rows.map(row => row.project))];
+  projects.filter(project => project !== null).forEach(project => {
     const name = projectName(project);
     projectNames.set(name, (projectNames.get(name) ?? 0) + 1);
   });
@@ -132,9 +135,16 @@ export function usageMetricsView(rows, providers, names = {}) {
   measures.forEach(([value, title]) => selector.add(new Option(title, value)));
   const measureLabel = element('label', 'Chart measure ');
   measureLabel.append(selector);
+  const projectPicker = searchableProjectPicker({ label: 'Filter metrics by project', onChange: value => {
+    if (value === '') filters.delete('project');
+    else filters.set('project', value);
+    render();
+  } });
+  projectPicker.setProjects(projects.map(value => ({ value, name: value === null ? 'Unattributed' : projectName(value), folder: value }))
+    .sort((a, b) => a.name.localeCompare(b.name)));
   const reset = element('button', 'Clear filters');
   reset.onclick = () => { filters.clear(); render(); selector.focus(); };
-  toolbar.append(element('span', 'ALL SAVED HISTORY', 'metrics-kicker'), measureLabel, reset);
+  toolbar.append(element('span', 'ALL SAVED HISTORY', 'metrics-kicker'), measureLabel, projectPicker.element, reset);
   const selections = element('div', '', 'metrics-filters');
   selections.setAttribute('aria-live', 'polite');
   const totals = element('dl', '', 'metrics-totals');
@@ -151,6 +161,7 @@ export function usageMetricsView(rows, providers, names = {}) {
   }
   function render() {
     const measure = selector.value;
+    projectPicker.setValue(filters.has('project') ? filters.get('project') : '');
     const filtered = rows.filter(row => matches(row, filters));
     const stats = summarize(filtered);
     reset.disabled = !filters.size;

@@ -1,5 +1,5 @@
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
@@ -19,8 +19,13 @@ export async function createSession(sWorkspace, sSessionsRoot = path.join(homedi
   return oSession;
 }
 
+function transcriptDigest(aMessages) {
+  return createHash('sha256').update(JSON.stringify(aMessages)).digest('hex');
+}
+
 export function openSession(sDirectory, sWorkspace, iStarted = null) {
   const sTranscript = path.join(sDirectory, 'transcript.json');
+  const sModelContext = path.join(sDirectory, 'compacted-context.json');
   const sCheckpoint = path.join(sDirectory, 'undo.json');
   const sActive = path.join(sDirectory, 'active-turn.json');
   // Cache parsed transcript keyed by file stat stamp so external edits to
@@ -54,6 +59,24 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
     oReadCache = { stamp: sStamp, messages: cloneMessages(aMessages) };
     return aMessages;
   }
+  // The transcript stays authoritative for UI, exports, undo, and recovery indices.
+  // Only use the model snapshot if the transcript prefix it represents is unchanged.
+  async function readModelContext(aTranscript) {
+    aTranscript ??= await read();
+    try {
+      const { length, digest, messages } = JSON.parse(await readFile(sModelContext, 'utf8')) ?? {};
+      if (Number.isInteger(length) && length > 0 && length <= aTranscript.length &&
+          Array.isArray(messages) && messages.length && digest === transcriptDigest(aTranscript.slice(0, length))) {
+        return [...messages, ...aTranscript.slice(length)];
+      }
+    } catch (oError) {
+      if (oError.code !== 'ENOENT' && !(oError instanceof SyntaxError)) throw oError;
+    }
+    return aTranscript;
+  }
+  function saveModelContext(aTranscript, aMessages) {
+    return save({ length: aTranscript.length, digest: transcriptDigest(aTranscript), messages: aMessages }, sModelContext);
+  }
   async function append(aNew) {
     await save([...(await read()), ...aNew]);
   }
@@ -69,6 +92,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
   }
   return {
     directory: sDirectory, workspace: sWorkspace, started: iStarted, read, append, replace: aMessages => save(aMessages), activeTurn,
+    readModelContext, saveModelContext,
     remove: () => exclusive(() => rm(sDirectory, { recursive: true })),
     saveSelection: selection => save({ workspace: sWorkspace, started: iStarted, selection }, path.join(sDirectory, 'workspace.json')),
     cancelRetry: id => exclusive(async () => {

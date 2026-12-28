@@ -2,7 +2,7 @@
   "id": "/mobile",
   "name": "thinloop mobile",
   "short_name": "thinloop",
-  "description": "The ThinLoop workbench, with offline drafts and prompts",
+  "description": "The ThinLoop workbench, with offline drafts and schedules",
   "start_url": "/mobile",
   "scope": "/mobile",
   "display": "standalone",

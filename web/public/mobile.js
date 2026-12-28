@@ -59,9 +59,9 @@ export function pairingTarget(value) {
   let url;
   try { url = new URL(value.trim()); } catch { return null; }
   const code = url.searchParams.get('code');
-  if (!['http:', 'https:'].includes(url.protocol) || !/^\d+(?:\.\d+){3}$/.test(url.hostname) ||
+  if (url.protocol !== 'https:' || !/^\d+(?:\.\d+){3}$/.test(url.hostname) ||
       Number(url.port) < 4322 || Number(url.port) > 4341 || url.username || url.password ||
-      url.pathname !== '/pair' || !/^[A-Za-z0-9_-]{16}$/.test(code ?? '')) return null;
+      !['/pair', '/mobile/pair'].includes(url.pathname) || !/^[A-Za-z0-9_-]{16}$/.test(code ?? '')) return null;
   return { origin: url.origin, url: `${url.origin}/mobile/pair?${new URLSearchParams({ code })}` };
 }
 function loadDecoder() {

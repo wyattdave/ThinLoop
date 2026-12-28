@@ -235,7 +235,7 @@ async function main() {
           sTheme = sArg || sTheme;
           console.log(`Terminal prompt theme: ${sTheme}`); return;
         case '/context': {
-          const aCtx = await oSession.read();
+          const aCtx = await oSession.readModelContext();
           const sExtra = await instructions();
           if (sExtra && aCtx[0]?.role === 'system') aCtx[0].content += `\n\n${sExtra}`;
           console.log(JSON.stringify(aCtx, null, 2)); return;

@@ -34,6 +34,10 @@ function validModelId(value) {
   return typeof value === 'string' && value.length <= 256 && value.trim() !== '' && !/[\r\n]/.test(value);
 }
 
+function interactiveDraftCommand(task) {
+  return /^\/(?:skills|help|model|theme|context|undo|clear|quit|mcp)(?:\s|$)/.test(task.trim());
+}
+
 function modelIdList(value) {
   if (!Array.isArray(value) || !value.every(validModelId)) throw new Error('Enter valid model IDs.');
   return [...new Set(value)];
@@ -49,12 +53,14 @@ oAssets.set('/mobile-worker.js', ['mobile-worker.js', 'text/javascript']);
 oAssets.set('/mobile-qr.js', [new URL(import.meta.resolve('jsqr')), 'text/javascript']);
 for (const size of [192, 512]) oAssets.set(`/mobile-icon-${size}.png`, [`mobile-icon-${size}.png`, 'image/png']);
 oAssets.set('/metrics.js', ['metrics.js', 'text/javascript']);
+oAssets.set('/project-picker.js', ['project-picker.js', 'text/javascript']);
 oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
 for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
   oAssets.set(`/${name}.mjs`, [new URL(`./${name}.mjs`, import.meta.resolve(`@xterm/${name}`)), 'text/javascript']);
 }
 oAssets.set('/xterm.css', [new URL(import.meta.resolve('@xterm/xterm/css/xterm.css')), 'text/css']);
 const mobileShell = [...oAssets.keys()].filter(route => !['/', '/manifest.json', '/mobile-worker.js'].includes(route));
+const publicMobileAssets = new Set([...mobileShell, '/mobile-worker.js']);
 function readAsset(route) {
   const [file] = oAssets.get(route);
   return readFile(file instanceof URL ? file : new URL(`./public/${file}`, import.meta.url));
@@ -464,7 +470,6 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
                 const oResult = await compactMessages(aMessages, oActiveProvider, { keepTokens: oDefaultCompaction.keepTokens, signal: oSignal });
                 if (oResult.compacted) {
                   appendLive(oChat, 'recovery', `Compacted context before quota reset (${Math.round(oLow.remaining)}% ${oLow.label} left · ~${oResult.beforeTokens.toLocaleString()} → ~${oResult.afterTokens.toLocaleString()} est. tokens)`);
-                  oChat.base = oResult.messages;
                   publish({ type: 'refresh', id: oChat.id });
                 }
                 return oResult;
@@ -1015,7 +1020,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         error: oChat.error, uncertain: oChat.uncertain };
     }
     if (oBody.action === 'context' && oChat) {
-      const aMessages = structuredClone(oChat.base ?? await oChat.session.read());
+      const aMessages = await oChat.session.readModelContext();
       const sExtra = await instructions(home, oBody.setup === true);
       if (sExtra && aMessages[0]?.role === 'system') aMessages[0].content += `\n\n${sExtra}`;
       return { messages: aMessages };
@@ -1099,7 +1104,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const aTerms = sQuery ? sQuery.split(/\s+/).filter(Boolean) : [];
       const bIncludeResponses = oBody.includeResponses === true || oBody.scope === 'all' || oBody.scope === 'responses';
       const bIncludePrompts = oBody.scope !== 'responses';
-      const bIncludeArchived = oBody.includeArchived === true;
+      const bArchiveOnly = oBody.mailbox === 'Archive';
+      const bIncludeArchived = bArchiveOnly || oBody.includeArchived === true;
       const iFrom = Number.isFinite(Number(oBody.from)) && Number(oBody.from) > 0 ? Number(oBody.from) : null;
       const iTo = Number.isFinite(Number(oBody.to)) && Number(oBody.to) > 0 ? Number(oBody.to) : null;
       const iLimit = Math.min(200, Math.max(1, Number(oBody.limit) || 100));
@@ -1115,7 +1121,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           return `${iStart > 0 ? '…' : ''}${sSlice}${iStart + 180 < sClean.length ? '…' : ''}`;
         };
         for (const oChat of [...oChats.values()].sort((a, b) => b.updated - a.updated)) {
-          if ((!bIncludeArchived && archived.has(oChat.id)) || hiddenProjects.has(oChat.session.workspace) ||
+          const bArchived = archived.has(oChat.id);
+          if ((bArchiveOnly && !bArchived) || (!bIncludeArchived && bArchived) ||
+              (!bArchiveOnly && hiddenProjects.has(oChat.session.workspace)) ||
               (oBody.project && oChat.session.workspace !== oBody.project)) continue;
           const iChatTime = oChat.updated || oChat.started || 0;
           if (iFrom && iChatTime < iFrom) continue;
@@ -1201,15 +1209,20 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const selection = registry.selection(oBody.provider || undefined, oBody.model || undefined, oBody.effort);
       const images = validateImages(oBody.images);
       const files = validateFiles(oBody.files);
+      const requestedTime = oBody.runAt ?? null;
+      if (requestedTime !== null && (!Number.isSafeInteger(requestedTime) || requestedTime <= 0 || requestedTime > 8.64e15)) throw new Error('Invalid schedule time.');
+      if (requestedTime && interactiveDraftCommand(oBody.task)) throw new Error('This command is interactive; save it as an unscheduled draft.');
       await editDrafts((rows, config) => {
         config.mobileDraftReceipts ??= {};
         if (Object.hasOwn(config.mobileDraftReceipts, key)) return rows;
         if (oChat) requireChat(oChat);
         if (rows.some(row => row.key === key)) throw new Error('This mobile draft ID already exists. Reopen the local draft and save it again.');
         const created = Date.now();
+        const missed = requestedTime !== null && requestedTime <= created;
         config.mobileDraftReceipts[key] = created;
         return [...rows, { key, project: sProject, id: oChat?.id ?? '', task: oBody.task, ...selection,
-          setup: !oChat && oBody.setup === true, babysit: Boolean(oBody.babysit), created, updated: created, runAt: null,
+          setup: !oChat && oBody.setup === true, babysit: Boolean(oBody.babysit), created, updated: created,
+          runAt: missed ? null : requestedTime, ...(missed && { error: 'Missed schedule while offline. Review and reschedule or run manually.' }),
           ...(images.length && { images }), ...(files.length && { files }) }];
       });
       return { key };
@@ -1226,7 +1239,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (oBody.id && !oChat) throw new Error('Conversation unavailable.');
       if (!oBody.task?.trim()) throw new Error('Enter a prompt first.');
       if (oBody.runAt && (!Number.isFinite(oBody.runAt) || oBody.runAt <= Date.now())) throw new Error('Choose a future time.');
-      if (oBody.runAt && /^\/(?:skills|help|model|theme|context|undo|clear|quit|mcp)(?:\s|$)/.test(oBody.task.trim())) throw new Error('This command is interactive; save it as an unscheduled draft.');
+      if (oBody.runAt && interactiveDraftCommand(oBody.task)) throw new Error('This command is interactive; save it as an unscheduled draft.');
       const draft = { key: oBody.key || randomUUID(), project: sProject, id: oBody.id || '', task: oBody.task,
         ...selection, setup: !oChat && oBody.setup === true, ...(oBody.images?.length && { images: validateImages(oBody.images) }), ...(oBody.files?.length && { files: validateFiles(oBody.files) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
       await editDrafts(rows => {
@@ -1526,9 +1539,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (!bLocal) {
         if (await oLan.pair(req, res)) return;
         deviceId = oLan.device(req);
-        if (!deviceId) {
+        // A newly installed app may have its own cookie jar. Let it load the
+        // static HTTPS shell and pair there, without exposing any workbench data.
+        const mobileAsset = scheme === 'https' && req.method === 'GET' && publicMobileAssets.has(req.url);
+        if (!deviceId && !mobileAsset) {
           if (req.method === 'GET' && ['/', '/mobile'].includes(req.url)) {
-            res.writeHead(303, { Location: req.url === '/mobile' ? '/mobile/pair' : '/pair' }).end();
+            res.writeHead(303, { Location: '/pair' }).end();
           }
           else res.writeHead(401).end();
           return;
@@ -1635,7 +1651,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if ((bManage || oBody.action === 'update-app') && !bLocal) { res.writeHead(403).end(); return; }
       iActiveRequests++;
       try {
-        const oResult = bManage ? await oLan.manage(oBody.action, oBody.deviceId) : await action(oBody);
+        const oResult = bManage ? await oLan.manage(oBody.action, oBody) : await action(oBody);
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
       } finally { iActiveRequests--; }
     } catch (oError) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: oError.message })); }

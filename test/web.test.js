@@ -22,7 +22,7 @@ import { startMenuShortcut } from '../web/startmenu.js';
 const exec = promisify(execFile);
 
 test('workbench browser modules parse before the UI initializes', async () => {
-  for (const sFile of ['app.js', 'terminal.js', 'metrics.js']) {
+  for (const sFile of ['app.js', 'terminal.js', 'metrics.js', 'project-picker.js']) {
     const sPath = fileURLToPath(new URL(`../web/public/${sFile}`, import.meta.url));
     await exec(process.execPath, ['--check', sPath], { windowsHide: true });
   }
@@ -64,7 +64,16 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await session.recordTurn({ userIndex: 1, provider: 'openai-responses', model: 'one', startedAt: 100, finishedAt: 200, inputTokens: 20 });
   await session.recordTurn({ userIndex: 3, provider: 'copilot', model: 'two', startedAt: 200, finishedAt: 300, inputTokens: 10, summary: 'Checked the mobile work feed.' });
   for (const userIndex of [5, 7, 9]) await session.recordTurn({ userIndex });
+  await otherSession.append([{ role: 'user', content: 'Archived test prompt' }, { role: 'assistant', content: 'Done.' }]);
   await otherSession.recordTurn({ provider: 'openai-responses', model: 'three', startedAt: 200, finishedAt: 300, inputTokens: 25 });
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({
+    projects: [home],
+    archived: [path.basename(otherSession.directory)],
+    drafts: [
+      { key: 'project-draft', project, task: 'First draft\nNeedle in a later line' },
+      { key: 'home-draft', project: home, task: 'Second draft with a needle' }
+    ]
+  }));
   const opened = [];
   const sProfile = path.join(home, 'browser-profile');
   const { url, shutdown } = await startWeb({ home, cwd: project, port: 0, updateStatus: async () => null,
@@ -186,7 +195,7 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   })()`);
   let oProjects = await projectDialog();
   assert.equal(oProjects.open, true, 'Choose project dialog should open');
-  assert.deepEqual(oProjects.options, ['@example/static-app']);
+  assert.deepEqual(oProjects.options, ['@example/static-app', path.basename(home)]);
   await setProjectFilter('static app');
   assert.deepEqual((await projectDialog()).options, ['@example/static-app'], 'Filter should match the folder name');
   await setProjectFilter('@example');
@@ -196,7 +205,61 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.deepEqual(oProjects.options, [], 'Filter with no matches should hide all projects');
   assert.equal(oProjects.empty, 'No projects match that filter.');
   await setProjectFilter('');
-  assert.deepEqual((await projectDialog()).options, ['@example/static-app'], 'Clearing the filter should restore all projects');
+  assert.deepEqual((await projectDialog()).options, ['@example/static-app', path.basename(home)], 'Clearing the filter should restore all projects');
+  await evalJs(`document.getElementById('closeDialog').click()`);
+
+  const clickFolder = name => evalJs(`[...document.querySelectorAll('#mailFolders button')].find(tab => tab.textContent === ${JSON.stringify(name)}).click()`);
+  const setSearch = (selector, value) => evalJs(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    input.value = ${JSON.stringify(value)};
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const openPicker = selector => evalJs(`document.querySelector(${JSON.stringify(selector + ' .projectPickerTrigger')}).click()`);
+  const chooseProject = (selector, name) => evalJs(`[...document.querySelectorAll(${JSON.stringify(selector + ' .projectPickerPanel:popover-open .projectOption')})].find(option => option.querySelector('strong').textContent === ${JSON.stringify(name)}).click()`);
+  const sidebarPicker = '#searchProject';
+  const sidebarTitles = () => evalJs(`[...document.querySelectorAll('#mailRows:not([hidden]) .mailMain b, #searchResults:not([hidden]) .searchRow b')].map(row => row.textContent)`);
+  await openPicker(sidebarPicker);
+  await setSearch('#searchProject .projectPickerPanel input', 'STATIC APP');
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('#searchProject .projectOption strong')].map(option => option.textContent)`), ['All projects', '@example/static-app']);
+  assert.equal(await evalJs(`(() => {
+    const panel = document.querySelector('#searchProject .projectPickerPanel').getBoundingClientRect();
+    const trigger = document.querySelector('#searchProject .projectPickerTrigger').getBoundingClientRect();
+    return Math.abs(panel.left - trigger.left) < 2 && panel.top >= trigger.bottom;
+  })()`), true, 'The picker should open under its trigger');
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', windowsVirtualKeyCode: 40 });
+  assert.equal(await evalJs(`document.activeElement.querySelector('strong')?.textContent`), '@example/static-app');
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', windowsVirtualKeyCode: 13 });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', windowsVirtualKeyCode: 13 });
+  await until(() => evalJs(`document.querySelector('#searchProject .projectPickerTrigger').textContent === '@example/static-app'`));
+  assert.deepEqual(await sidebarTitles(), ['Mobile test prompt one']);
+  await clickFolder('Archive');
+  assert.deepEqual(await sidebarTitles(), [], 'The project filter should exclude archived conversations in other projects');
+  await clickFolder('Drafts');
+  assert.deepEqual(await sidebarTitles(), ['First draft']);
+  await setSearch('#searchInput', 'needle later');
+  assert.deepEqual(await sidebarTitles(), ['First draft'], 'Draft search should use the full saved prompt');
+  await setSearch('#searchInput', 'second');
+  assert.deepEqual(await sidebarTitles(), [], 'Text and project filters should combine in Drafts');
+  await openPicker(sidebarPicker);
+  await chooseProject(sidebarPicker, 'All projects');
+  assert.deepEqual(await sidebarTitles(), ['Second draft with a needle']);
+  await setSearch('#searchInput', 'test prompt');
+  await clickFolder('Archive');
+  await until(async () => (await sidebarTitles()).includes('Archived test prompt'));
+  assert.deepEqual(await sidebarTitles(), ['Archived test prompt']);
+  await clickFolder('Inbox');
+  await until(async () => (await sidebarTitles()).includes('Mobile test prompt one'));
+  assert.deepEqual(await sidebarTitles(), ['Mobile test prompt one']);
+  await setSearch('#searchInput', '');
+
+  await evalJs(`document.getElementById('searchConversations').click()`);
+  const searchPicker = '.searchFilterRow .searchableProjectPicker';
+  await openPicker(searchPicker);
+  await setSearch(`${searchPicker} input`, '@example');
+  await chooseProject(searchPicker, '@example/static-app');
+  await until(() => evalJs(`document.querySelector('.searchCardRow strong')?.textContent === 'Mobile test prompt one'`));
+  await evalJs(`[...document.querySelectorAll('.searchQueryRow button')].find(button => button.textContent === 'Clear').click()`);
+  assert.equal(await evalJs(`document.querySelector('.searchFilterRow .projectPickerTrigger').textContent`), 'All projects');
   await evalJs(`document.getElementById('closeDialog').click()`);
   const modelPrefs = async () => JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8')).hiddenModels;
   assert.deepEqual(await modelPrefs(), { 'openai-responses': ['legacy-model'] });
@@ -219,6 +282,13 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   const projectLabels = await evalJs(`Array.from(document.querySelectorAll('.metrics-project .metrics-group-label')).map(e => e.textContent)`);
   assert.deepEqual(new Set(projectLabels), new Set(['@example/static-app', path.basename(home)]));
   assert.deepEqual(await evalJs(`Array.from(document.querySelectorAll('.metrics-totals dd')).slice(0, 3).map(e => e.textContent)`), ['2', '3', '55']);
+  const metricsPicker = '.metrics-toolbar .searchableProjectPicker';
+  await openPicker(metricsPicker);
+  await setSearch(`${metricsPicker} input`, 'static app');
+  await chooseProject(metricsPicker, '@example/static-app');
+  assert.equal(await evalJs(`document.querySelector('.metrics-totals dd').textContent`), '1');
+  await evalJs(`Array.from(document.querySelectorAll('.metrics-toolbar button')).find(e => e.textContent === 'Clear filters').click()`);
+  assert.equal(await evalJs(`document.querySelector('.metrics-toolbar .projectPickerTrigger').textContent`), 'All projects');
   await evalJs(`document.querySelector('.metrics-segment').dispatchEvent(new MouseEvent('click'))`);
   const models = `Array.from(document.querySelectorAll('.metrics-model .metrics-group-label')).map(e => e.textContent)`;
   assert.deepEqual(await evalJs(models), ['one', 'three']);
@@ -1553,6 +1623,10 @@ test('search matches keywords across prompts and responses with project, timelin
   const oWithArch = await call('search', { query: 'SQLite', scope: 'all', includeResponses: true, includeArchived: true, project: '' });
   assert.equal(oWithArch.matches.length, 1);
   assert.equal(oWithArch.matches[0].id, idB);
+  const archiveOnly = await call('search', { query: 'create', mailbox: 'Archive' });
+  assert.deepEqual(archiveOnly.matches.map(match => match.id), [idB]);
+  const archiveExcludesInbox = await call('search', { query: 'invoice', mailbox: 'Archive' });
+  assert.deepEqual(archiveExcludesInbox.matches, []);
 });
 
 test('project icons are detected from project favicons and served safely via /project-icon', async t => {

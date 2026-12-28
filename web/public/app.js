@@ -1,5 +1,6 @@
 import { showTerminal } from '/terminal.js';
 import { usageMetricsView } from '/metrics.js';
+import { projectMatches, searchableProjectPicker } from '/project-picker.js';
 import { readOutbox, addToOutbox, removeFromOutbox, markOutboxError, readProjects, rememberProjects, canShowPairingCamera, pairWithCamera } from '/mobile.js';
 const byId = s => document.getElementById(s);
 const sToken = location.hash.slice(1) || sessionStorage.getItem('thinloop.key');
@@ -21,7 +22,6 @@ let mobileSync;
 let mobileEditingKey = '';
 let mobileEditingEntry;
 let mobileStorageFailed = false;
-let mobileInstallPrompt;
 let usageRows = [];
 let mailboxFolder = 'Inbox';
 let bUnreadOnly = localStorage.getItem('thinloop.unreadOnly') === 'true';
@@ -612,7 +612,7 @@ function confirmHideProject(sFolder) {
 function renderIndex() {
   let aChats = oState.chats.filter(o => !o.archived && !oState.hiddenProjects.includes(o.project)).sort((a, b) => b.updated - a.updated);
   if (bUnreadOnly) aChats = aChats.filter(o => isUnseenCompleted(o));
-  const aPinnedChats = aChats.filter(o => aPins.has(o.id));
+  const aPinnedChats = aChats.filter(o => aPins.has(o.id) && matchesSidebarProject(o));
   const sPinnedKey = '__pinned__';
   const ePinnedGroup = element('details');
   ePinnedGroup.open = !closedProjects.has(sPinnedKey);
@@ -632,7 +632,7 @@ function renderIndex() {
     ePinnedList.append(eNote);
   }
   ePinnedGroup.append(ePinnedSummary, ePinnedList);
-  const aProjectGroups = oState.projects.map(s => {
+  const aProjectGroups = oState.projects.filter(s => matchesSidebarProject({ project: s })).map(s => {
     const group = element('details');
     group.open = !closedProjects.has(s);
     const title = element('summary');
@@ -659,9 +659,9 @@ function renderIndex() {
   if (!oState.projects.length) byId('projects').append(Object.assign(
     element('p', 'No visible projects. Use Choose project… to start a conversation.'), { className: 'empty' }));
   renderUnreadFilter();
+  renderSearchProject();
   mailbox(mailboxFolder);
   renderScheduleButton();
-  renderSearchProject();
   byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
   const eProjectPath = byId('projectPath');
   eProjectPath.textContent = sProject ? projectName(sProject) : 'Choose project…';
@@ -714,6 +714,7 @@ async function index() {
   byId('shutdown').hidden = !canManageServer();
   sProject ||= oState.projects[0] ?? '';
   renderIndex();
+  queueSearch(false, false);
   byId('project').disabled = false;
   showConnections();
   checkSelectedProvider();
@@ -2627,7 +2628,8 @@ byId('unreadFilter').onclick = () => {
   bUnreadOnly = !bUnreadOnly;
   try { localStorage.setItem('thinloop.unreadOnly', String(bUnreadOnly)); } catch { /* ignore */ }
   renderUnreadFilter();
-  if (mailboxFolder === 'Projects') renderIndex(); else mailbox(mailboxFolder);
+  if (mailboxFolder === 'Projects') renderIndex();
+  queueSearch();
 };
 async function switchProjectPreservingDraft(project) {
   if (!project) return;
@@ -2670,10 +2672,6 @@ function addProjectButton() {
   eAdd.className = 'projectOption projectAdd';
   return eAdd;
 }
-function projectMatches(sFolder, sQuery) {
-  if (!sQuery) return true;
-  return projectName(sFolder).toLowerCase().includes(sQuery) || sFolder.toLowerCase().includes(sQuery);
-}
 function openProjectDialog() {
   const eFilter = input('search');
   eFilter.placeholder = 'Filter by name or folder…';
@@ -2685,7 +2683,7 @@ function openProjectDialog() {
   eAdd.disabled = isMobileApp && !mobileConnected;
   function renderProjectOptions() {
     const sQuery = eFilter.value.trim().toLowerCase();
-    const aItems = oState.projects.filter(s => projectMatches(s, sQuery)).map(projectOptionButton);
+    const aItems = oState.projects.filter(s => projectMatches(projectName(s), s, sQuery)).map(projectOptionButton);
     if (!oState.projects.length) {
       eList.replaceChildren(
         Object.assign(element('p', 'No projects in Thinloop yet.'), { className: 'empty' }), eAdd);
@@ -2706,7 +2704,7 @@ async function saveDraft(runAt = null) {
   if (bSending) throw new Error('Wait for the message to finish sending.');
   if (oSavingDraft) return oSavingDraft;
   oSavingDraft = persistDraft(runAt);
-  try { await oSavingDraft; } finally { oSavingDraft = null; }
+  try { return await oSavingDraft; } finally { oSavingDraft = null; }
 }
 function composerDraftFields(runAt) {
   const files = attachmentFiles();
@@ -2717,17 +2715,20 @@ function composerDraftFields(runAt) {
 }
 async function persistDraft(runAt) {
   const fields = composerDraftFields(runAt);
-  if (isMobileApp && (!mobileConnected || mobileEditingKey)) {
-    await saveMobileOutbox({ ...fields, prompt: mobileEditingEntry?.prompt, runAt: null });
-    return;
+  if (isMobileApp && draftKey && !mobileConnected) throw new Error('Reconnect to edit this server draft.');
+  // New mobile schedules always use the retry-safe outbox, including when a
+  // connection drops just as the server receives the request.
+  if (isMobileApp && (!mobileConnected || mobileEditingKey || (runAt && !draftKey))) {
+    await saveMobileOutbox({ ...fields, prompt: mobileEditingEntry?.prompt });
+    return { deferred: true };
   }
   let result;
   try { result = await api('draft', fields); }
   catch (error) {
-    if (!isMobileApp || runAt || !(error instanceof TypeError)) throw error;
+    if (!isMobileApp || draftKey || !(error instanceof TypeError)) throw error;
     mobileConnected = false;
     await saveMobileOutbox(fields);
-    return;
+    return { deferred: true };
   }
   draftKey = result.key;
   draftRunAt = result.runAt ?? null;
@@ -2739,13 +2740,15 @@ async function autosave() {
   if (sProject && byId('task').value.trim()) await saveDraft(draftRunAt);
 }
 function renderScheduleButton() {
-  byId('schedule').textContent = draftRunAt ? 'Unschedule' : 'Schedule';
+  const schedule = byId('schedule');
+  schedule.textContent = draftRunAt ? 'Unschedule' : 'Schedule';
+  if (isMobileApp) schedule.disabled = !mobileConnected && Boolean(draftKey);
 }
 listen(byId('draft'), 'click', async () => {
-  const offline = isMobileApp && (!mobileConnected || mobileEditingKey);
-  await saveDraft(draftRunAt); clearChatInput(sId); await reset(sProject, false);
-  if (offline || (isMobileApp && !mobileConnected)) mailbox('Drafts');
-  notice((offline || (isMobileApp && !mobileConnected)) ? 'Saved on this device. The draft will sync when ThinLoop is reachable.' : 'Saved to Drafts.');
+  const { deferred } = await saveDraft(draftRunAt) ?? {};
+  clearChatInput(sId); await reset(sProject, false);
+  if (deferred) mailbox('Drafts');
+  notice(deferred ? 'Saved on this device. The draft will sync when ThinLoop is reachable.' : 'Saved to Drafts.');
 });
 listen(byId('schedule'), 'click', async () => {
   if (draftRunAt) {
@@ -2754,11 +2757,16 @@ listen(byId('schedule'), 'click', async () => {
     return;
   }
   const time = input('datetime-local');
-  dialog('Schedule draft', field('Run at (local time)', time), element('p', 'ThinLoop will dispatch the draft while the local server is running.'),
+  dialog('Schedule draft', field('Run at (local time)', time), element('p', isMobileApp
+    ? 'Keep or reopen the app on your PC’s Wi-Fi to sync. If the time passes before syncing, the prompt stays a draft for review.'
+    : 'ThinLoop will dispatch the draft while the local server is running.'),
     button('Schedule prompt', async () => {
       const when = new Date(time.value).getTime();
       if (!(when > Date.now())) throw new Error('Choose a future time.');
-      await saveDraft(when); clearChatInput(sId); await reset(sProject, false); notice('Prompt scheduled.');
+      const { deferred } = await saveDraft(when) ?? {};
+      clearChatInput(sId); await reset(sProject, false);
+      if (deferred) mailbox('Drafts');
+      notice(deferred ? 'Schedule saved on this device. It will sync when ThinLoop is reachable.' : 'Prompt scheduled.');
     }));
 });
 function scheduledTime(runAt) {
@@ -2808,48 +2816,74 @@ function draftButton(draft) {
   return row;
 }
 
-// ---- Sidebar filter search over conversation prompt text ----
+// ---- Sidebar filters: project and prompt text in the active mailbox ----
 let iSearchTimer;
-let sSearchProject = '';
+let iSidebarSearchRequest = 0;
+const eSidebarQuery = byId('searchInput');
+const eSidebarResults = byId('searchResults');
+const oSidebarProject = searchableProjectPicker({ label: 'Filter mailbox by project', onChange: () => {
+  if (mailboxFolder === 'Projects') renderIndex();
+  queueSearch();
+} });
+byId('searchProject').append(oSidebarProject.element);
+function projectOptions(aFolders) {
+  return [...new Set(aFolders.filter(Boolean))].map(s => ({ value: s, name: projectName(s), folder: s }));
+}
+function matchesSidebarProject(row) {
+  return !oSidebarProject.value || row.project === oSidebarProject.value;
+}
 function layoutSidebar() {
-  const bResults = !byId('searchResults').hidden;
+  const bResults = !eSidebarResults.hidden;
   byId('mailRows').hidden = bResults || mailboxFolder === 'Projects';
   byId('projectTree').hidden = bResults || mailboxFolder !== 'Projects';
 }
 function renderSearchProject() {
-  const eSelect = byId('searchProject');
-  eSelect.replaceChildren(new Option('All projects', ''), ...oState.projects.map(s => new Option(projectName(s), s)));
-  if (![...eSelect.options].some(o => o.value === sSearchProject)) sSearchProject = '';
-  eSelect.value = sSearchProject;
+  oSidebarProject.setProjects(projectOptions([
+    ...oState.projects, ...oState.chats.map(row => row.project),
+    ...(oState.drafts ?? []).filter(row => !row.waiting).map(row => row.project), ...mobileOutbox.map(row => row.project)
+  ]));
 }
-async function runSearch() {
-  const sQuery = byId('searchInput').value.trim();
-  const eResults = byId('searchResults');
-  if (!sQuery) {
-    eResults.hidden = true;
-    eResults.replaceChildren();
-    layoutSidebar();
+async function runSearch(query, project, folder, request) {
+  try {
+    const { matches } = await api('search', { query, project, mailbox: folder });
+    if (request !== iSidebarSearchRequest) return;
+    const rows = matches.filter(row => !bUnreadOnly || isUnseenCompleted(row)).map(oMatch => {
+      const eRow = button('', () => selectChat(oMatch.id));
+      eRow.className = 'searchRow';
+      eRow.title = `${oMatch.project}\n${oMatch.snippet}`;
+      eRow.setAttribute('aria-current', String(oMatch.id === sId));
+      eRow.append(element('strong', projectName(oMatch.project)), element('b', oMatch.title), element('small', oMatch.snippet));
+      return eRow;
+    });
+    if (!rows.length) rows.push(Object.assign(element('p', 'No matching conversations.'), { className: 'empty' }));
+    eSidebarResults.replaceChildren(...rows);
+  } catch (error) {
+    if (request !== iSidebarSearchRequest) return;
+    eSidebarResults.replaceChildren(Object.assign(element('p', 'Could not search conversations.'), { className: 'empty' }));
+    showError(error.message);
+  }
+}
+function queueSearch(debounce = false, resetResults = true) {
+  clearTimeout(iSearchTimer);
+  const request = ++iSidebarSearchRequest;
+  const query = eSidebarQuery.value.trim();
+  const folder = mailboxFolder;
+  if (!query || folder === 'Drafts') {
+    if (!resetResults && eSidebarResults.hidden) return;
+    eSidebarResults.hidden = true;
+    eSidebarResults.replaceChildren();
+    renderMailbox(folder);
     return;
   }
-  const { matches } = await api('search', { query: sQuery, project: sSearchProject });
-  eResults.hidden = false;
-  eResults.replaceChildren(...matches.map(oMatch => {
-    const eRow = button('', () => selectChat(oMatch.id));
-    eRow.className = 'searchRow';
-    eRow.title = `${oMatch.project}\n${oMatch.snippet}`;
-    eRow.setAttribute('aria-current', String(oMatch.id === sId));
-    eRow.append(element('strong', projectName(oMatch.project)), element('b', oMatch.title), element('small', oMatch.snippet));
-    return eRow;
-  }));
-  if (!matches.length) eResults.append(Object.assign(element('p', 'No matching conversations.'), { className: 'empty' }));
-  layoutSidebar();
+  if (resetResults || eSidebarResults.hidden) {
+    eSidebarResults.replaceChildren(Object.assign(element('p', 'Searching conversations…'), { className: 'empty' }));
+    eSidebarResults.hidden = false;
+    layoutSidebar();
+  }
+  const project = oSidebarProject.value;
+  iSearchTimer = setTimeout(() => void runSearch(query, project, folder, request), debounce ? 250 : 0);
 }
-function queueSearch() {
-  clearTimeout(iSearchTimer);
-  iSearchTimer = setTimeout(() => { runSearch().catch(oError => showError(oError.message)); }, 250);
-}
-byId('searchInput').oninput = queueSearch;
-byId('searchProject').onchange = () => { sSearchProject = byId('searchProject').value; queueSearch(); };
+eSidebarQuery.oninput = () => queueSearch(true);
 // Local, monochrome marks inherit both light and dark mailbox themes.
 const providerMarks = new Map([
   ['openai-responses', Array.from({ length: 6 }, (_, n) =>
@@ -2955,16 +2989,29 @@ function providerStatusIcon(oSelection) {
   eBadge.setAttribute('aria-label', eBadge.title);
   return eBadge;
 }
+function updateMailboxTabs() {
+  for (const tab of byId('mailFolders').children) tab.setAttribute('aria-pressed', String(tab.textContent === mailboxFolder));
+}
 function mailbox(folder) {
+  const changed = mailboxFolder !== folder;
   mailboxFolder = folder;
-  for (const tab of byId('mailFolders').children) tab.setAttribute('aria-pressed', String(tab.textContent === folder));
+  updateMailboxTabs();
+  if (changed) queueSearch();
+  else renderMailbox(folder);
+}
+function renderMailbox(folder) {
   layoutSidebar();
   const list = byId('mailRows');
   if (list.hidden) return;
   const isDraft = folder === 'Drafts';
-  const rows = isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project)) :
-    oState.chats.filter(o => folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project))
-      .filter(o => !bUnreadOnly || isUnseenCompleted(o));
+  const query = eSidebarQuery.value.trim().toLowerCase();
+  const terms = query ? query.split(/\s+/) : [];
+  const matchesDraft = row => matchesSidebarProject(row) && terms.every(term => row.task.toLowerCase().includes(term));
+  const outbox = isDraft ? mobileOutbox.filter(matchesDraft) : [];
+  const rows = isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project) && matchesDraft(o)) :
+    oState.chats.filter(o => matchesSidebarProject(o) &&
+      (folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project)) &&
+      (!bUnreadOnly || isUnseenCompleted(o)));
   // Pinned conversations stay above the rest; each group keeps its recency order.
   rows.sort((a, b) => (Number(aPins.has(b.id ?? b.key)) - Number(aPins.has(a.id ?? a.key))) ||
     (b.updated || b.created || 0) - (a.updated || a.created || 0));
@@ -3068,9 +3115,13 @@ function mailbox(folder) {
     }
     return item;
   }));
-  if (isDraft && mobileOutbox.length) list.prepend(...mobileOutbox.slice().sort((a, b) => b.updated - a.updated).map(mobileOutboxRow));
-  if (!rows.length && !(isDraft && mobileOutbox.length)) list.append(Object.assign(element('p', isDraft ? 'No saved drafts.' :
-    folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.'), { className: 'empty' }));
+  if (outbox.length) list.prepend(...outbox.sort((a, b) => b.updated - a.updated).map(mobileOutboxRow));
+  if (!rows.length && !outbox.length) {
+    const filtered = oSidebarProject.value || (isDraft && query);
+    const empty = isDraft ? (filtered ? 'No matching drafts.' : 'No saved drafts.') : filtered ? 'No matching conversations.' :
+      folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.';
+    list.append(Object.assign(element('p', empty), { className: 'empty' }));
+  }
 }
 for (const tab of byId('mailFolders').children) tab.onclick = () => mailbox(tab.textContent);
 
@@ -3447,10 +3498,11 @@ function buildConversationSearchContent() {
   eQuery.placeholder = 'Search keywords across prompts and responses…';
   eQuery.setAttribute('aria-label', 'Search conversation keywords');
 
-  const eProject = element('select');
-  eProject.setAttribute('aria-label', 'Filter search by project');
-  eProject.add(new Option('All projects', ''));
-  for (const sProj of oState.projects ?? []) eProject.add(new Option(projectName(sProj), sProj));
+  const oProject = searchableProjectPicker({ label: 'Filter search by project', onChange: () => {
+    clearTimeout(iDebounce);
+    void executeSearch();
+  } });
+  oProject.setProjects(projectOptions(oState.projects));
 
   const eScope = element('select');
   eScope.setAttribute('aria-label', 'Search scope');
@@ -3515,7 +3567,7 @@ function buildConversationSearchContent() {
     const iReq = ++iSearchReq;
     const sQuery = eQuery.value.trim();
     const { from, to } = timelineBounds();
-    const bAnyFilter = Boolean(sQuery || eProject.value || from || to);
+    const bAnyFilter = Boolean(sQuery || oProject.value || from || to);
     if (!bAnyFilter) {
       eStatus.textContent = 'Enter keywords or pick a project/timeline filter to search prompts and responses.';
       eResults.replaceChildren();
@@ -3525,7 +3577,7 @@ function buildConversationSearchContent() {
     try {
       const { matches } = await api('search', {
         query: sQuery,
-        project: eProject.value,
+        project: oProject.value,
         scope: eScope.value,
         includeResponses: eScope.value !== 'prompts',
         includeArchived: eArchived.checked,
@@ -3600,7 +3652,6 @@ function buildConversationSearchContent() {
   eQuery.onkeydown = oEvent => {
     if (oEvent.key === 'Enter') { oEvent.preventDefault(); clearTimeout(iDebounce); void executeSearch(); }
   };
-  eProject.onchange = () => { void executeSearch(); };
   eScope.onchange = () => { void executeSearch(); };
   eFrom.onchange = () => { void executeSearch(); };
   eTo.onchange = () => { void executeSearch(); };
@@ -3609,7 +3660,7 @@ function buildConversationSearchContent() {
   const eSearchBtn = button('Search', () => { clearTimeout(iDebounce); void executeSearch(); });
   const eClearBtn = button('Clear', () => {
     eQuery.value = '';
-    eProject.value = '';
+    oProject.setValue('');
     eScope.value = 'all';
     eTimeline.value = 'any';
     eFrom.value = '';
@@ -3625,7 +3676,7 @@ function buildConversationSearchContent() {
 
   const eFilters = element('div');
   eFilters.className = 'row searchFilterRow';
-  eFilters.append(eProject, eTimeline, eScope, eArchivedLabel);
+  eFilters.append(oProject.element, eTimeline, eScope, eArchivedLabel);
 
   const eWrap = element('div');
   eWrap.className = 'searchDialogBody';
@@ -4026,6 +4077,25 @@ function renderSkillEditor() {
     field('Name', eName), field('Parent skill', parent), field('Mode', mode), field('Description', eDescription), field('Instructions (Markdown)', eBody), eButtons);
   if (bNew && !oSkillDraft.name) eName.focus();
 }
+async function showMobilePairing(pairingMode, title) {
+  const pair = await api('lan-pair', { pairingMode });
+  const qr = element('img');
+  qr.className = 'mobilePairingQr';
+  qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(pair.svg)}`;
+  qr.width = qr.height = 216;
+  qr.alt = 'Scan this QR code to pair with ThinLoop';
+  const url = input('text', pair.url);
+  url.readOnly = true;
+  const details = element('div');
+  details.className = 'mobilePairingDetails';
+  details.append(element('p', 'On your phone, join the same Wi-Fi as this PC, then scan this QR code. ThinLoop pairs automatically—no code to type.'),
+    qr, element('small', 'Single use · expires in five minutes'), field('Pairing URL', url), copyIconButton(pair.url, 'Copy pairing URL'));
+  if (pairingMode === 'app') {
+    details.append(element('p', 'Open the link in Safari on iPhone or Chrome on Android. ThinLoop will offer to install on first launch. Your phone must trust this PC’s HTTPS certificate.'),
+      element('p', 'After installing, open ThinLoop from your home screen while still on Wi-Fi. If it asks you to pair, tap Pair and scan a fresh install QR.'));
+  }
+  dialog(title, details);
+}
 function remoteCard() {
   const eCard = section('Remote / LAN');
   if (location.hostname !== '127.0.0.1') {
@@ -4047,20 +4117,30 @@ function remoteCard() {
     eCard.replaceChildren(element('h2', 'Remote / LAN'), lanLabel);
     if (!state.enabled) return;
     const secure = state.url.startsWith('https:');
-    const mobileLink = element('a', 'Open mobile workbench');
-    mobileLink.href = `${state.url}/mobile`;
-    eCard.append(element('p', `${state.url} · ${secure ? 'HTTPS' : 'HTTP is unencrypted; installation and offline launch need trusted HTTPS.'} Allow this port only on Private networks in Windows Defender Firewall.`), mobileLink,
-      button('Pair New Device', async () => {
-        const pair = await api('lan-pair');
-        const qr = element('img');
-        qr.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(pair.svg)}`;
-        qr.width = qr.height = 216;
-        qr.alt = 'Scan to pair with this workbench';
-        const url = input('text', pair.url);
-        url.readOnly = true;
-        dialog('Pair New Device', qr, element('p', `Single-use code: ${pair.code} · valid for five minutes`),
-          field('Pairing URL', url), copyIconButton(pair.url, 'Copy pairing URL'));
-      }), element('h3', 'Paired Devices'));
+    const options = element('div');
+    options.className = 'mobilePairingOptions';
+    const choices = [['browser', 'Open in mobile browser'], ['app', 'Install mobile app']];
+    const buttons = choices.map(([mode, title]) => {
+      const choice = button(title, async () => {
+        const enabled = [...options.children].filter(item => !item.disabled);
+        enabled.forEach(item => { item.disabled = true; });
+        try { await showMobilePairing(mode, title); }
+        finally { enabled.forEach(item => { item.disabled = false; }); }
+      });
+      choice.disabled = mode === 'app' && !secure;
+      return choice;
+    });
+    options.append(...buttons);
+    eCard.append(element('p', `${state.url} · ${secure ? 'HTTPS' : 'HTTP is unencrypted.'} Allow this port only on Private networks in Windows Defender Firewall.`), options);
+    if (!secure) {
+      const setup = element('a', 'HTTPS setup instructions');
+      setup.href = 'https://github.com/wyattdave/ThinLoop#install-the-mobile-workbench';
+      setup.target = '_blank'; setup.rel = 'noopener noreferrer';
+      const help = element('p', 'The install QR needs trusted HTTPS on this PC. ');
+      help.append(setup);
+      eCard.append(help);
+    }
+    eCard.append(element('h3', 'Paired Devices'));
     if (!state.devices.length) eCard.append(element('p', 'No paired devices.'));
     for (const device of state.devices) {
       const row = element('p', `${device.label} · ${new Date(device.created).toLocaleString()} `);
@@ -4728,9 +4808,9 @@ byId('closePanel').onclick = () => { closePanel(); byId('sideToggle').focus(); }
 listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab) : byId('closePanel').click());
 
 function renderMobileStatus() {
-  const message = mobileNeedsPairing ? 'Pair with this workbench again to sync.' : mobileConnected
+  const message = mobileNeedsPairing ? 'Tap Pair and scan a fresh install QR from the PC to connect this app.' : mobileConnected
     ? (mobileOutbox.length ? `${mobileOutbox.length} waiting to sync` : '')
-    : 'Offline · drafts and prompts are saved on this device.';
+    : 'Offline · drafts and schedules are saved on this device.';
   const storageMessage = mobileStorageFailed ? 'Device storage is unavailable. Keep this page open until you can save online.' : '';
   for (const id of ['mobileSyncStatus', 'mobileComposeStatus']) {
     const status = byId(id);
@@ -4738,7 +4818,7 @@ function renderMobileStatus() {
     status.hidden = !status.textContent;
   }
   byId('mobileRepair').hidden = !mobileNeedsPairing;
-  byId('schedule').disabled = !mobileConnected || Boolean(mobileEditingKey);
+  byId('schedule').disabled = !mobileConnected && Boolean(draftKey);
   const sendButton = byId('composer').querySelector('button[type=submit]');
   const sendLabel = mobileConnected && !mobileEditingKey ? 'Send' : 'Save prompt to sync as a draft';
   sendButton.title = sendLabel;
@@ -4751,22 +4831,25 @@ function requireMobilePairing() {
 }
 async function reloadMobileOutbox() {
   mobileOutbox = await readOutbox();
+  renderSearchProject();
   mobileStorageFailed = false;
   renderMobileStatus();
   if (mailboxFolder === 'Drafts') mailbox('Drafts');
 }
 async function saveMobileOutbox(fields) {
   if (!fields.project || !fields.task.trim()) throw new Error('Choose a project and enter a prompt first.');
-  const { key, runAt, ...draft } = fields;
+  const { key, ...draft } = fields;
   const saved = await addToOutbox(draft, mobileEditingKey);
-  if (mobileEditingKey) { mobileEditingKey = saved.key; mobileEditingEntry = saved; }
+  mobileEditingKey = saved.key; mobileEditingEntry = saved;
+  draftRunAt = saved.runAt ?? null;
+  renderScheduleButton();
   await reloadMobileOutbox();
-  if (mobileConnected) void syncMobileOutbox();
 }
 function mobileOutboxRow(entry) {
   const row = element('div');
   row.className = 'draftRow draft mobileOutboxRow';
-  const open = button(`${entry.prompt ? 'Offline prompt' : 'Offline draft'} · ${entry.task.slice(0, 70)}`, async () => {
+  const label = entry.runAt ? `Schedule pending sync · ${scheduledTime(entry.runAt)}` : entry.prompt ? 'Offline prompt' : 'Offline draft';
+  const open = button(`${label} · ${entry.task.slice(0, 70)}`, async () => {
     if (mobileEditingKey === entry.key) { showMobileChat(); byId('task').focus(); return; }
     if (mobileSync) await mobileSync;
     if (!mobileOutbox.some(draft => draft.key === entry.key)) { notice('This item has synced. Open it from Drafts.'); return; }
@@ -4774,6 +4857,8 @@ function mobileOutboxRow(entry) {
     if (entry.id && oState.chats.some(chat => chat.id === entry.id)) await selectChat(entry.id, false);
     else await reset(entry.project, false);
     mobileEditingKey = entry.key; mobileEditingEntry = entry;
+    draftRunAt = entry.runAt ?? null;
+    renderScheduleButton();
     renderMobileStatus();
     restoreSelection(entry);
     renderPicker();
@@ -4821,24 +4906,53 @@ function syncMobileOutbox() {
 }
 function setupMobileInstall() {
   const install = byId('mobileInstall');
-  if (!matchMedia('(display-mode: standalone)').matches && !navigator.standalone) install.hidden = false;
-  window.addEventListener('beforeinstallprompt', event => {
-    event.preventDefault();
-    mobileInstallPrompt = event;
-  });
-  window.addEventListener('appinstalled', () => { mobileInstallPrompt = null; install.hidden = true; });
-  listen(install, 'click', async () => {
-    if (mobileInstallPrompt) {
-      const event = mobileInstallPrompt;
-      mobileInstallPrompt = null;
-      await event.prompt();
-      return;
-    }
-    const help = window.isSecureContext
-      ? 'Use Install app or Add to Home Screen in your browser menu (on iPhone or iPad, use Share → Add to Home Screen). Visit this page online before using it offline.'
-      : 'Installing ThinLoop for offline use requires HTTPS trusted by this device. Ask the workbench owner to enable HTTPS for Remote / LAN.';
-    dialog('Install ThinLoop', element('p', help));
-  });
+  const popup = byId('mobileInstallDialog');
+  const help = byId('mobileInstallHelp');
+  const confirm = byId('confirmMobileInstall');
+  const seenKey = 'thinloop.mobileInstallSeen';
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let installPrompt;
+  let installed = Boolean(standalone);
+  function updateInstallHelp() {
+    confirm.hidden = !installPrompt;
+    help.textContent = installPrompt ? 'Add ThinLoop to your home screen for quick access, even when the workbench is offline.'
+      : window.isSecureContext
+        ? 'Use Install app in your browser menu. On iPhone or iPad, open this page in Safari and use Share → Add to Home Screen.'
+        : 'To install ThinLoop, Remote / LAN must use HTTPS trusted by this phone. You can keep using ThinLoop here without installing.';
+  }
+  function openInstall() {
+    if (installed || popup.open) return;
+    updateInstallHelp();
+    popup.showModal();
+    try { localStorage.setItem(seenKey, 'true'); } catch {}
+  }
+  if (!standalone) {
+    install.hidden = false;
+    window.addEventListener('beforeinstallprompt', event => {
+      event.preventDefault();
+      if (installed) return;
+      installPrompt = event;
+      updateInstallHelp();
+    });
+    window.addEventListener('appinstalled', () => {
+      installed = true;
+      installPrompt = null;
+      install.hidden = true;
+      if (popup.open) popup.close();
+    });
+    install.addEventListener('click', openInstall);
+    listen(confirm, 'click', async () => {
+      if (!installPrompt) return;
+      const event = installPrompt;
+      installPrompt = null;
+      popup.close();
+      try { await event.prompt(); }
+      finally { updateInstallHelp(); }
+    });
+    let seen = false;
+    try { seen = localStorage.getItem(seenKey) === 'true'; } catch {}
+    if (!seen) openInstall();
+  }
   if (window.isSecureContext && 'serviceWorker' in navigator) {
     void navigator.serviceWorker.register('/mobile-worker.js', { scope: '/mobile', updateViaCache: 'none' }).catch(error => {
       install.title = 'Offline installation is not ready: ' + error.message;
@@ -4847,7 +4961,6 @@ function setupMobileInstall() {
 }
 async function initializeMobile() {
   byId('mobileTools').hidden = false;
-  byId('openMobileApp').hidden = true;
   if (canShowPairingCamera(isMobileApp, location.protocol, window.isSecureContext)) {
     const camera = byId('mobileCamera');
     camera.hidden = false;

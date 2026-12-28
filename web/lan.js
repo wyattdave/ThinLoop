@@ -19,8 +19,9 @@ const sForm = `<!doctype html><html lang="en" data-theme="dark"><head><meta char
 :root{color-scheme:dark;--bg:#151617;--rail:#101112;--surface:#1e2022;--line:#353739;--text:#eeefed;--muted:#a1a5a4;--accent:#b7e7c0;font:15px/1.5 "Segoe UI Variable","Segoe UI",sans-serif}
 :root[data-theme=light]{color-scheme:light;--bg:#f7f8f5;--rail:#eeeeeb;--surface:#fff;--line:#cccfc9;--text:#202320;--muted:#60665f;--accent:#246c39}
 body{margin:0;height:100dvh;display:grid;place-items:center;background:var(--bg);color:var(--text)}
-button,input{font:inherit;color:inherit}
-main{width:min(380px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px;display:grid;gap:14px;text-align:center}
+button,input{box-sizing:border-box;font:inherit;color:inherit}
+form:not([hidden]){display:grid;gap:14px}
+main{box-sizing:border-box;width:min(420px,92vw);background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:28px;display:grid;gap:14px;text-align:center}
 .brand{font-weight:650;letter-spacing:-.05em;font-size:26px}
 .mark{font-family:Georgia,serif;font-weight:400;color:var(--accent)}
 h1{margin:0;font-size:17px}
@@ -33,9 +34,9 @@ button:disabled{opacity:.55;cursor:default}
 </style></head><body><main>
 <div class="brand"><span class="mark" aria-hidden="true">&#8734;</span> thinloop</div>
 <h1>Pair this device</h1>
-<p id="hint">Enter the single-use pairing code shown in Remote / LAN settings on your workbench.</p>
-<form id="pairForm" method="post" action="/pair" style="display:grid;gap:14px">
-<input id="code" name="code" required autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" aria-label="Pairing code" autofocus>
+<p id="hint">On your PC, go to Settings → Remote / LAN and scan a pairing QR with this device. If you already have a code, enter it below.</p>
+<form id="pairForm" method="post" action="/pair">
+<input id="code" name="code" required autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="text" aria-label="Pairing code">
 <button id="pairButton" type="submit">Pair device</button>
 </form>
 <p id="result" class="error" hidden></p>
@@ -45,7 +46,8 @@ try{const theme=localStorage.getItem('thinloop.theme');if(theme==='light')docume
 const params=new URLSearchParams(location.search);
 if(params.get('code')){document.getElementById('code').value=params.get('code');
   document.getElementById('hint').textContent='Pairing code detected from the QR code.';
-  setTimeout(()=>document.getElementById('pairForm').submit(),50);}
+  document.getElementById('pairForm').hidden=true;
+  document.getElementById('pairForm').submit();}
 </script></body></html>`;
 
 export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
@@ -103,14 +105,17 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
       return status();
     } catch (error) { close(); throw error; }
   }
-  async function manage(action, id) {
+  async function manage(action, { deviceId, pairingMode = 'browser' } = {}) {
     if (action === 'lan-enable') return enable();
     if (action === 'lan-status') return status();
     if (!host) throw new Error('LAN access is disabled.');
     if (action === 'lan-pair') {
+      if (!['browser', 'app'].includes(pairingMode)) throw new Error('Unknown pairing mode.');
+      if (pairingMode === 'app' && !tls) throw new Error('Installing the mobile app requires trusted HTTPS.');
+      const route = pairingMode === 'app' ? '/mobile/pair' : '/pair';
       const code = randomBytes(12).toString('base64url');
       pairing = { hash: digest(code), expires: now() + 300000 };
-      const url = `${scheme}://${host}/pair?code=${code}`;
+      const url = `${scheme}://${host}${route}?code=${code}`;
       return { code, url, expires: pairing.expires, svg: await QRCode.toString(url, { type: 'svg', margin: 4 }) };
     }
     if (action === 'lan-disable') {
@@ -118,8 +123,8 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
       server.closeAllConnections();
       try { await save([]); } finally { close(); }
     } else if (action === 'lan-revoke') {
-      await save(devices.filter(o => o.id !== id));
-      for (const [res, device] of streams) if (device === id) res.destroy();
+      await save(devices.filter(o => o.id !== deviceId));
+      for (const [res, device] of streams) if (device === deviceId) res.destroy();
     } else throw new Error('Unknown LAN action.');
     return status();
   }
@@ -133,6 +138,10 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
     const url = new URL(req.url, `${scheme}://${host}`);
     if (!['/pair', '/mobile/pair'].includes(url.pathname)) return false;
     const mobile = url.pathname === '/mobile/pair';
+    if (mobile && !tls) {
+      res.writeHead(303, { Location: '/pair' }).end();
+      return true;
+    }
     const form = mobile ? sForm.replace('action="/pair"', 'action="/mobile/pair"') : sForm;
     // GET never redeems: QR-scanner link previews must not consume the code.
     if (req.method === 'GET') {
@@ -154,7 +163,8 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
       if (!host || !pairing || now() >= pairing.expires || !timingSafeEqual(digest(code ?? ''), pairing.hash)) {
         res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(form.replace('<h1>Pair this device</h1>', '<h1 class="error">Invalid or expired code</h1>')
-          .replace('Enter the single-use pairing code shown', 'Check the code and try again, or request a new one from'));
+          .replace('On your PC, go to Settings → Remote / LAN and scan a pairing QR with this device. If you already have a code, enter it below.',
+            'Check the code and try again, or generate a fresh QR in Settings → Remote / LAN on your PC.'));
         return;
       }
       pairing = null;
@@ -165,7 +175,7 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
     });
     return true;
   }
-  return { status, device, pair, close, manage: (action, id) => serialize(() => manage(action, id)),
+  return { status, device, pair, close, manage: (action, fields) => serialize(() => manage(action, fields)),
     track(res, id) { streams.set(res, id); res.once('close', () => streams.delete(res)); },
     scheme, get host() { return host; } };
 }

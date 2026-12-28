@@ -38,6 +38,23 @@ thinloop checks npm for a newer version when it starts (and hourly afterwards). 
 
 The preference is saved in `%USERPROFILE%\.myharness\config.json` (`"updateChannel": "test"`) and survives restarts. To leave the program, switch Early Release off and Thinloop installs the current `latest` version the same way.
 
+### Publishing a release candidate (maintainers)
+
+Use both a **SemVer prerelease suffix** (`-test.0`) and npm's **`test` dist-tag**. The suffix keeps the candidate out of ordinary stable dependency ranges, and the dist-tag lets Early Release users opt in without moving `latest`. Candidates are still public and visible in npm's version history; a Git tag or GitHub prerelease does not set an npm dist-tag.
+
+For example, when preparing `0.12.2`:
+
+```powershell
+npm version 0.12.2-test.0 --no-git-tag-version
+npm pack --dry-run
+npm publish --tag test
+npm dist-tag ls @wyattdave/thinloop
+```
+
+Verify that `test` points at `0.12.2-test.0` and `latest` is unchanged. For a revised candidate use `npm version prerelease --preid test --no-git-tag-version` **only when the current package version is already a candidate for the intended release**; it advances `0.12.2-test.0` to `0.12.2-test.1`. Then repeat the package review and `npm publish --tag test`.
+
+Once the candidate passes testing, publish the tested source as a new unsuffixed version: `npm version 0.12.2 --no-git-tag-version`, review the package, then `npm publish --tag latest`. Do not point `latest` at a suffixed candidate. If an older ThinLoop installation does not detect the first suffixed candidate, bootstrap once with `npm install -g @wyattdave/thinloop@test`, then restart.
+
 ### Updating or rolling back from the terminal
 
 If the web UI cannot be used to trigger an update (or you want to roll back to an earlier release), manage the global install from PowerShell:
@@ -147,11 +164,13 @@ Because the web UI ships a `manifest.json`, Edge can also pin it: open the URL i
 
 By default only `127.0.0.1` listens. Run `thinloop web --lan` or enable **Settings → Remote / LAN** on the PC to open an additional IPv4 listener for this run. Allow the displayed port on **Private** networks only in Windows Defender Firewall. Use trusted Wi-Fi: HTTP does not encrypt the pairing URL, device cookie, or commands. A paired device can run commands with your Windows account's permissions.
 
-Choose **Pair New Device** and scan the QR on the phone — the pairing page detects the embedded code, pairs automatically, and lands straight in the app. Camera-app link previews never consume the code; only the page you open can redeem it. Opening the LAN address without a code shows the ThinLoop-themed entry page for typing the code; a wrong or already-used code shows a friendly retry page and keeps the form ready. The code works once within five minutes. The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port. For a home-screen shortcut, use the browser's native menu where supported.
+In **Settings → Remote / LAN**, choose **Open in mobile browser** for the regular workbench, or **Install mobile app** for the installable workbench (requires HTTPS). Scan the QR code with the phone’s camera and open the result. Both QR codes include the pairing code and pair automatically; there’s nothing to type. The latest QR works once within five minutes, and a link-preview request does not redeem it. If the code has expired or already been used, generate and scan a fresh QR.
+
+The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port.
 
 ### Install the mobile workbench
 
-The same workbench UI is available at `/mobile`. Scan the usual pairing QR to open the regular browser workbench, then choose **Mobile app** in the sidebar. Alternatively, use **Pair** in `/mobile` over trusted HTTPS to scan the same QR; it shows the detected LAN address before connecting. If the live camera is unavailable, take or choose a QR photo instead.
+The mobile workbench lives at `/mobile` on **your running ThinLoop PC**, for example `https://192.168.1.52:4322/mobile`. It is not hosted at `thinloop.powerdevbox.com/mobile`. The actual LAN address is shown in **Remote / LAN** and is already included in the QR. Open the app using **Install mobile app** on the PC to pair on first launch.
 
 For offline launch, installation, and live camera on a phone or tablet, serve LAN over **trusted HTTPS**. Start the host with a PEM certificate and private key:
 
@@ -159,9 +178,23 @@ For offline launch, installation, and live camera on a phone or tablet, serve LA
 thinloop web --lan --lan-cert "C:\certs\thinloop.pem" --lan-key "C:\certs\thinloop-key.pem"
 ```
 
-The certificate must cover the LAN IP shown by ThinLoop, and the phone or tablet must trust its issuing CA. Use the device browser’s **Install app** or **Add to Home Screen** command after opening `/mobile` online. The normal `--lan` HTTP browser flow is unchanged. Keep the host’s LAN IP and port stable: installed apps, device pairings, and pending drafts are scoped to the same origin.
+For example, use [mkcert](https://github.com/FiloSottile/mkcert) on the PC to create the PEM files (replace the IP with the one shown in **Remote / LAN**):
 
-When the host is unreachable, **Draft** and **Send** both save locally. Deferred items appear in **Drafts**; they sync as unscheduled drafts when the mobile workbench reconnects while open. They never run automatically. Review and send them from either workbench after they sync. Only the app shell and project picker metadata are cached for offline use, not conversation history. Pending drafts and their attachments live in browser storage until synced or removed; clearing site data deletes them.
+```powershell
+mkcert -install
+mkcert -cert-file "C:\certs\thinloop.pem" -key-file "C:\certs\thinloop-key.pem" 192.168.1.52
+mkcert -CAROOT
+```
+
+Create the certificate output folder first. On the phone, install and trust only the `rootCA.pem` from the folder printed by `mkcert -CAROOT`. On iPhone/iPad, also enable full trust for that CA in **Settings → General → About → Certificate Trust Settings**. Never copy or share `rootCA-key.pem` or the server private key. If the browser warns that the certificate is untrusted, fix trust or the IP on the certificate before pairing.
+
+1. Start ThinLoop with the HTTPS command above. On the same private Wi-Fi, scan **Install mobile app** from the PC’s **Remote / LAN** settings.
+2. Open the scan result in Safari on iPhone/iPad or Chrome on Android. ThinLoop pairs automatically and shows an install dialog on first load. Use **Install app** where offered, or **Share → Add to Home Screen** in Safari.
+3. Open ThinLoop from the home screen once while the PC is still reachable. If the installed app does not share the browser’s pairing, tap **Pair** and scan a fresh install QR from the PC.
+
+Keep the PC’s LAN IP (ideally a DHCP reservation) and port stable across restarts. Start ThinLoop with the same HTTPS options when you want to sync. Installed apps, pairings, and pending drafts are tied to that exact address. Plain HTTP still supports the browser QR, but not the install QR.
+
+When the host is unreachable, **Draft** and **Send** save ordinary drafts, and **Schedule** saves the requested time. Deferred items appear in **Drafts** and sync when the installed app is open and the PC is reachable again. Future schedules are handed to the PC’s scheduler; if a time passed before sync, the prompt becomes a draft marked **Missed schedule** for you to review or reschedule. Sync does not run in the background when the app is closed. Only the app shell and project picker metadata are cached for offline use, not conversation history. Pending drafts and their attachments live in browser storage until synced or removed; clearing site data deletes them.
 
 ## Sign in to a provider
 
@@ -259,8 +292,10 @@ Everything thinloop keeps lives under `%USERPROFILE%\.myharness`:
 | --- | --- |
 | `config.json` | Trust, projects and their visibility, hidden models per provider, drafts, archived chats, memory, MCP servers, custom commands, keep-awake mode |
 | `auth.json` | Provider credentials (user-only ACL; never leaves the machine) |
-| `sessions\<id>\` | `transcript.json` (editable), `meters.jsonl`, detached job folders |
+| `sessions\<id>\` | `transcript.json` (full, editable history), `compacted-context.json` (optional model-only summary and recent messages), `meters.jsonl`, detached job folders |
 | `skills\` | Global skills, including the bundled `windows-shell` and `web-search` starters |
+
+Cold-start compaction shortens the context sent to the model, not the conversation you see. The full prompts, replies, and attachments stay in the transcript and conversation exports.
 
 Delete the folder to reset everything.
 
