@@ -44,7 +44,7 @@ async function findHeadlessBrowser() {
   return '';
 }
 
-test('workbench UI boots in a real browser, toggles unread, and launches and shuts down a static preview', { timeout: 40000 }, async t => {
+test('workbench UI boots in a real browser, toggles unread, previews a site, and navigates mobile conversations', { timeout: 40000 }, async t => {
   const sBrowser = await findHeadlessBrowser();
   if (!sBrowser) { t.skip('No headless Chromium/Edge browser available'); return; }
   const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-browser-boot-'));
@@ -55,8 +55,15 @@ test('workbench UI boots in a real browser, toggles unread, and launches and shu
   await writeFile(path.join(project, 'package.json'), JSON.stringify({ name: '@example/static-app' }));
   const session = await createSession(project, path.join(home, 'sessions'));
   const otherSession = await createSession(home, path.join(home, 'sessions'));
-  await session.recordTurn({ provider: 'openai-responses', model: 'one', startedAt: 100, finishedAt: 200, inputTokens: 20 });
-  await session.recordTurn({ provider: 'copilot', model: 'two', startedAt: 200, finishedAt: 300, inputTokens: 10 });
+  const mobilePrompts = ['one', 'two', 'three', 'four', 'five'].map(number => `Mobile test prompt ${number}`);
+  const mobileResponses = mobilePrompts.map(prompt => prompt.replace('prompt', 'answer'));
+  mobileResponses[0] += ' Long response.'.repeat(180);
+  await session.append(mobilePrompts.flatMap((content, index) => [
+    { role: 'user', content }, { role: 'assistant', content: mobileResponses[index] }
+  ]));
+  await session.recordTurn({ userIndex: 1, provider: 'openai-responses', model: 'one', startedAt: 100, finishedAt: 200, inputTokens: 20 });
+  await session.recordTurn({ userIndex: 3, provider: 'copilot', model: 'two', startedAt: 200, finishedAt: 300, inputTokens: 10, summary: 'Checked the mobile work feed.' });
+  for (const userIndex of [5, 7, 9]) await session.recordTurn({ userIndex });
   await otherSession.recordTurn({ provider: 'openai-responses', model: 'three', startedAt: 200, finishedAt: 300, inputTokens: 25 });
   const opened = [];
   const sProfile = path.join(home, 'browser-profile');
@@ -271,7 +278,7 @@ test('workbench UI boots in a real browser, toggles unread, and launches and shu
       if (value) return value;
       await delay(100);
     }
-    assert.fail('Timed out waiting for preview UI');
+    assert.fail('Timed out waiting for workbench UI');
   }
   const click = (label, area = '#panelBody') => evalJs(`(() => {
     const control = [...document.querySelectorAll(${JSON.stringify(area + ' button')})].find(button => button.textContent === ${JSON.stringify(label)});
@@ -296,6 +303,56 @@ test('workbench UI boots in a real browser, toggles unread, and launches and shu
   const relaunchedURL = await until(() => evalJs(`document.querySelector('#panelBody iframe')?.getAttribute('src')`));
   assert.ok(relaunchedURL);
   assert.deepEqual(aErrors, [], 'The preview controls should not cause browser errors');
+
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 760, deviceScaleFactor: 1, mobile: true });
+  await cdp('Page.reload');
+  const visible = selector => evalJs(`Boolean(document.querySelector(${JSON.stringify(selector)})?.getClientRects().length)`);
+  await until(() => visible('#mailRows .mailMain'));
+  assert.equal(await visible('main'), false, 'The mobile workbench should open to Inbox');
+  assert.equal(await evalJs(`document.querySelector('#mailFolders [aria-pressed=true]').textContent`), 'Inbox');
+  await evalJs(`[...document.querySelectorAll('#mailRows .mailMain')].find(button => button.textContent.includes('Mobile test prompt one')).click()`);
+  await until(() => visible('#task'));
+  await until(() => evalJs(`document.activeElement.id === 'mobileComposeTab'`));
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`),
+    ['Compose', 'Prompts', 'Responses', 'Totals', 'Work in progress']);
+  await evalJs(`document.getElementById('task').value = 'Unsent follow-up'`);
+  await evalJs(`document.getElementById('mobileComposeTab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))`);
+  await until(() => visible('#splitFollowList .splitCard'));
+  assert.equal(await visible('#task'), false);
+  await evalJs(`document.querySelector('.skip').click()`);
+  assert.equal(await evalJs(`document.activeElement.id`), 'task');
+  assert.equal(await evalJs(`document.getElementById('task').value`), 'Unsent follow-up');
+  await evalJs(`document.getElementById('task').value = ''; document.getElementById('mobilePromptsTab').click()`);
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('#splitLeft .splitPromptBody')].map(node => node.textContent)`),
+    mobilePrompts);
+  await evalJs(`document.querySelector('#splitFollowList .splitCard').click()`);
+  assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Responses');
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('.mobileResponse .message')].map(node => node.textContent)`),
+    mobileResponses);
+  assert.equal(await evalJs(`document.querySelector('.mobileResponse.selected .message').textContent`), 'Mobile test answer two');
+  assert.equal(await evalJs(`document.activeElement.matches('.mobileResponse.selected')`), true);
+  assert.ok(await evalJs(`document.getElementById('mobileResponses').scrollTop > 100`), 'Jump past the long first response');
+  await evalJs(`document.getElementById('mobileTotalsTab').click()`);
+  assert.equal(await visible('#mobileResponses'), false);
+  assert.equal(await visible('#splitStats'), true);
+  assert.equal(await evalJs(`document.querySelectorAll('#splitStats .splitStat').length`), 10);
+  await evalJs(`document.getElementById('mobileTotalsTab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))`);
+  assert.equal(await visible('#splitFeedSection'), true);
+  assert.match(await evalJs(`document.getElementById('splitFeed').textContent`), /Checked the mobile work feed/);
+  await cdp('Emulation.clearDeviceMetricsOverride');
+  await until(() => visible('#thread article'));
+  assert.equal(await visible('#mobileConversationTabs'), false);
+  assert.equal(await visible('#task'), true);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 760, deviceScaleFactor: 1, mobile: true });
+  await until(() => visible('#mobileConversationTabs'));
+  await evalJs(`document.getElementById('openMenu').click()`);
+  assert.equal(await visible('#mailRows'), true);
+  assert.equal(await visible('main'), false);
+  await evalJs(`document.getElementById('new').click()`);
+  await until(() => visible('#welcome'));
+  assert.equal(await visible('#mobileConversationTabs'), false);
+  assert.equal(await visible('#composer'), true);
+  assert.deepEqual(aErrors, [], 'Mobile navigation should not cause browser errors');
 });
 
 for (const action of ['restart-app', 'shutdown-app']) {
@@ -745,6 +802,54 @@ test('state exposes shell backend and update status; npx runs cannot self-update
   assert.ok(['bash', 'powershell'].includes(oState.shell), oState.shell);
   const oRefusal = await call('update-app', {}, 400);
   assert.match(oRefusal.error, /npx @wyattdave\/thinloop@latest/);
+});
+
+test('early release switches the update channel, persists it, and installs the test tag', async t => {
+  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-early-'));
+  t.after(() => rm(sHome, { recursive: true, force: true }));
+  const sProject = path.join(sHome, 'project');
+  await mkdir(sProject, { recursive: true });
+  const { server, url } = await startWeb({ port: 0, home: sHome, cwd: sProject, pickFolder: async () => null,
+    updateStatus: async (sVersion, { channel } = {}) => {
+      // Stable tracks the latest tag; Early Release tracks the test tag, which
+      // publishes a newer version. The running version is this checkout's package.
+      return { current: sVersion, channel: channel ?? 'stable',
+        latest: channel === 'test' ? '0.13.0' : '0.11.13',
+        upToDate: channel === 'test' ? false : true, install: 'global',
+        npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop' };
+    } });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const oUrl = new URL(url);
+  const call = async (action, oFields = {}, iStatus = 200) => {
+    const oResponse = await fetch(`${oUrl.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${oUrl.hash.slice(1)}` },
+      body: JSON.stringify({ action, project: sProject, ...oFields }) });
+    const oData = await oResponse.json();
+    assert.equal(oResponse.status, iStatus, JSON.stringify(oData));
+    return oData;
+  };
+  let oState = await call('state');
+  assert.equal(oState.updateChannel, 'stable');
+  assert.equal(oState.update.latest, '0.11.13');
+  assert.equal(oState.update.upToDate, true);
+  // Enabling Early Release reports the newer test version and offers install.
+  const oEnable = await call('update-channel', { enabled: true });
+  assert.equal(oEnable.updateChannel, 'test');
+  assert.equal(oEnable.installLatest, true);
+  assert.equal(oEnable.latest, '0.13.0');
+  assert.match(oEnable.note, /Test version 0\.13\.0 is available/);
+  // The preference survives a restart of the server (config.json persists).
+  const oConfig = JSON.parse(await readFile(path.join(sHome, 'config.json'), 'utf8'));
+  assert.equal(oConfig.updateChannel, 'test');
+  // Turning Early Release off installs the latest tag whenever it differs from
+  // the running version, so a test build steps back to the stable channel.
+  const oDisable = await call('update-channel', { enabled: false });
+  assert.equal(oDisable.updateChannel, 'stable');
+  assert.equal(oDisable.installLatest, true);
+  assert.equal(oDisable.latest, '0.11.13');
+  assert.match(oDisable.note, /Latest version 0\.11\.13 is available/);
+  // The switch persists back to the stable default.
+  const oConfigOff = JSON.parse(await readFile(path.join(sHome, 'config.json'), 'utf8'));
+  assert.equal(oConfigOff.updateChannel, 'stable');
 });
 
 test('the bottom terminal runs PowerShell and keeps its working directory', { timeout: 45000, skip: process.platform !== 'win32' }, async t => {

@@ -26,7 +26,7 @@ test('update status reads dist-tags and detects the install kind', async () => {
     },
     selfUrl: globalModule, inspect: inspectShim
   });
-  assert.deepEqual(oGlobal, { current: '0.8.0', latest: '0.9.0',
+  assert.deepEqual(oGlobal, { current: '0.8.0', channel: 'stable', latest: '0.9.0',
     tarball: 'https://registry.npmjs.org/@wyattdave/thinloop/-/thinloop-0.9.0.tgz',
     upToDate: false, install: 'global',
     npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop' });
@@ -131,4 +131,46 @@ test('the global update retries transient 404 or EPERM failures and formats the 
     oErr.stderr = 'npm error code EPERM\nnpm error syscall rmdir';
     throw oErr;
   }, globalModule, inspectShim, { sleep: async () => {}, retries: 2 }), /EPERM\/EBUSY/i);
+});
+
+test('early release status reads the test dist-tag and installs it', async () => {
+  const oStatus = await updateStatus('0.11.13', {
+    channel: 'test',
+    fetchImpl: async sUrl => {
+      assert.equal(sUrl, 'https://registry.npmjs.org/@wyattdave/thinloop');
+      return Response.json({
+        'dist-tags': { latest: '0.11.13', test: '0.12.0' },
+        versions: { '0.12.0': { dist: { tarball: 'https://registry.npmjs.org/@wyattdave/thinloop/-/thinloop-0.12.0.tgz' } } }
+      });
+    },
+    selfUrl: globalModule, inspect: inspectShim
+  });
+  assert.deepEqual(oStatus, { current: '0.11.13', channel: 'test', latest: '0.12.0',
+    tarball: 'https://registry.npmjs.org/@wyattdave/thinloop/-/thinloop-0.12.0.tgz',
+    upToDate: false, install: 'global', npmUrl: 'https://www.npmjs.com/package/@wyattdave/thinloop' });
+
+  // A missing test tag is unknown, not silently up to date.
+  const oMissing = await updateStatus('0.11.13', {
+    channel: 'test',
+    fetchImpl: async () => Response.json({ 'dist-tags': { latest: '0.11.13' } }),
+    selfUrl: globalModule, inspect: inspectShim
+  });
+  assert.equal(oMissing.latest, null);
+  assert.equal(oMissing.upToDate, null);
+
+  // An older test tag never downgrades an Early Release install.
+  const oOlder = await updateStatus('0.12.0', {
+    channel: 'test',
+    fetchImpl: async () => Response.json({ 'dist-tags': { latest: '0.13.0', test: '0.11.13' } }),
+    selfUrl: globalModule, inspect: inspectShim
+  });
+  assert.equal(oOlder.upToDate, true);
+
+  let sInstalledTag = '';
+  const sStdout = await runGlobalUpdate(async (sExe, aArgs) => {
+    sInstalledTag = aArgs[3];
+    return { stdout: 'added 1 package' };
+  }, globalModule, inspectShim, { tag: 'test' });
+  assert.match(sInstalledTag, /@wyattdave\/thinloop@test$/);
+  assert.match(sStdout, /added 1 package/);
 });

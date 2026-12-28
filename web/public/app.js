@@ -1,5 +1,6 @@
 import { showTerminal } from '/terminal.js';
 import { usageMetricsView } from '/metrics.js';
+import { readOutbox, addToOutbox, removeFromOutbox, markOutboxError, readProjects, rememberProjects, canShowPairingCamera, pairWithCamera } from '/mobile.js';
 const byId = s => document.getElementById(s);
 const sToken = location.hash.slice(1) || sessionStorage.getItem('thinloop.key');
 if (location.hash) {
@@ -12,6 +13,15 @@ let sProject = '';
 let sId = '';
 let draftKey = '';
 let draftRunAt = null;
+const isMobileApp = document.body.hasAttribute('data-mobile-app');
+let mobileConnected = false;
+let mobileNeedsPairing = false;
+let mobileOutbox = [];
+let mobileSync;
+let mobileEditingKey = '';
+let mobileEditingEntry;
+let mobileStorageFailed = false;
+let mobileInstallPrompt;
 let usageRows = [];
 let mailboxFolder = 'Inbox';
 let bUnreadOnly = localStorage.getItem('thinloop.unreadOnly') === 'true';
@@ -76,6 +86,49 @@ function markChatSeen(oRow) {
 }
 const oNarrow = matchMedia('(max-width:950px)');
 function isSplitView() { return !oNarrow.matches && localStorage.getItem('thinloop.splitView') === 'true'; }
+function usesConversationPanels() { return oNarrow.matches || isSplitView(); }
+const mobileTabs = [...byId('mobileConversationTabs').children];
+const mobileComposeTabId = 'mobileComposeTab';
+let mobileTab = mobileComposeTabId;
+let mobilePromptIndex = -1;
+function layoutMobileTabs() {
+  const visible = oNarrow.matches && Boolean(sId);
+  byId('mobileConversationTabs').hidden = !visible;
+  mobileTabs.forEach(tab => {
+    const selected = tab.id === mobileTab;
+    const panel = byId(tab.getAttribute('aria-controls'));
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    if (visible) {
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', tab.id);
+      panel.tabIndex = 0;
+      panel.hidden = !selected;
+    } else {
+      panel.removeAttribute('role');
+      panel.removeAttribute('aria-labelledby');
+      panel.removeAttribute('tabindex');
+      panel.hidden = panel.id === 'mobileResponses';
+    }
+  });
+}
+function selectMobileTab(tabId) {
+  mobileTab = tabId;
+  layout();
+  renderConversationPanels();
+  if (mobileTab === 'mobileTotalsTab') void refreshSplitFileStats();
+}
+mobileTabs.forEach((tab, index) => {
+  tab.onclick = () => selectMobileTab(tab.id);
+  tab.onkeydown = event => {
+    const destinations = { ArrowLeft: (index + mobileTabs.length - 1) % mobileTabs.length,
+      ArrowRight: (index + 1) % mobileTabs.length, Home: 0, End: mobileTabs.length - 1 };
+    if (!Object.hasOwn(destinations, event.key)) return;
+    event.preventDefault();
+    selectMobileTab(mobileTabs[destinations[event.key]].id);
+    mobileTabs[destinations[event.key]].focus();
+  };
+});
 function setMobileView(sView) { document.body.dataset.mobileView = sView; }
 function closePanel() {
   iPanelVersion++;
@@ -100,12 +153,20 @@ byId('collapseMenu').onclick = () => {
   setMenuCollapsed(bCollapsed);
   localStorage.setItem('thinloop.menuCollapsed', String(bCollapsed));
 };
-byId('openMenu').onclick = () => { setMobileView('menu'); byId('closeMenu').focus(); };
+byId('openMenu').onclick = () => {
+  byId('closeMenu').hidden = false;
+  setMobileView('menu');
+  byId('closeMenu').focus();
+};
 byId('closeMenu').onclick = () => { setMobileView('chat'); byId('openMenu').focus(); };
 oNarrow.addEventListener('change', () => {
-  setMobileView(byId('panel').hidden ? 'chat' : 'panel');
+  if (oNarrow.matches) {
+    bThreadRendered = false;
+    if (!byId('panel').hidden) setMobileView('panel');
+    else if (sId || bSettings) setMobileView('chat');
+  }
   layout();
-  if (isSplitView()) { renderSplitView(); void refreshSplitFileStats(); }
+  if (usesConversationPanels()) { renderConversationPanels(); void refreshSplitFileStats(); }
   else if (oDetail && !bThreadRendered) renderThreadFromDetail();
   if (bSettings) void renderSettings();
 });
@@ -206,6 +267,7 @@ function showError(text) {
   error.append(element('strong', 'ERROR'), Object.assign(element('div', text), { className: 'message' }));
   if (byId('dialog').open) byId('dialogBody').prepend(error);
   else if (bSettings) byId('settingsInner').prepend(error);
+  else if (oNarrow.matches) notice(text);
   else if (sId && isSplitView()) {
     closeDiff();
     const eFeed = byId('splitFeed');
@@ -323,12 +385,15 @@ byId('closeDialog').onclick = closeDialog;
 async function api(action, oFields = {}) {
   const oResponse = await fetch('/api', { method: 'POST', headers: {
     ...(sToken && { Authorization: `Bearer ${sToken}` }), 'Content-Type': 'application/json'
-  }, signal: ['state', 'detail', 'selection', 'send', 'stop', 'queue-drop', 'draft', 'discard-draft', 'model-visibility'].includes(action) ? AbortSignal.timeout(20000) : undefined,
+  }, signal: ['state', 'detail', 'selection', 'send', 'stop', 'queue-drop', 'draft', 'mobile-draft', 'discard-draft', 'model-visibility'].includes(action) ? AbortSignal.timeout(20000) : undefined,
     body: JSON.stringify({ action, project: sProject, id: sId, ...oFields }) });
-  if (oResponse.status === 401) { location.replace('/pair'); throw new Error('Device pairing required.'); }
+  if (oResponse.status === 401) {
+    if (isMobileApp) requireMobilePairing(); else location.replace('/pair');
+    throw new Error('Device pairing required.');
+  }
   if (oResponse.status === 403) throw new Error('This request is not allowed from this window.');
   const oData = await oResponse.json().catch(() => { throw new Error(`Request failed (HTTP ${oResponse.status}).`); });
-  if (!oResponse.ok) throw new Error(oData.error || 'Request failed.');
+  if (!oResponse.ok) throw Object.assign(new Error(oData.error || 'Request failed.'), { status: oResponse.status });
   return oData;
 }
 async function copyText(sText) {
@@ -469,7 +534,7 @@ function restoreSelection(selection) {
 let savingSelection = Promise.resolve();
 function rememberPicker() {
   const chat = oState.chats.find(c => c.id === sId);
-  if (!chat || draftKey || !byId('model').value) return;
+  if (!chat || draftKey || (isMobileApp && (!mobileConnected || mobileEditingKey)) || !byId('model').value) return;
   const selection = { provider: byId('provider').value, model: byId('model').value, effort: byId('effort').value };
   chat.selection = selection;
   mailbox(mailboxFolder);
@@ -626,9 +691,10 @@ async function index() {
   }
   if (iRequest < iRenderedState) return;
   iRenderedState = iRequest;
-  const bUpdateChanged = oState.installedVersion !== state.installedVersion || oState.update?.latest !== state.update?.latest ||
-    oState.update?.upToDate !== state.update?.upToDate;
+  const bUpdateChanged = oState.installedVersion !== state.installedVersion || oState.updateChannel !== state.updateChannel ||
+    oState.update?.latest !== state.update?.latest || oState.update?.upToDate !== state.update?.upToDate;
   oState = state;
+  if (isMobileApp) void rememberProjects(state).catch(() => {});
   syncModelVisibility();
   if (bSettings && bUpdateChanged && !bInstallingUpdate) renderUpdateCard();
   if (sId && !oState.chats.some(o => o.id === sId)) await reset(sProject, false);
@@ -667,10 +733,15 @@ function layout() {
   byId('back').hidden = !bSettings;
   if (bSettings) setCrumb('Settings');
   const bSplit = isSplitView() && Boolean(sId);
+  const mobileConversation = oNarrow.matches && Boolean(sId);
+  layoutMobileTabs();
+  byId('meter').hidden = mobileConversation && mobileTab !== mobileComposeTabId;
   byId('welcome').hidden = Boolean(sId);
-  byId('thread').hidden = bSplit || (!sId && !byId('thread').childElementCount);
-  byId('splitLeft').hidden = !bSplit;
-  byId('splitRight').hidden = !bSplit;
+  byId('thread').hidden = bSplit || mobileConversation || (!sId && !byId('thread').childElementCount);
+  if (!mobileConversation) byId('splitLeft').hidden = !bSplit;
+  byId('splitRight').hidden = !(bSplit || (mobileConversation && ['mobileTotalsTab', 'mobileWorkTab'].includes(mobileTab)));
+  byId('splitResponseSection').hidden = mobileConversation;
+  byId('canvas').classList.toggle('mobileConversation', mobileConversation);
   if (!oDetail?.busy) byId('activity').hidden = true;
   byId('canvas').classList.toggle('active', Boolean(sId));
   byId('canvas').classList.toggle('splitView', bSplit);
@@ -761,7 +832,10 @@ async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
   showMobileChat();
   closeDiff(); byId('setup').checked = false;
+  const wasEditingMobile = mobileEditingKey;
+  mobileEditingKey = ''; mobileEditingEntry = null;
   draftKey = ''; draftRunAt = null; renderScheduleButton(); byId('babysit').checked = false;
+  if (wasEditingMobile) void syncMobileOutbox();
   if (sProject !== sNew) byId('terminal').hidden = true;
   cancelStreamRender(); bThreadRendered = false; sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear(); sProject = sNew; sFile = ''; sFolder = '';
   byId('meter').textContent = ''; byId('thread').replaceChildren();
@@ -769,7 +843,7 @@ async function reset(sNew = sProject, save = true) {
   byId('task').value = '';
   clearAttachments(); closePicker();
   closeDialog(); closeSettings(); layout(); renderIndex(); byId('task').focus();
-  if (!byId('panel').hidden) return showPanel(sTab);
+  if (!byId('panel').hidden && (!isMobileApp || mobileConnected)) return showPanel(sTab);
 }
 // ---- Markdown rendering for assistant replies ----
 const oInlinePattern = /`([^`\n]+)`|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+?)\*\*|__([^_]+?)__|\*([^*\n]+?)\*|~~([^~\n]+?)~~|_([^_\n]+?)_/g;
@@ -1325,7 +1399,7 @@ function countShellCalls(oData) {
   }
   return iCount;
 }
-function renderPromptCard(eTarget, oExchange, bPrimary, bSelected) {
+function renderPromptCard(eTarget, oExchange, bPrimary, bSelected, onSelect) {
   eTarget.className = `splitCard${bPrimary ? ' splitPrimary' : ''}${bSelected ? ' selected' : ''}`;
   eTarget.setAttribute('role', 'button');
   eTarget.tabIndex = 0;
@@ -1402,10 +1476,10 @@ function renderPromptCard(eTarget, oExchange, bPrimary, bSelected) {
     }
   }
   eTarget.replaceChildren(...aChildren);
-  const select = () => {
+  const select = onSelect ?? (() => {
     iSplitSelected = oExchange.index;
-    renderSplitView();
-  };
+    renderConversationPanels();
+  });
   eTarget.onclick = select;
   eTarget.onkeydown = oEvent => {
     if (oEvent.key === 'Enter' || oEvent.key === ' ') { oEvent.preventDefault(); select(); }
@@ -1445,7 +1519,7 @@ function openResponsePopup(oExchange) {
   oPopup.focus();
 }
 async function refreshSplitFileStats() {
-  if (!isSplitView() || !sId || !sProject) return;
+  if (!usesConversationPanels() || !sId || !sProject || (oNarrow.matches && mobileTab !== 'mobileTotalsTab')) return;
   const iReq = ++iSplitStatsRequest;
   const sTarget = sProject;
   const sChatId = sId;
@@ -1453,16 +1527,97 @@ async function refreshSplitFileStats() {
     const oData = await api('file-stats', { id: sChatId, project: sTarget });
     if (iReq !== iSplitStatsRequest || sTarget !== sProject || sChatId !== sId) return;
     oSplitFileStats = { project: sTarget, id: sChatId, ...oData };
-    renderSplitView();
+    renderConversationPanels();
   } catch { /* keep previous stats */ }
 }
-function renderSplitView() {
-  if (!isSplitView() || !sId || !oDetail) return;
-  const aExchanges = buildSplitExchanges(oDetail);
-  const iTotal = aExchanges.length;
-  const iActive = iSplitSelected >= 0 && iSplitSelected < iTotal ? iSplitSelected : iTotal - 1;
-  const oActive = iActive >= 0 ? aExchanges[iActive] : null;
-
+function openMobileResponse(index) {
+  mobilePromptIndex = index;
+  selectMobileTab('mobileResponsesTab');
+  const response = byId('mobileResponses').children[index];
+  response?.focus({ preventScroll: true });
+  if (response) byId('mobileResponses').scrollTop = response.offsetTop - 4;
+}
+function renderMobilePrompts(exchanges) {
+  const initial = byId('splitMainPrompt');
+  const list = byId('splitFollowList');
+  const focusedIndex = document.activeElement?.dataset.promptIndex;
+  initial.hidden = !exchanges.length;
+  if (exchanges.length) {
+    initial.dataset.promptIndex = '0';
+    renderPromptCard(initial, exchanges[0], true, mobilePromptIndex === 0, () => openMobileResponse(0));
+  }
+  list.replaceChildren(...(exchanges.length ? exchanges.slice(1).map(exchange => {
+    const card = element('div');
+    card.dataset.promptIndex = exchange.index;
+    renderPromptCard(card, exchange, false, mobilePromptIndex === exchange.index, () => openMobileResponse(exchange.index));
+    return card;
+  }) : [Object.assign(element('p', 'No prompts yet.'), { className: 'empty' })]));
+  if (focusedIndex !== undefined && Number(focusedIndex) > 0) list.children[Number(focusedIndex) - 1]?.focus({ preventScroll: true });
+}
+function renderMobileResponses(exchanges) {
+  const list = byId('mobileResponses');
+  if (!exchanges.length) {
+    list.replaceChildren(Object.assign(element('p', 'No responses yet.'), { className: 'empty' }));
+    return;
+  }
+  exchanges.forEach(exchange => {
+    let card = list.children[exchange.index];
+    if (!card?.classList.contains('mobileResponse')) {
+      card = element('article');
+      card.className = 'mobileResponse';
+      card.tabIndex = -1;
+      const heading = element('h2', `Response #${exchange.index + 1}`);
+      heading.className = 'eyebrow';
+      heading.id = `mobileResponseHeading${exchange.index}`;
+      card.setAttribute('aria-labelledby', heading.id);
+      const time = element('span');
+      time.className = 'splitSectionMeta';
+      const header = element('div');
+      header.className = 'splitSectionBar';
+      header.append(heading, time);
+      const body = element('div');
+      body.className = 'message markdown';
+      card.append(header, body);
+      list.children[exchange.index]?.remove();
+      list.append(card);
+    }
+    const selected = exchange.index === mobilePromptIndex;
+    card.classList.toggle('selected', selected);
+    if (selected) card.setAttribute('aria-current', 'true');
+    else card.removeAttribute('aria-current');
+    const streaming = exchange.live && oDetail.busy;
+    card.firstElementChild.lastElementChild.textContent = streaming ? 'In progress' : formatShortTime(exchange.finishedAt ?? exchange.startedAt);
+    const body = card.lastElementChild;
+    const text = exchange.response || (streaming ? 'Waiting for response…' : 'No response for this prompt yet.');
+    if (body.dataset.rendered !== text) {
+      renderMarkdown(body, text);
+      body.dataset.rendered = text;
+    }
+  });
+  while (list.childElementCount > exchanges.length) list.lastElementChild.remove();
+}
+function renderConversationPanels() {
+  if (!usesConversationPanels() || !sId || oDetail?.id !== sId) return;
+  if (oNarrow.matches && mobileTab === mobileComposeTabId) return;
+  const exchanges = buildSplitExchanges(oDetail);
+  const total = exchanges.length;
+  if (oNarrow.matches) {
+    if (mobileTab === 'mobilePromptsTab') renderMobilePrompts(exchanges);
+    else if (mobileTab === 'mobileResponsesTab') renderMobileResponses(exchanges);
+    else if (mobileTab === 'mobileTotalsTab') renderSplitTotals(total);
+    else {
+      const active = exchanges[mobilePromptIndex] ?? exchanges.at(-1);
+      renderSplitWork(active, active?.index ?? -1, total);
+    }
+    return;
+  }
+  const activeIndex = iSplitSelected >= 0 && iSplitSelected < total ? iSplitSelected : total - 1;
+  renderSplitPrompts(exchanges, activeIndex);
+  renderSplitTotals(total);
+  renderSplitWork(exchanges[activeIndex], activeIndex, total);
+  renderSplitResponse(exchanges[activeIndex], activeIndex === total - 1);
+}
+function renderSplitPrompts(aExchanges, iActive) {
   // Left column top: initial prompt
   const eMain = byId('splitMainPrompt');
   if (aExchanges.length) {
@@ -1489,17 +1644,17 @@ function renderSplitView() {
   ePage.textContent = iFollowCount ? `${iStart + 1}–${iEnd} of ${iFollowCount}` : '0';
   ePrev.onclick = () => {
     iSplitFollowEnd = Math.max(Math.min(iSplitPageSize, iFollowCount), iEnd - iSplitPageSize);
-    renderSplitView();
+    renderConversationPanels();
   };
   eNext.onclick = () => {
     const iNextEnd = Math.min(iFollowCount, iEnd + iSplitPageSize);
     iSplitFollowEnd = iNextEnd >= iFollowCount ? -1 : iNextEnd;
-    renderSplitView();
+    renderConversationPanels();
   };
 
   const eFollowList = byId('splitFollowList');
   if (!aVisible.length) {
-    const eEmpty = element('p', iTotal ? 'No follow-up prompts yet.' : 'Send a prompt below to begin.');
+    const eEmpty = element('p', aExchanges.length ? 'No follow-up prompts yet.' : 'Send a prompt below to begin.');
     eEmpty.className = 'empty';
     eFollowList.replaceChildren(eEmpty);
   } else {
@@ -1510,7 +1665,8 @@ function renderSplitView() {
     }));
   }
 
-  // Right column top: totals card
+}
+function renderSplitTotals(iTotal) {
   const oStats = oSplitFileStats.project === sProject && (!oSplitFileStats.id || oSplitFileStats.id === sId) ? oSplitFileStats : {};
   const iShellCalls = countShellCalls(oDetail);
   const oTok = oDetail.tokens;
@@ -1566,7 +1722,7 @@ function renderSplitView() {
   if (oDetail.busy && Number.isFinite(oDetail.currentTurn?.startedAt)) {
     if (!iSplitRunTicker) {
       iSplitRunTicker = setInterval(() => {
-        if (!isSplitView() || !sId || !oDetail?.busy) {
+        if (!usesConversationPanels() || !sId || !oDetail?.busy || (oNarrow.matches && mobileTab !== 'mobileTotalsTab')) {
           clearInterval(iSplitRunTicker);
           iSplitRunTicker = 0;
           return;
@@ -1584,7 +1740,8 @@ function renderSplitView() {
     iSplitRunTicker = 0;
   }
 
-  // Right column middle: work-in-progress & reasoning feed (never final responses)
+}
+function renderSplitWork(oActive, iActive, iTotal) {
   const eFeed = byId('splitFeed');
   const eFeedState = byId('splitFeedState');
   const bFeedNearBottom = eFeed.scrollHeight - eFeed.scrollTop - eFeed.clientHeight < 60;
@@ -1672,13 +1829,13 @@ function renderSplitView() {
   if (bFeedNearBottom) eFeed.scrollTop = eFeed.scrollHeight;
   }
 
-  // Right column bottom (50% vertical height): selected/latest response with time; double-click pops out
+}
+function renderSplitResponse(oActive, bLatest) {
   const eRespSection = byId('splitResponseSection');
   const eRespHead = byId('splitResponseHeading');
   const eRespMeta = byId('splitResponseMeta');
   const eResp = byId('splitResponse');
   const bRespNearBottom = eResp.scrollHeight - eResp.scrollTop - eResp.clientHeight < 60;
-  const bLatest = iActive === iTotal - 1;
   eRespHead.textContent = oActive ? (bLatest ? `LAST RESPONSE · #${oActive.index + 1}` : `RESPONSE · #${oActive.index + 1}`) : 'RESPONSE';
   const sRespTime = oActive ? formatShortTime(oActive.finishedAt ?? (oActive.live ? null : oActive.startedAt)) : '';
   eRespMeta.textContent = oActive?.live && oDetail.busy ? 'Streaming… · double-click to pop out' :
@@ -1706,7 +1863,7 @@ let aPendingDisplayEvents = [];
 function flushStreamRender() {
   iStreamRenderTimer = 0;
   const aEvents = aPendingDisplayEvents.splice(0);
-  const bSplit = isSplitView();
+  const bSplit = usesConversationPanels();
   if (!bSplit && aEvents.length) {
     // Coalesce consecutive text deltas before rendering markdown once per frame.
     const aCoalesced = [];
@@ -1724,7 +1881,7 @@ function flushStreamRender() {
   }
   if (bStreamSplitDirty) {
     bStreamSplitDirty = false;
-    if (bSplit) renderSplitView();
+    if (bSplit) renderConversationPanels();
   }
 }
 function scheduleStreamRender(oDisplayEvent = null, bSplit = false) {
@@ -1771,11 +1928,12 @@ async function detail() {
   const id = sId;
   if (!id) return;
   const iRequest = ++iDetailRequest;
+  if (isMobileApp && !mobileConnected) { layout(); return; }
   const oNew = await api('detail', { slim: true });
   if (id !== sId || iRequest < iRenderedDetail) return;
   iRenderedDetail = iRequest;
   cancelStreamRender();
-  const bSplit = isSplitView();
+  const bSplit = usesConversationPanels();
   const openGroups = !bSplit && oDetail?.id === id ? [...byId('thread').querySelectorAll('.shellGroup')].map(group => group.open) : [];
   oDetail = oNew;
   drawUsage(usageRows);
@@ -1801,16 +1959,30 @@ async function detail() {
     m ? `${m.status} · ${m.contextBytes} B · ${m.inputTokens ?? '?'} in${Number.isFinite(m.cachedInputTokens) ? ` (${m.cachedInputTokens} cached)` : ''} / ${m.outputTokens ?? '?'} out · ${sCost} · ${m.elapsedMs} ms` : '');
   layout();
   if (bSplit) {
-    renderSplitView();
+    renderConversationPanels();
     void refreshSplitFileStats();
   }
+}
+function prepareMobileConversation() {
+  byId('splitMainPrompt').hidden = true;
+  byId('splitFollowList').replaceChildren(Object.assign(element('p', 'Loading conversation…'), { className: 'empty' }));
+  byId('splitStats').replaceChildren();
+  delete byId('splitFeed').dataset.rendered;
+  byId('splitFeed').replaceChildren();
+  byId('splitFeedState').textContent = '';
+  layout();
+  byId('splitLeft').scrollTop = 0;
 }
 async function selectChat(id, save = true) {
   await savingSelection;
   const oChat = oState.chats.find(o => o.id === id);
   if (!oChat) return;
   if (save) await autosave();
+  const fromMailbox = oNarrow.matches && document.body.dataset.mobileView === 'menu';
   showMobileChat();
+  const wasEditingMobile = mobileEditingKey;
+  mobileEditingKey = ''; mobileEditingEntry = null;
+  if (wasEditingMobile) void syncMobileOutbox();
   draftKey = ''; draftRunAt = null; byId('task').value = oChatNotes[id] || ''; clearAttachments(); closePicker();
   byId('babysit').checked = Boolean(oChat.babysit);
   closeDialog();
@@ -1818,6 +1990,10 @@ async function selectChat(id, save = true) {
   if (sProject !== oChat.project) byId('terminal').hidden = true;
   closeDiff(); byId('setup').checked = false;
   cancelStreamRender(); bThreadRendered = false; sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear();
+  mobileTab = mobileComposeTabId;
+  mobilePromptIndex = -1;
+  byId('mobileResponses').replaceChildren();
+  if (oNarrow.matches) prepareMobileConversation();
   markChatSeen(oChat);
   if (bUnreadOnly && unseenCount() === 0) {
     bUnreadOnly = false;
@@ -1830,7 +2006,8 @@ async function selectChat(id, save = true) {
   checkSelectedProvider();
   byId('canvas').scrollTop = 0;
   await detail();
-  if (!byId('panel').hidden) await showPanel(sTab);
+  if (fromMailbox && sId === id && document.body.dataset.mobileView === 'chat') byId(mobileTab).focus();
+  if (!byId('panel').hidden && (!isMobileApp || mobileConnected)) await showPanel(sTab);
 }
 // ---- Attached images & dropped files: thumbnail/chip strip + @image-N / @filename tokens ----
 const oImageMimeByExt = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
@@ -2048,9 +2225,15 @@ function insertTextAtCursor(sText) {
   eTask.setSelectionRange(iCursor, iCursor);
 }
 function focusComposer() {
+  if (oNarrow.matches && sId && mobileTab !== mobileComposeTabId) selectMobileTab(mobileComposeTabId);
   if (!byId('popup').hidden) return;
   byId('task').focus();
 }
+document.querySelector('.skip').addEventListener('click', event => {
+  if (!oNarrow.matches || document.body.dataset.mobileView !== 'chat' || byId('canvas').hidden) return;
+  event.preventDefault();
+  focusComposer();
+});
 
 // ---- Composer autocomplete: / skills, @ files ----
 function pickerData(action) {
@@ -2213,6 +2396,15 @@ async function send(bQueue) {
   try {
     if (oSavingDraft) throw new Error('Wait for the draft to finish saving before sending.');
     const key = draftKey;
+    if (isMobileApp && (!mobileConnected || mobileEditingKey)) {
+      await saveMobileOutbox({ ...composerDraftFields(null), task: sText, images: aImages, files: aFiles, prompt: true });
+      rememberPrompt(sText);
+      clearChatInput(sId);
+      await reset(sProject, false);
+      mailbox('Drafts');
+      notice('Prompt saved on this device. It will sync as a draft, not run automatically.');
+      return;
+    }
     if (await localCommand(sText.trim())) {
       rememberPrompt(sText);
       if (key) await api('discard-draft', { key });
@@ -2333,9 +2525,9 @@ byId('task').onkeydown = oEvent => {
   if (browsePromptHistory(oEvent)) return;
   if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
     oEvent.preventDefault();
-    if (oEvent.ctrlKey && draftKey) { openDraftQueueDialog(); return; }
+    if (oEvent.ctrlKey && draftKey && (!isMobileApp || mobileConnected)) { openDraftQueueDialog(); return; }
     // The first prompt has no conversation to queue into: Ctrl+Enter saves it as a draft instead.
-    if (oEvent.ctrlKey && !sId) queueFirstPromptDraft();
+    if (oEvent.ctrlKey && !sId && (!isMobileApp || (mobileConnected && !mobileEditingKey))) queueFirstPromptDraft().catch(error => showError(error.message));
     else send(oEvent.ctrlKey).catch(o => showError(o.message));
   }
 };
@@ -2490,6 +2682,7 @@ function openProjectDialog() {
   const eList = element('div');
   eList.className = 'projectList';
   const eAdd = addProjectButton();
+  eAdd.disabled = isMobileApp && !mobileConnected;
   function renderProjectOptions() {
     const sQuery = eFilter.value.trim().toLowerCase();
     const aItems = oState.projects.filter(s => projectMatches(s, sQuery)).map(projectOptionButton);
@@ -2515,24 +2708,44 @@ async function saveDraft(runAt = null) {
   oSavingDraft = persistDraft(runAt);
   try { await oSavingDraft; } finally { oSavingDraft = null; }
 }
+function composerDraftFields(runAt) {
+  const files = attachmentFiles();
+  return { project: sProject, id: sId || (mobileEditingEntry?.project === sProject ? mobileEditingEntry.id : ''), key: draftKey, task: byId('task').value,
+    provider: byId('provider').value || mobileEditingEntry?.provider || undefined,
+    model: byId('model').value || mobileEditingEntry?.model || undefined, effort: byId('effort').value || mobileEditingEntry?.effort || undefined, babysit: byId('babysit').checked,
+    setup: !sId && byId('setup').checked, runAt, images: attachmentUrls(), ...(files.length && { files }) };
+}
 async function persistDraft(runAt) {
-  const aFiles = attachmentFiles();
-  const result = await api('draft', { key: draftKey, task: byId('task').value, provider: byId('provider').value,
-    model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked, setup: !sId && byId('setup').checked, runAt, images: attachmentUrls(), ...(aFiles.length && { files: aFiles }) });
+  const fields = composerDraftFields(runAt);
+  if (isMobileApp && (!mobileConnected || mobileEditingKey)) {
+    await saveMobileOutbox({ ...fields, prompt: mobileEditingEntry?.prompt, runAt: null });
+    return;
+  }
+  let result;
+  try { result = await api('draft', fields); }
+  catch (error) {
+    if (!isMobileApp || runAt || !(error instanceof TypeError)) throw error;
+    mobileConnected = false;
+    await saveMobileOutbox(fields);
+    return;
+  }
   draftKey = result.key;
   draftRunAt = result.runAt ?? null;
   renderScheduleButton();
   await index();
 }
 async function autosave() {
-  if (sId && !draftKey) { rememberChatInput(sId); return; }
+  if (sId && !draftKey && !mobileEditingKey) { rememberChatInput(sId); return; }
   if (sProject && byId('task').value.trim()) await saveDraft(draftRunAt);
 }
 function renderScheduleButton() {
   byId('schedule').textContent = draftRunAt ? 'Unschedule' : 'Schedule';
 }
 listen(byId('draft'), 'click', async () => {
-  await saveDraft(draftRunAt); clearChatInput(sId); await reset(sProject, false); notice('Saved to Drafts.');
+  const offline = isMobileApp && (!mobileConnected || mobileEditingKey);
+  await saveDraft(draftRunAt); clearChatInput(sId); await reset(sProject, false);
+  if (offline || (isMobileApp && !mobileConnected)) mailbox('Drafts');
+  notice((offline || (isMobileApp && !mobileConnected)) ? 'Saved on this device. The draft will sync when ThinLoop is reachable.' : 'Saved to Drafts.');
 });
 listen(byId('schedule'), 'click', async () => {
   if (draftRunAt) {
@@ -2557,21 +2770,18 @@ function draftButton(draft) {
   const prefix = draft.runAt ? `◷ Scheduled ${scheduledTime(draft.runAt)}` : '✎ Draft';
   const main = button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
     if (draftKey === draft.key) { closeDialog(); showMobileChat(); byId('task').focus(); return; }
+    const detail = (draft.imageCount || draft.fileCount) && !draft.images && !draft.files
+      ? await api('draft-detail', { key: draft.key }) : draft;
     await autosave();
-    if (draft.id) await selectChat(draft.id, false); else await reset(draft.project, false);
+    if (draft.id && oState.chats.some(chat => chat.id === draft.id)) await selectChat(draft.id, false);
+    else await reset(draft.project, false);
     byId('setup').checked = Boolean(draft.setup);
     draftKey = draft.key;
     draftRunAt = draft.runAt ?? null;
     restoreSelection(draft);
     renderPicker(); checkSelectedProvider();
     byId('task').value = draft.task; byId('babysit').checked = draft.babysit;
-    if ((draft.imageCount || draft.fileCount) && !draft.images && !draft.files) {
-      const oFullDraft = await api('draft-detail', { key: draft.key });
-      if (draftKey !== draft.key) return;
-      restoreAttachments(oFullDraft.images, oFullDraft.files);
-    } else {
-      restoreAttachments(draft.images, draft.files);
-    }
+    restoreAttachments(detail.images, detail.files);
     renderScheduleButton();
     renderQueue();
     if (mailboxFolder === 'Drafts') mailbox('Drafts');
@@ -2858,7 +3068,8 @@ function mailbox(folder) {
     }
     return item;
   }));
-  if (!rows.length) list.append(Object.assign(element('p', isDraft ? 'No saved drafts.' :
+  if (isDraft && mobileOutbox.length) list.prepend(...mobileOutbox.slice().sort((a, b) => b.updated - a.updated).map(mobileOutboxRow));
+  if (!rows.length && !(isDraft && mobileOutbox.length)) list.append(Object.assign(element('p', isDraft ? 'No saved drafts.' :
     folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.'), { className: 'empty' }));
 }
 for (const tab of byId('mailFolders').children) tab.onclick = () => mailbox(tab.textContent);
@@ -2934,7 +3145,10 @@ function showClosed(bRestart) {
     'Thinloop has shut down. You can close this window.';
   location.replace(URL.createObjectURL(new Blob([sMessage], { type: 'text/plain;charset=utf-8' })));
 }
-byId('back').onclick = closeSettings;
+byId('back').onclick = () => {
+  closeSettings();
+  if (oNarrow.matches) { setMobileView('menu'); byId('settings').focus(); }
+};
 
 function vendorCompactionToggle(oProfile) {
   if (!['openai-responses', 'opencode-go', 'copilot'].includes(oProfile.id)) return null;
@@ -3032,6 +3246,7 @@ function renderUpdateCard() {
 }
 function updateCard() {
   const oUpdate = oState.update;
+  const bTest = oState.updateChannel === 'test';
   const sInstalled = oState.installedVersion;
   const eCard = section('Update');
   eCard.id = 'updateCard';
@@ -3048,6 +3263,8 @@ function updateCard() {
       bInstallingUpdate = true;
       renderUpdateCard();
       try {
+        // After a channel switch the update installs the newly selected
+        // channel's tag, even when the running version is not older.
         const oResult = await api('update-app');
         oState.installedVersion = oResult.latest;
         notice(oResult.note);
@@ -3060,7 +3277,7 @@ function updateCard() {
     eRow.append(eUpdate);
   }
   eCard.append(element('p', sInstalled ? 'Restart Thinloop to use the installed update.' :
-    `Current ${oUpdate.current} → available ${oUpdate.latest}.` +
+    `Current ${oUpdate.current} → available ${oUpdate.latest}${bTest ? ' (test)' : ''}.` +
     (oUpdate.install === 'npx' ? ' Relaunch with npx @wyattdave/thinloop@latest web to update.' : '')), eRow);
   if (oUpdate?.npmUrl) eCard.append(externalLink('View versions on npm', oUpdate.npmUrl));
   return eCard;
@@ -3829,7 +4046,10 @@ function remoteCard() {
     lanLabel.append(toggle, 'Enable LAN access for this run');
     eCard.replaceChildren(element('h2', 'Remote / LAN'), lanLabel);
     if (!state.enabled) return;
-    eCard.append(element('p', `${state.url} · HTTP is unencrypted. Allow this port only on Private networks in Windows Defender Firewall.`),
+    const secure = state.url.startsWith('https:');
+    const mobileLink = element('a', 'Open mobile workbench');
+    mobileLink.href = `${state.url}/mobile`;
+    eCard.append(element('p', `${state.url} · ${secure ? 'HTTPS' : 'HTTP is unencrypted; installation and offline launch need trusted HTTPS.'} Allow this port only on Private networks in Windows Defender Firewall.`), mobileLink,
       button('Pair New Device', async () => {
         const pair = await api('lan-pair');
         const qr = element('img');
@@ -3901,9 +4121,9 @@ async function renderSettings() {
       if (oStatus && oStatus.upToDate === false) {
         await renderSettings();
         byId('settingsView').scrollTo({ top: 0, behavior: 'smooth' });
-        notice(`Update available: ${oStatus.latest}.`);
+        notice(`Update available: ${oStatus.latest}${oState.updateChannel === 'test' ? ' (test)' : ''}.`);
       } else if (oStatus && oStatus.upToDate === true) {
-        notice(`Thinloop ${oStatus.current} is up to date.`);
+        notice(`Thinloop ${oStatus.current} is up to date${oState.updateChannel === 'test' ? ' on the test tag' : ''}.`);
       } else {
         notice('Could not determine the latest version from npm.');
       }
@@ -3912,8 +4132,59 @@ async function renderSettings() {
       eCheckUpdate.textContent = 'Check for updates';
     }
   });
+  const early = input('checkbox');
+  early.checked = oState.updateChannel === 'test';
+  early.disabled = oState.update?.install === 'npx';
+  early.setAttribute('aria-label', 'Early Release');
+  early.onchange = async () => {
+    const bNext = early.checked;
+    early.disabled = true;
+    try {
+      const oResult = await api('update-channel', { enabled: bNext });
+      oState.updateChannel = oResult.updateChannel;
+      oState.update = await api('check-update');
+      byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
+      // The old installed version may not be the selected channel's release, so
+      // it stops counting as installed until that tag's version installs.
+      if (oResult.installLatest) oState.installedVersion = null;
+      if (oResult.installLatest && oState.update?.install === 'global' && canManageServer()) {
+        // Switching channels moves the global install to the selected tag right
+        // away, even when the running version is not older than that tag.
+        if (bInstallingUpdate) return;
+        bInstallingUpdate = true;
+        renderUpdateCard();
+        try {
+          const oInstall = await api('update-app', { channelSwitch: true });
+          oState.installedVersion = oInstall.latest;
+          notice(oInstall.note);
+        } finally {
+          bInstallingUpdate = false;
+          renderUpdateCard();
+        }
+      } else if (oResult.installLatest === false) {
+        notice(oResult.note);
+      } else {
+        notice(oResult.updateChannel === 'test' ? 'Early Release enabled. You already have the newest test version.'
+          : 'Early Release disabled. The next latest-tag release will offer the update.');
+      }
+      await renderSettings();
+    } catch (oError) {
+      early.checked = !bNext;
+      showError(oError.message);
+      early.disabled = oState.update?.install === 'npx';
+    }
+  };
+  const eEarly = element('label');
+  eEarly.className = 'inlineCheck';
+  eEarly.append(early, 'Early Release');
+  const earlyHint = element('p', 'Install each release from the npm test tag as soon as it is published, instead of waiting for the latest tag. Requires a global install.');
+  const earlyRow = element('div');
+  earlyRow.className = 'row';
+  earlyRow.append(eEarly);
+  if (canManageServer() && oState.installedVersion) earlyRow.append(button('Restart Thinloop', () => confirmLifecycle(true)));
   const eAbout = section('About', element('p', `thinloop ${oState.version ?? ''} · Released ${oState.released ?? ''}`),
     eCheckUpdate,
+    earlyRow, earlyHint,
     button('Show system prompt', async () => dialog('System prompt', element('pre', (await api('system-prompt', { setup: !sId && byId('setup').checked })).prompt))));
   if (canManageServer()) eAbout.append(button('Restart Thinloop', () => confirmLifecycle(true)));
   const eAboutLinks = element('div');
@@ -3933,7 +4204,7 @@ async function renderSettings() {
   split.onchange = () => {
     localStorage.setItem('thinloop.splitView', String(split.checked));
     layout();
-    if (split.checked) { renderSplitView(); void refreshSplitFileStats(); }
+    if (split.checked) { renderConversationPanels(); void refreshSplitFileStats(); }
     else if (oDetail && !bThreadRendered) renderThreadFromDetail();
   };
   const eSplit = element('label');
@@ -4456,6 +4727,149 @@ for (const eTab of byId('tabs').children) listen(eTab, 'click', () => showPanel(
 byId('closePanel').onclick = () => { closePanel(); byId('sideToggle').focus(); };
 listen(byId('sideToggle'), 'click', () => byId('panel').hidden ? showPanel(sTab) : byId('closePanel').click());
 
+function renderMobileStatus() {
+  const message = mobileNeedsPairing ? 'Pair with this workbench again to sync.' : mobileConnected
+    ? (mobileOutbox.length ? `${mobileOutbox.length} waiting to sync` : '')
+    : 'Offline · drafts and prompts are saved on this device.';
+  const storageMessage = mobileStorageFailed ? 'Device storage is unavailable. Keep this page open until you can save online.' : '';
+  for (const id of ['mobileSyncStatus', 'mobileComposeStatus']) {
+    const status = byId(id);
+    status.textContent = [message, storageMessage].filter(Boolean).join(' ');
+    status.hidden = !status.textContent;
+  }
+  byId('mobileRepair').hidden = !mobileNeedsPairing;
+  byId('schedule').disabled = !mobileConnected || Boolean(mobileEditingKey);
+  const sendButton = byId('composer').querySelector('button[type=submit]');
+  const sendLabel = mobileConnected && !mobileEditingKey ? 'Send' : 'Save prompt to sync as a draft';
+  sendButton.title = sendLabel;
+  sendButton.setAttribute('aria-label', sendLabel);
+}
+function requireMobilePairing() {
+  mobileNeedsPairing = true;
+  mobileConnected = false;
+  renderMobileStatus();
+}
+async function reloadMobileOutbox() {
+  mobileOutbox = await readOutbox();
+  mobileStorageFailed = false;
+  renderMobileStatus();
+  if (mailboxFolder === 'Drafts') mailbox('Drafts');
+}
+async function saveMobileOutbox(fields) {
+  if (!fields.project || !fields.task.trim()) throw new Error('Choose a project and enter a prompt first.');
+  const { key, runAt, ...draft } = fields;
+  const saved = await addToOutbox(draft, mobileEditingKey);
+  if (mobileEditingKey) { mobileEditingKey = saved.key; mobileEditingEntry = saved; }
+  await reloadMobileOutbox();
+  if (mobileConnected) void syncMobileOutbox();
+}
+function mobileOutboxRow(entry) {
+  const row = element('div');
+  row.className = 'draftRow draft mobileOutboxRow';
+  const open = button(`${entry.prompt ? 'Offline prompt' : 'Offline draft'} · ${entry.task.slice(0, 70)}`, async () => {
+    if (mobileEditingKey === entry.key) { showMobileChat(); byId('task').focus(); return; }
+    if (mobileSync) await mobileSync;
+    if (!mobileOutbox.some(draft => draft.key === entry.key)) { notice('This item has synced. Open it from Drafts.'); return; }
+    await autosave();
+    if (entry.id && oState.chats.some(chat => chat.id === entry.id)) await selectChat(entry.id, false);
+    else await reset(entry.project, false);
+    mobileEditingKey = entry.key; mobileEditingEntry = entry;
+    renderMobileStatus();
+    restoreSelection(entry);
+    renderPicker();
+    byId('task').value = entry.task;
+    byId('babysit').checked = entry.babysit;
+    byId('setup').checked = !sId && entry.setup;
+    restoreAttachments(entry.images, entry.files);
+    byId('task').focus();
+  });
+  open.className = 'mailMain';
+  const remove = button('Remove', async () => {
+    if (mobileSync) await mobileSync;
+    await removeFromOutbox(entry.key);
+    if (mobileEditingKey === entry.key) await reset(sProject, false);
+    await reloadMobileOutbox();
+  });
+  remove.setAttribute('aria-label', 'Remove offline draft');
+  row.append(open, remove);
+  if (entry.error) row.append(element('small', entry.error));
+  return row;
+}
+async function uploadMobileOutbox() {
+  let changed = false;
+  for (const entry of await readOutbox()) {
+    if (!mobileConnected) break;
+    if (entry.key === mobileEditingKey) continue;
+    const { key, updated, error, prompt, ...fields } = entry;
+    try {
+      await api('mobile-draft', { ...fields, syncKey: key });
+      await removeFromOutbox(key);
+      changed = true;
+    } catch (error) {
+      if (!mobileConnected || !error.status || error.status >= 500) break;
+      await markOutboxError(key, error.message);
+    }
+  }
+  await reloadMobileOutbox();
+  if (!mobileConnected || !changed) return;
+  await index().catch(() => {});
+}
+function syncMobileOutbox() {
+  if (!mobileConnected || !mobileOutbox.length) return;
+  return mobileSync ??= uploadMobileOutbox().catch(() => { mobileStorageFailed = true; renderMobileStatus(); })
+    .finally(() => { mobileSync = null; });
+}
+function setupMobileInstall() {
+  const install = byId('mobileInstall');
+  if (!matchMedia('(display-mode: standalone)').matches && !navigator.standalone) install.hidden = false;
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    mobileInstallPrompt = event;
+  });
+  window.addEventListener('appinstalled', () => { mobileInstallPrompt = null; install.hidden = true; });
+  listen(install, 'click', async () => {
+    if (mobileInstallPrompt) {
+      const event = mobileInstallPrompt;
+      mobileInstallPrompt = null;
+      await event.prompt();
+      return;
+    }
+    const help = window.isSecureContext
+      ? 'Use Install app or Add to Home Screen in your browser menu (on iPhone or iPad, use Share → Add to Home Screen). Visit this page online before using it offline.'
+      : 'Installing ThinLoop for offline use requires HTTPS trusted by this device. Ask the workbench owner to enable HTTPS for Remote / LAN.';
+    dialog('Install ThinLoop', element('p', help));
+  });
+  if (window.isSecureContext && 'serviceWorker' in navigator) {
+    void navigator.serviceWorker.register('/mobile-worker.js', { scope: '/mobile', updateViaCache: 'none' }).catch(error => {
+      install.title = 'Offline installation is not ready: ' + error.message;
+    });
+  }
+}
+async function initializeMobile() {
+  byId('mobileTools').hidden = false;
+  byId('openMobileApp').hidden = true;
+  if (canShowPairingCamera(isMobileApp, location.protocol, window.isSecureContext)) {
+    const camera = byId('mobileCamera');
+    camera.hidden = false;
+    listen(camera, 'click', () => pairWithCamera({ dialog, element, button, closeDialog }));
+  }
+  setupMobileInstall();
+  renderMobileStatus();
+  window.addEventListener('offline', () => { mobileConnected = false; renderMobileStatus(); abortStream(); });
+  setInterval(() => { if (mobileOutbox.length) void syncMobileOutbox(); }, 15000);
+  try {
+    const saved = await readProjects();
+    if (saved) {
+      Object.assign(oState, saved);
+      sProject ||= saved.projects[0] ?? '';
+      byId('project').disabled = false;
+      renderIndex();
+      layout();
+    }
+    await reloadMobileOutbox();
+  } catch { mobileStorageFailed = true; renderMobileStatus(); }
+}
+
 let bWindowClosed = false;
 let oStream;
 let oReader;
@@ -4491,15 +4905,20 @@ async function events() {
     iLastEvent = Date.now();
     try {
       const oResponse = await fetch('/events', { signal: oStream.signal, headers: sToken ? { Authorization: `Bearer ${sToken}` } : {} });
-      if (oResponse.status === 401) { location.replace('/pair'); return; }
+      if (oResponse.status === 401) {
+        if (!isMobileApp) { location.replace('/pair'); return; }
+        requireMobilePairing();
+      }
       if (!oResponse.ok) throw new Error('Local connection unavailable.');
+      if (isMobileApp) { mobileConnected = true; mobileNeedsPairing = false; renderMobileStatus(); }
       await index(); await detail(); layout();
+      if (isMobileApp) void syncMobileOutbox();
       void refreshLocalPreview().catch(() => {});
       byId('connectionStatus').hidden = true;
       iRetry = 500;
       let sBuffer = '';
       oReader = oResponse.body.pipeThrough(new TextDecoderStream()).getReader();
-      while (true) {
+      streamLoop: while (true) {
         const { value: sChunk, done } = await oReader.read();
         if (done) break;
         iLastEvent = Date.now();
@@ -4509,7 +4928,10 @@ async function events() {
           const sLine = sBuffer.slice(0, iEnd); sBuffer = sBuffer.slice(iEnd + 2);
           if (!sLine.startsWith('data: ')) continue;
           const o = JSON.parse(sLine.slice(6));
-          if (o.type === 'closing') { if (!bRequestedClose) showClosed(o.restart); return; }
+          if (o.type === 'closing') {
+            if (isMobileApp) break streamLoop;
+            if (!bRequestedClose) showClosed(o.restart); return;
+          }
           if (o.type === 'local-preview') { updatePreview?.(o.state); continue; }
           if (o.type === 'toast') { showStatusToast(o); continue; }
           if (o.type === 'refresh' || o.type === 'index') {
@@ -4530,14 +4952,14 @@ async function events() {
             }
             const sStreamText = o.type === 'user' ? (o.prompt ?? oDetail.currentTurn?.prompt ?? cleanPromptText(o.text ?? '')) : o.text;
             oDetail.sequence = o.sequence;
-            const bSplit = isSplitView();
+            const bSplit = usesConversationPanels();
             scheduleStreamRender(bSplit ? null : { type: o.type, text: sStreamText, bContinue: o.type === 'text', images: o.images, selection: o.selection }, bSplit);
             if (bSplit && o.type === 'result') void refreshSplitFileStats();
           }
         }
       }
     } catch (oError) {
-      if (!oStream.signal.aborted) console.error('Workbench event loop error:', oError);
+      if (!oStream.signal.aborted && !isMobileApp) console.error('Workbench event loop error:', oError);
       /* Retry a lost connection without discarding the composer. */
     }
     finally {
@@ -4547,9 +4969,10 @@ async function events() {
       oStream.abort();
     }
     if (bWindowClosed) return;
+    if (isMobileApp) { mobileConnected = false; renderMobileStatus(); }
     const eStatus = byId('connectionStatus');
     eStatus.textContent = 'Reconnecting to ThinLoop… If the server was stopped, reopen the ThinLoop shortcut.';
-    eStatus.hidden = false;
+    eStatus.hidden = isMobileApp;
     await new Promise(resolve => setTimeout(resolve, iRetry));
     iRetry = Math.min(5000, iRetry * 2);
   }
@@ -4573,7 +4996,7 @@ async function refreshUsage() {
 }
 byId('canvas').classList.toggle('centerFocus', localStorage.getItem('thinloop.center') === 'true');
 byId('creditSummary').onclick = () => showPanel('Usage');
-void events();
+if (isMobileApp) void initializeMobile().finally(events); else void events();
 void refreshUsage().catch(() => {});
 setInterval(() => refreshUsage().catch(() => {}), 60000);
 // Sidebar status flag shared by the mailbox rows and the project tree: live and

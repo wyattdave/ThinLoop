@@ -28,6 +28,16 @@ The agent's `shell` tool prefers Git Bash and automatically falls back to native
 
 thinloop checks npm for a newer version when it starts (and hourly afterwards). When one is available, a small **↑** badge appears next to the Settings button and the **Update** card at the top of Settings shows the current vs. new version with a link to [npm](https://www.npmjs.com/package/@wyattdave/thinloop) to read the release notes. A globally installed thinloop updates itself with one click (`npm install -g @wyattdave/thinloop@latest`, then restart). npx runs have nothing on disk to update: the card tells you to relaunch with `npx @wyattdave/thinloop@latest web` instead.
 
+### Early Release (testers)
+
+**Settings → About → Early Release** opts a global install into the npm `test` dist-tag. Early Release installs follow `npm install -g @wyattdave/thinloop@test`, so testers receive each release as soon as it is published to the test tag instead of waiting for the `latest` tag:
+
+- With Early Release on, the ↑ badge and Update card only appear when the `test` tag publishes a newer version, and one-click updates install that test version.
+- With Early Release off, only a newer `latest`-tag version ever shows as an update, so a test build never reappears as one.
+- Toggling Early Release immediately re-checks the selected tag. When the newly selected tag has a different version than the running one, Thinloop installs it right away and a **Restart Thinloop** button appears next to the setting; when the tags agree it just says so.
+
+The preference is saved in `%USERPROFILE%\.myharness\config.json` (`"updateChannel": "test"`) and survives restarts. To leave the program, switch Early Release off and Thinloop installs the current `latest` version the same way.
+
 ### Updating or rolling back from the terminal
 
 If the web UI cannot be used to trigger an update (or you want to roll back to an earlier release), manage the global install from PowerShell:
@@ -35,6 +45,9 @@ If the web UI cannot be used to trigger an update (or you want to roll back to a
 ```powershell
 # Update to the latest version
 npm install -g @wyattdave/thinloop@latest
+
+# Update to the current test-tag version (Early Release)
+npm install -g @wyattdave/thinloop@test
 
 # List published versions
 npm view @wyattdave/thinloop versions
@@ -135,6 +148,20 @@ Because the web UI ships a `manifest.json`, Edge can also pin it: open the URL i
 By default only `127.0.0.1` listens. Run `thinloop web --lan` or enable **Settings → Remote / LAN** on the PC to open an additional IPv4 listener for this run. Allow the displayed port on **Private** networks only in Windows Defender Firewall. Use trusted Wi-Fi: HTTP does not encrypt the pairing URL, device cookie, or commands. A paired device can run commands with your Windows account's permissions.
 
 Choose **Pair New Device** and scan the QR on the phone — the pairing page detects the embedded code, pairs automatically, and lands straight in the app. Camera-app link previews never consume the code; only the page you open can redeem it. Opening the LAN address without a code shows the ThinLoop-themed entry page for typing the code; a wrong or already-used code shows a friendly retry page and keeps the form ready. The code works once within five minutes. The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port. For a home-screen shortcut, use the browser's native menu where supported.
+
+### Install the mobile workbench
+
+The same workbench UI is available at `/mobile`. Scan the usual pairing QR to open the regular browser workbench, then choose **Mobile app** in the sidebar. Alternatively, use **Pair** in `/mobile` over trusted HTTPS to scan the same QR; it shows the detected LAN address before connecting. If the live camera is unavailable, take or choose a QR photo instead.
+
+For offline launch, installation, and live camera on a phone or tablet, serve LAN over **trusted HTTPS**. Start the host with a PEM certificate and private key:
+
+```powershell
+thinloop web --lan --lan-cert "C:\certs\thinloop.pem" --lan-key "C:\certs\thinloop-key.pem"
+```
+
+The certificate must cover the LAN IP shown by ThinLoop, and the phone or tablet must trust its issuing CA. Use the device browser’s **Install app** or **Add to Home Screen** command after opening `/mobile` online. The normal `--lan` HTTP browser flow is unchanged. Keep the host’s LAN IP and port stable: installed apps, device pairings, and pending drafts are scoped to the same origin.
+
+When the host is unreachable, **Draft** and **Send** both save locally. Deferred items appear in **Drafts**; they sync as unscheduled drafts when the mobile workbench reconnects while open. They never run automatically. Review and send them from either workbench after they sync. Only the app shell and project picker metadata are cached for offline use, not conversation history. Pending drafts and their attachments live in browser storage until synced or removed; clearing site data deletes them.
 
 ## Sign in to a provider
 

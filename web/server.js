@@ -2,7 +2,7 @@ import { conversationChanges, conversationChangeStats } from '../core/changes.js
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createSession, openSession, sessionInfo, isSessionId } from '../core/session.js';
@@ -42,12 +42,32 @@ function modelIdList(value) {
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
+oAssets.set('/mobile', ['index.html', 'text/html']);
+oAssets.set('/mobile-site.webmanifest', ['mobile-site.webmanifest', 'application/manifest+json']);
+oAssets.set('/mobile.js', ['mobile.js', 'text/javascript']);
+oAssets.set('/mobile-worker.js', ['mobile-worker.js', 'text/javascript']);
+oAssets.set('/mobile-qr.js', [new URL(import.meta.resolve('jsqr')), 'text/javascript']);
+for (const size of [192, 512]) oAssets.set(`/mobile-icon-${size}.png`, [`mobile-icon-${size}.png`, 'image/png']);
 oAssets.set('/metrics.js', ['metrics.js', 'text/javascript']);
 oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
 for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
   oAssets.set(`/${name}.mjs`, [new URL(`./${name}.mjs`, import.meta.resolve(`@xterm/${name}`)), 'text/javascript']);
 }
 oAssets.set('/xterm.css', [new URL(import.meta.resolve('@xterm/xterm/css/xterm.css')), 'text/css']);
+const mobileShell = [...oAssets.keys()].filter(route => !['/', '/manifest.json', '/mobile-worker.js'].includes(route));
+function readAsset(route) {
+  const [file] = oAssets.get(route);
+  return readFile(file instanceof URL ? file : new URL(`./public/${file}`, import.meta.url));
+}
+let mobileWorker;
+function readMobileWorker() {
+  return mobileWorker ??= Promise.all([readAsset('/mobile-worker.js'), ...mobileShell.map(readAsset)]).then(([worker, ...assets]) => {
+    const version = createHash('sha256');
+    [worker, ...assets].forEach(bytes => version.update(bytes));
+    return worker.toString().replace('__SHELL_VERSION__', version.digest('hex')).replace('/* SHELL_ROUTES */ []', JSON.stringify(mobileShell));
+  }).catch(error => { mobileWorker = null; throw error; });
+}
+
 
 // Detect when an assistant reply asks the user a question or requests confirmation/input.
 export function replyNeedsInput(sReply) {
@@ -63,16 +83,18 @@ export function replyNeedsInput(sReply) {
   return /\b(?:please confirm|confirm (?:that )?(?:you|if|whether|before)|let me know (?:if|when|once|whether|how|which|what|before)|would you like|do you want|shall i|should i|can i proceed|may i proceed|ready (?:for me )?to proceed|awaiting your (?:confirmation|approval|input|reply|response)|waiting for your (?:confirmation|approval|input|reply|response)|before i (?:proceed|continue|run|apply|patch|delete|deploy|update|make|modify|execute)[^.?!]{0,120}:)/i.test(sClosing);
 }
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser, makeAwakeController = awakeController }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, lanTls, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser, makeAwakeController = awakeController }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
   const oConfig = await readConfig(home);
   let backend = await resolveShell(oConfig);
   await installStarterSkill(home);
+  let sUpdateChannel = oConfig.updateChannel === 'test' ? 'test' : 'stable';
   const oUpdate = { status: null, checking: null };
-  function refreshUpdate() {
-    oUpdate.checking = updateStatus(oPackage.version)
+  function refreshUpdate(bRecheck = false) {
+    if (bRecheck) oUpdate.status = null;
+    oUpdate.checking = updateStatus(oPackage.version, { channel: sUpdateChannel })
       .then(oStatus => { oUpdate.status = oStatus; publish({ type: 'index' }); return oStatus; })
       .catch(() => null);
     return oUpdate.checking;
@@ -749,6 +771,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'state') return { projects: aProjects.filter(s => !hiddenProjects.has(s)), ...await projectPresentation(),
       hiddenProjects: [...hiddenProjects], drafts: drafts.map(draftSummary), chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
+      updateChannel: sUpdateChannel,
       hiddenModels: savedHiddenModels,
       coldStartCompaction: oColdStartCompaction,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
@@ -792,23 +815,58 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return oLogins.get(id) ?? { status: 'idle' };
     }
     if (oBody.action === 'check-update') {
-      oUpdate.status = await refreshUpdate();
+      oUpdate.status = await refreshUpdate(true);
       if (!oUpdate.status) throw new Error('The npm registry could not be reached. Retry in a moment.');
       return oUpdate.status;
     }
+    if (oBody.action === 'update-channel') {
+      if (typeof oBody.enabled !== 'boolean') throw new Error('Choose enabled true or false.');
+      // Reject the switch before persisting anything when this run has no disk
+      // copy to move between tags.
+      if (oBody.enabled) {
+        const oExisting = oUpdate.status ?? await refreshUpdate(true).catch(() => null);
+        if (oExisting?.install === 'npx') {
+          throw new Error('npx runs always fetch fresh; there is nothing to update. Relaunch with: npx @wyattdave/thinloop@latest web');
+        }
+      }
+      const sNext = oBody.enabled ? 'test' : 'stable';
+      sUpdateChannel = sNext;
+      await serializeMutation(() => updateConfig(home, config => { config.updateChannel = sNext; }));
+      oUpdate.status = await refreshUpdate(true).catch(() => null);
+      const oStatus = oUpdate.status;
+      // A channel switch moves the global install to the selected tag. Turning
+      // Early Release on only fetches a genuinely newer test version; turning it
+      // off installs the latest release whenever the running version differs,
+      // which steps a test build back down to the stable channel.
+      const sEffective = sInstalledVersion ?? oPackage.version;
+      const bNeedsInstall = oStatus?.latest == null ? false :
+        sNext === 'test' ? isNewer(oStatus.latest, sEffective) : oStatus.latest !== sEffective;
+      // The installed version stops counting as current until the selected
+      // tag's release is on disk, so the Update card offers the install.
+      if (bNeedsInstall || oStatus?.latest === null) sInstalledVersion = undefined;
+      publish({ type: 'index' });
+      return { updateChannel: sUpdateChannel,
+        ...(bNeedsInstall && { installLatest: true, latest: oStatus.latest, note: `${sNext === 'test' ? 'Test' : 'Latest'} version ${oStatus.latest} is available. Click Update to install it.` }),
+        ...((oStatus == null || oStatus.latest === null) && { installLatest: false, note: `Could not determine the ${sNext === 'test' ? 'test' : 'latest'} version from npm. Retry in a moment.` }) };
+    }
     if (oBody.action === 'update-app') {
-      const oStatus = oUpdate.status ?? await refreshUpdate();
+      const oStatus = oUpdate.status ?? await refreshUpdate(true);
       if (!oStatus || oStatus.install !== 'global') {
         throw new Error('This instance was not installed globally (npx runs always fetch fresh). ' +
           'Relaunch with: npx @wyattdave/thinloop@latest web');
       }
-      if (!isNewer(oStatus.latest, sInstalledVersion ?? oPackage.version)) throw new Error('There is no newer version to install.');
+      // A channel switch may install a version that is not newer (stepping a
+      // test build back to the latest release), so only ordinary updates
+      // require the target to be genuinely newer.
+      const bChannelSwitch = oBody.channelSwitch === true;
+      if (!bChannelSwitch && !isNewer(oStatus.latest, sInstalledVersion ?? oPackage.version)) throw new Error('There is no newer version to install.');
       if (bUpdating) throw new Error('An update is already in progress.');
       bUpdating = true;
       try {
-        await runGlobalUpdate(undefined, undefined, undefined, { tarball: oStatus.tarball });
+        await runGlobalUpdate(undefined, undefined, undefined, { tag: sUpdateChannel === 'test' ? 'test' : 'latest', tarball: oStatus.tarball });
         const installed = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-        if (!isNewer(installed.version, oPackage.version) || isNewer(oStatus.latest, installed.version)) {
+        if (bChannelSwitch ? installed.version !== oStatus.latest && !isNewer(installed.version, oStatus.latest)
+          : !isNewer(installed.version, oPackage.version) || isNewer(oStatus.latest, installed.version)) {
           throw new Error(`Expected ${oStatus.latest} or newer but found ${installed.version} in this installation.`);
         }
         sInstalledVersion = installed.version;
@@ -1128,6 +1186,34 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         return { hidden: true };
       });
     }
+    if (oBody.action === 'mobile-draft') {
+      // A receipt is committed with the draft, so an interrupted response can be
+      // retried without restoring a draft someone already dispatched or deleted.
+      const key = oBody.syncKey;
+      if (typeof key !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(key)) throw new Error('Invalid mobile draft ID.');
+      const receipts = await readConfig(home).then(config => config.mobileDraftReceipts);
+      if (Object.hasOwn(receipts ?? {}, key)) return { key };
+      const sProject = oBody.project;
+      if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
+      if (oBody.id && (!oChat || oChat.session.workspace !== sProject)) throw new Error('Conversation unavailable.');
+      if (hiddenProjects.has(sProject)) throw new Error('This project is hidden. Choose an available project.');
+      if (typeof oBody.task !== 'string' || !oBody.task.trim()) throw new Error('Enter a prompt first.');
+      const selection = registry.selection(oBody.provider || undefined, oBody.model || undefined, oBody.effort);
+      const images = validateImages(oBody.images);
+      const files = validateFiles(oBody.files);
+      await editDrafts((rows, config) => {
+        config.mobileDraftReceipts ??= {};
+        if (Object.hasOwn(config.mobileDraftReceipts, key)) return rows;
+        if (oChat) requireChat(oChat);
+        if (rows.some(row => row.key === key)) throw new Error('This mobile draft ID already exists. Reopen the local draft and save it again.');
+        const created = Date.now();
+        config.mobileDraftReceipts[key] = created;
+        return [...rows, { key, project: sProject, id: oChat?.id ?? '', task: oBody.task, ...selection,
+          setup: !oChat && oBody.setup === true, babysit: Boolean(oBody.babysit), created, updated: created, runAt: null,
+          ...(images.length && { images }), ...(files.length && { files }) }];
+      });
+      return { key };
+    }
     const sProject = oChat?.session.workspace ?? oBody.project;
     if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
     if (oBody.action === 'mcp') return mcpCatalog(oConfig.mcpServers ?? {}, sProject);
@@ -1392,7 +1478,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
     publish({ type: 'index', id: chat.id });
   }
-  const oLan = createLan(home, handleRequest, undefined, upgrade);
+  const oLan = createLan(home, handleRequest, undefined, upgrade, lanTls);
   const oServer = createServer(handleRequest);
   oServer.on('upgrade', upgrade);
   function upgrade(req, socket, head) {
@@ -1400,7 +1486,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     const host = local ? `127.0.0.1:${socket.localPort}` : oLan.host;
     const device = !local && oLan.device(req);
     if (bClosing || req.url !== '/terminal' || !host || req.headers.host !== host ||
-        req.headers.origin !== `http://${host}` || (!local && !device)) {
+        req.headers.origin !== `${local ? 'http' : oLan.scheme}://${host}` || (!local && !device)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
     }
     if (device) oLan.track(socket, device);
@@ -1421,33 +1507,41 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   async function handleRequest(req, res) {
     const bLocal = req.socket.server === oServer && ['127.0.0.1', '::1'].includes(req.socket.remoteAddress);
     const sHost = bLocal ? `127.0.0.1:${req.socket.localPort}` : oLan.host;
+    const scheme = bLocal ? 'http' : oLan.scheme;
     const bOwner = bLocal && req.headers.authorization === `Bearer ${sToken}`;
     // The pairing page may be opened from a QR app whose sandboxed context posts Origin: null;
     // that origin is only ever accepted on /pair, never on the app or API.
     if (!sHost || req.headers.host !== sHost ||
-        (req.headers.origin && req.headers.origin !== `http://${sHost}` &&
-          !(!bLocal && req.url === '/pair' && req.method === 'POST' && req.headers.origin === 'null'))) {
+        (req.headers.origin && req.headers.origin !== `${scheme}://${sHost}` &&
+          !(!bLocal && ['/pair', '/mobile/pair'].includes(req.url) && req.method === 'POST' && req.headers.origin === 'null'))) {
       res.writeHead(403).end(); return;
     }
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; frame-src 'self' http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; frame-src 'self' http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'"
+      + (scheme === 'https' ? `; connect-src 'self' wss://${sHost}` : ''));
     try {
       let deviceId;
       if (!bLocal) {
         if (await oLan.pair(req, res)) return;
         deviceId = oLan.device(req);
         if (!deviceId) {
-          if (req.method === 'GET' && req.url === '/') res.writeHead(303, { Location: '/pair' }).end();
+          if (req.method === 'GET' && ['/', '/mobile'].includes(req.url)) {
+            res.writeHead(303, { Location: req.url === '/mobile' ? '/mobile/pair' : '/pair' }).end();
+          }
           else res.writeHead(401).end();
           return;
         }
       }
       if (req.method === 'GET' && oAssets.has(req.url)) {
-        const [sFile, sType] = oAssets.get(req.url);
-        const oBytes = await readFile(sFile instanceof URL ? sFile : new URL(`./public/${sFile}`, import.meta.url));
-        res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(oBytes); return;
+        const [, sType] = oAssets.get(req.url);
+        let bytes = req.url === '/mobile-worker.js' ? await readMobileWorker() : await readAsset(req.url);
+        if (req.url === '/mobile') bytes = bytes.toString()
+          .replace('</head>', '<link rel="apple-touch-icon" href="/mobile-icon-192.png"></head>')
+          .replace('/manifest.json', '/mobile-site.webmanifest')
+          .replace('<body ', '<body data-mobile-app ');
+        res.writeHead(200, { 'Content-Type': sType.startsWith('image/png') ? sType : `${sType}; charset=utf-8` }).end(bytes); return;
       }
       if (req.method === 'GET' && req.url.startsWith('/project-icon?')) {
         const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
