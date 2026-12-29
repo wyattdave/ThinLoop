@@ -212,10 +212,10 @@ progress{width:100%;accent-color:var(--accent)}
 .lists button.running::before,.lists button.attention::before,.lists button.waiting::before,.lists button.failed::before,.lists button.unseenComplete::before{content:'● '}
 .mailAvatar{grid-row:1 / 4;align-self:center;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;overflow:hidden;background:var(--surface);border:1px solid var(--line);color:var(--text);font-size:12px;font-weight:650;transition:color .15s,border-color .15s,background-color .15s}
 .mailAvatarImg{width:18px;height:18px;object-fit:contain;display:block;border-radius:3px}
-.mailRow.archived{padding:6px 10px;align-items:center}
-.mailRow.archived .mailMain{padding:3px 6px;gap:1px}
-.mailRow.archived .mailActions{gap:0}
-.mailRow.archived .mailAction{padding:2px 6px;font-size:13px}
+.mailRow.compact{padding:6px 10px;align-items:center}
+.mailRow.compact .mailMain{padding:3px 6px;gap:1px}
+.mailRow.compact .mailActions{gap:0}
+.mailRow.compact .mailAction{padding:2px 6px;font-size:13px}
 .mailSender{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%}
 .mailSenderName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .mailStatus{display:inline-flex;align-items:center;gap:5px;min-width:0;max-width:100%}
@@ -816,6 +816,9 @@ article[data-type=error] strong{color:inherit}
 .searchRoleTag.rolePrompt{color:var(--info);border-color:color-mix(in srgb,var(--info) 45%,var(--line))}
 .searchRoleTag.roleResponse{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 /* Git side panel: merge conflicts and unfetched pull requests */
+.gitMainControls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0 12px}
+.gitMainControls small{grid-column:1/-1;color:var(--muted)}
+.gitMainControls button{border:1px solid var(--line);background:var(--surface);font-size:13px;text-align:center}
 .gitConflictCard{border-color:color-mix(in srgb,var(--danger) 55%,var(--line))}
 .gitPrRow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
 .gitPrTitle{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}

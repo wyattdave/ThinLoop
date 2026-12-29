@@ -22,7 +22,7 @@ import { startMenuShortcut } from '../web/startmenu.js';
 const exec = promisify(execFile);
 
 test('workbench browser modules parse before the UI initializes', async () => {
-  for (const sFile of ['app.js', 'terminal.js', 'metrics.js', 'project-picker.js']) {
+  for (const sFile of ['app.js', 'terminal.js', 'metrics.js', 'project-picker.js', 'mailbox.js']) {
     const sPath = fileURLToPath(new URL(`../web/public/${sFile}`, import.meta.url));
     await exec(process.execPath, ['--check', sPath], { windowsHide: true });
   }
@@ -395,6 +395,13 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await until(() => evalJs(`document.activeElement.id === 'mobileComposeTab'`));
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`),
     ['Compose', 'Prompts', 'Responses', 'Totals', 'Work in progress']);
+  assert.equal(await evalJs(`document.getElementById('task').enterKeyHint`), 'enter');
+  await evalJs(`document.getElementById('task').focus()`);
+  await cdp('Input.insertText', { text: 'First line' });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await cdp('Input.insertText', { text: 'Second line' });
+  assert.equal(await evalJs(`document.getElementById('task').value`), 'First line\nSecond line');
   await evalJs(`document.getElementById('task').value = 'Unsent follow-up'`);
   await evalJs(`document.getElementById('mobileComposeTab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))`);
   await until(() => visible('#splitFollowList .splitCard'));

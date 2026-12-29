@@ -47,6 +47,7 @@ function modelIdList(value) {
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
+oAssets.set('/mailbox.js', ['mailbox.js', 'text/javascript']);
 oAssets.set('/metrics.js', ['metrics.js', 'text/javascript']);
 oAssets.set('/project-picker.js', ['project-picker.js', 'text/javascript']);
 oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
@@ -72,7 +73,13 @@ export function replyNeedsInput(sReply) {
   return /\b(?:please confirm|confirm (?:that )?(?:you|if|whether|before)|let me know (?:if|when|once|whether|how|which|what|before)|would you like|do you want|shall i|should i|can i proceed|may i proceed|ready (?:for me )?to proceed|awaiting your (?:confirmation|approval|input|reply|response)|waiting for your (?:confirmation|approval|input|reply|response)|before i (?:proceed|continue|run|apply|patch|delete|deploy|update|make|modify|execute)[^.?!]{0,120}:)/i.test(sClosing);
 }
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser, makeAwakeController = awakeController }) {
+function creditWindows(rows, providerId) {
+  const windows = rows?.find(row => row.id === providerId)?.windows ?? [];
+  // Copilot reports separate allowances for other features alongside Coding.
+  return providerId === 'copilot' ? windows.filter(window => window.label === 'Coding') : windows;
+}
+
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser, makeAwakeController = awakeController, creditPollIntervalMs = 60_000 }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
@@ -107,7 +114,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     clearTimeout(oIdleTimer);
     oIdleTimer = setTimeout(() => {
       if (oClients.size) return;
-      if (isWorking()) {
+      if (isWorking() || drafts.some(isWaitingForCredits)) {
         scheduleShutdown(8000);
         return;
       }
@@ -120,6 +127,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   const oLocalPreviews = localPreviews({ workbenchPort: () => oServer.address().port,
     onChange: state => publish({ type: 'local-preview', state }, true) });
   let drafts = oConfig.drafts ?? [];
+  let nextCreditCheckAt = 0;
+  const isWaitingForCredits = draft => draft.waiting && !draft.error;
   const archived = new Set(oConfig.archived ?? []);
   const oDismissedInput = { ...(oConfig.dismissedInput ?? {}) };
   const hiddenProjects = new Set(oConfig.hiddenProjects ?? []);
@@ -160,11 +169,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   let oColdStartCompaction = resolveVendorCompaction(oConfig.coldStartCompaction);
   const oAwake = awakeSupported() ? makeAwakeController() : null;
   function conversationActive() {
-    return dispatching || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
+    return dispatching || drafts.some(isWaitingForCredits) || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
   }
   function applyAwakeMode() {
     if (!oAwake) return;
-    oAwake.setAwake(sAwakeMode === 'open' || (sAwakeMode === 'active' && conversationActive()));
+    oAwake.setAwake(!bClosing && (sAwakeMode === 'open' || (sAwakeMode === 'active' && conversationActive())));
   }
   applyAwakeMode();
   let mutation = Promise.resolve();
@@ -178,6 +187,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       let next;
       await updateConfig(home, config => { next = edit(config.drafts ?? [], config); config.drafts = next; });
       drafts = next;
+      applyAwakeMode();
       publish({ type: 'index' });
     });
   }
@@ -297,6 +307,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     const { images, files, queued, ...oRest } = oDraft;
     return {
       ...oRest,
+      ...(oDraft.waiting && { runAt: null }),
       ...(images?.length ? { imageCount: images.length } : {}),
       ...(files?.length ? { fileCount: files.length } : {}),
       ...(queued?.length ? { queued: queued.length, queuePreview: queued.map(oItem => ({ id: oItem.id, text: (oItem.prompt ?? oItem.task ?? '').split(/\r?\n/, 1)[0].slice(0, 200) })) } : {})
@@ -317,12 +328,17 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       chat.selection = selection;
     });
   }
+  function lastResponseAt(oChat) {
+    const turn = oChat.turns.findLast(turn => Number.isFinite(turn.responseAt === undefined ? turn.finishedAt : turn.responseAt));
+    return turn ? turn.responseAt ?? turn.finishedAt : oChat.legacyResponseAt;
+  }
   function summary(oChat) {
     return { id: oChat.id, project: oChat.session.workspace, title: oChat.title, updated: oChat.updated,
+      created: oChat.started, lastResponseAt: lastResponseAt(oChat) ?? null,
       selection: oChat.selection, archived: archived.has(oChat.id),
       busy: oChat.busy, runId: oChat.runId, babysit: oChat.babysit, status: oChat.otherOwner ? 'Running in another workbench' :
         oChat.busy ? (oChat.controller.signal.aborted ? 'Stopping' : 'Working') :
-        oChat.reconnect ? 'Waiting for connection' : drafts.some(d => d.waiting && d.id === oChat.id) ? 'Waiting for credits' :
+        oChat.reconnect ? 'Waiting for connection' : drafts.some(d => isWaitingForCredits(d) && d.id === oChat.id) ? 'Waiting for credits' :
         oChat.uncertain ? 'Needs input' : oChat.stopped ? 'Stopped' : oChat.error || oChat.meter?.status === 'failed' ? 'Failed' : oChat.needsInput ? 'Needs input' : 'Completed',
       retryAt: oChat.reconnect?.retryAt, queued: oChat.queue.length, steering: oChat.steer.length,
       steerPreview: oChat.steer.map(task => (typeof task === 'string' ? task : (task.prompt ?? task.content ?? '')).split(/\r?\n/, 1)[0].slice(0, 200)),
@@ -357,6 +373,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (sTurns.trim()) {
         oChat.turns = sTurns.trim().split('\n').map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
       }
+      if (!oChat.turns.length && aMessages.some(message => message.role === 'assistant')) oChat.legacyResponseAt = updated;
       const marker = await oSession.activeTurn();
       if (marker?.retryAt > Date.now()) { oChat.reconnect = marker; applyAwakeMode(); }
       else if (marker) {
@@ -434,6 +451,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         oLastTurn = { selection, bFixed: provider && selection.provider === registry.default.provider && selection.model === registry.default.model };
         oChat.activeSelection = selection;
         let paused = false;
+        let responseAt = null;
         oChat.live = [];
         oChat.error = '';
         oChat.uncertain = false;
@@ -572,6 +590,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             });
           });
           oChat.otherOwner = null;
+          if (!signal.aborted) responseAt = Date.now();
           oChat.needsInput = replyNeedsInput(reply);
           if (oChat.id in oDismissedInput) delete oDismissedInput[oChat.id];
         } catch (oError) {
@@ -586,14 +605,15 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             oChat.reconnect = await oChat.session.activeTurn();
             paused = true;
           } else if (oChat.uncertain) paused = true;
-          else if (!signal.aborted && oChat.babysit && /429|402|quota|usage.limit|credits exhausted/i.test(oError.message)) {
-            const account = (await usage(true)).find(row => row.id === selection.provider);
-            const empty = account?.windows.filter(w => w.remaining === 0) ?? [];
-            if (!signal.aborted && oChat.babysit && (empty.length || /quota|usage.limit|credits exhausted/i.test(oError.message))) {
-              const runAt = Math.max(Date.now() + (empty.length ? 1000 : 300000), ...empty.map(w => w.reset || Date.now() + 300000));
+          else if (!signal.aborted && oChat.babysit && /\b(?:429|402|quota|usage.limit|credits? exhausted)\b/i.test(oError.message)) {
+            const quotaError = /\b(?:402|quota|usage.limit|credits? exhausted)\b/i.test(oError.message);
+            // A plain 429 may be temporary throttling, not an exhausted subscription.
+            const exhausted = quotaError || creditWindows(await usage(true).catch(() => []), selection.provider)
+              .some(window => window.remaining === 0);
+            if (!signal.aborted && oChat.babysit && exhausted) {
               await editDrafts(rows => [...rows, { key: randomUUID(), project: oChat.session.workspace, id: oChat.id,
-                task: 'Continue the interrupted turn from the saved conversation.', ...selection, babysit: true, waiting: true, updated: Date.now(), runAt }]);
-              oChat.error = `Waiting for subscription credits · ${new Date(runAt).toLocaleString()}`;
+                task: 'Continue the interrupted turn from the saved conversation.', ...selection, babysit: true, waiting: true, updated: Date.now(), runAt: null }]);
+              oChat.error = 'Waiting for subscription credits · checking every minute';
               paused = true;
             }
           }
@@ -603,6 +623,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           const oRecorded = {
             ...oChat.currentTurn,
             finishedAt: oChat.updated,
+            responseAt,
             summary: sTurnSummary,
             summaries: aTurnSummaries,
             inputTokens: oTurnMeter?.inputTokens ?? null,
@@ -647,7 +668,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
 
 
-      if (!oChat.stopped && !oChat.otherOwner && !oChat.reconnect && !drafts.some(d => d.waiting && d.id === oChat.id)) {
+      if (!oChat.stopped && !oChat.otherOwner && !oChat.reconnect && !drafts.some(d => isWaitingForCredits(d) && d.id === oChat.id)) {
         const sKind = oChat.uncertain ? 'question' :
           (oChat.error || oChat.meter?.status === 'failed') ? 'error' :
           oChat.needsInput ? 'question' : 'complete';
@@ -1454,7 +1475,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     let aDraftFollowUps = [];
     function removeSentDraft(rows) {
       const row = rows.find(row => row.key === oBody.key);
-      if (!row || (oBody.runAt && (row.runAt !== oBody.runAt || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
+      if (!row || ((oBody.waiting || oBody.runAt) && (row.runAt !== oBody.runAt || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
       if (Array.isArray(row.queued) && row.queued.length) aDraftFollowUps = [...row.queued];
       return rows.filter(row => row.key !== oBody.key);
     }
@@ -1500,7 +1521,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         hiddenProjects.delete(sProject);
       });
     }
-    const bWaitingForCredits = !oBody.waiting && drafts.some(d => d.waiting && d.id === oChat.id);
+    const bWaitingForCredits = !oBody.waiting && drafts.some(d => isWaitingForCredits(d) && d.id === oChat.id);
     const bQueueWhileWaiting = bWaitingForCredits && Boolean(oBody.queue);
     await rememberSelection(oChat, selection);
     if (bWaitingForCredits && !bQueueWhileWaiting) {
@@ -1767,13 +1788,25 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           publish({ type: 'refresh', id: chat.id });
         }
       }
-      for (const draft of drafts.filter(d => d.runAt && d.runAt <= Date.now())) {
+      const now = Date.now();
+      const canDispatch = draft => {
         const chat = oChats.get(draft.id);
-        if (chat?.deleting || chat?.busy || chat?.uncertain || chat?.otherOwner || chat?.reconnect) continue;
-        if (draft.waiting) {
-          const account = (await usage()).find(row => row.id === draft.provider);
-          if (account?.windows.some(w => w.remaining === 0)) continue;
-        }
+        return !(chat?.deleting || chat?.busy || chat?.uncertain || chat?.otherOwner || chat?.reconnect);
+      };
+      const due = drafts.filter(draft => !draft.waiting && draft.runAt && draft.runAt <= now);
+      // Ignore advertised reset dates on both new and legacy Babysit drafts.
+      const waiting = now >= nextCreditCheckAt ? drafts.filter(draft => isWaitingForCredits(draft) && canDispatch(draft)) : [];
+      if (waiting.length) {
+        nextCreditCheckAt = now + creditPollIntervalMs;
+        const usageRows = await usage(true).catch(() => []);
+        waiting.forEach(draft => {
+          const windows = creditWindows(usageRows, draft.provider);
+          if (windows.length && windows.every(window => Number.isFinite(window.remaining) && window.remaining > 0)) due.push(draft);
+        });
+      }
+      for (const draft of due) {
+        if (bClosing) break;
+        if (!drafts.includes(draft) || !canDispatch(draft)) continue;
         try {
           const result = await action({ ...draft, action: 'send', queue: true });
           if (!result.id && !result.notice) throw new Error('This command requires interactive input.');
@@ -1814,6 +1847,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   heartbeat.unref();
   oUpdateTimer.unref();
   oServer.once('close', () => {
+    bClosing = true;
+    applyAwakeMode();
     void oLocalPreviews.close();
     oLan.close();
     clearInterval(timer);

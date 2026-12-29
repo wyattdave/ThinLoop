@@ -105,10 +105,11 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
     });
     return stdout;
   }
+  const hasOrigin = async () => (await git('remote')).trim().split(/\r?\n/).includes('origin');
   switch (action) {
     case 'source-control': {
-      const [current, refs, status] = await Promise.all([git('branch', '--show-current'),
-        git('for-each-ref', '--format=%(refname:short)', 'refs/heads'), git('status', '--porcelain=v1', '-z', '--', '.')]);
+      const [current, refs, status, origin] = await Promise.all([git('branch', '--show-current'),
+        git('for-each-ref', '--format=%(refname:short)', 'refs/heads'), git('status', '--porcelain=v1', '-z', '--', '.'), hasOrigin()]);
       const entries = status.split('\0').filter(Boolean);
       const files = [];
       while (entries.length) {
@@ -117,7 +118,7 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
         if (/[RC]/.test(entry.slice(0, 2))) entries.shift();
       }
       const conflicts = files.filter(o => oConflictCodes.has(o.status)).map(o => o.file);
-      return { current: current.trim(), branches: refs.trim().split('\n').filter(Boolean), files, conflicts };
+      return { current: current.trim(), branches: refs.trim().split('\n').filter(Boolean), files, conflicts, hasOrigin: origin };
     }
     case 'pull-requests': {
       const aRemotes = (await git('remote')).trim().split(/\r?\n/).filter(Boolean);
@@ -273,6 +274,17 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
         } catch { /* ignore unreadable or vanished untracked files */ }
       }
       return { added, edited, deleted, rowsAdded, rowsDeleted, available: true };
+    }
+    case 'push-main':
+    case 'pull-main': {
+      if ((await git('branch', '--show-current')).trim() !== 'main') throw new Error('Switch to local main before syncing with origin/main.');
+      if (!await hasOrigin()) throw new Error('Add a remote named origin to sync main.');
+      if (action === 'push-main') {
+        const result = await git('push', '--porcelain', '--no-follow-tags', 'origin', 'refs/heads/main:refs/heads/main');
+        return result.includes('[up to date]') ? 'origin/main is already up to date.' : 'Pushed main to origin/main.';
+      }
+      const result = await git('pull', '--ff-only', '--no-rebase', '--no-autostash', 'origin', 'refs/heads/main');
+      return result.includes('Already up to date.') ? 'Local main is already up to date.' : 'Pulled origin/main into main.';
     }
     case 'branch':
       if (!branch || !(await git('for-each-ref', '--format=%(refname:short)', 'refs/heads')).trimEnd().split('\n').includes(branch)) throw new Error('Choose a local branch.');

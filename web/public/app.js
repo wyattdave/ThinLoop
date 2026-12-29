@@ -1,6 +1,7 @@
 import { showTerminal } from '/terminal.js';
 import { usageMetricsView } from '/metrics.js';
 import { projectMatches, searchableProjectPicker } from '/project-picker.js';
+import { compareDraftRows, compareInboxRows, runningStatuses } from '/mailbox.js';
 const byId = s => document.getElementById(s);
 const sToken = location.hash.slice(1) || sessionStorage.getItem('thinloop.key');
 if (location.hash) {
@@ -102,6 +103,8 @@ function markChatSeen(oRow) {
   saveSeenCompleted();
 }
 const oNarrow = matchMedia('(max-width:950px)');
+const bMobileDevice = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+function usesMobileComposer() { return oNarrow.matches || bMobileDevice; }
 function isSplitView() { return !oNarrow.matches && preferences.splitView === true; }
 function usesConversationPanels() { return oNarrow.matches || isSplitView(); }
 const mobileTabs = [...byId('mobileConversationTabs').children];
@@ -805,6 +808,7 @@ function layout() {
   if (!oDetail?.busy) byId('activity').hidden = true;
   byId('canvas').classList.toggle('active', Boolean(sId));
   byId('canvas').classList.toggle('splitView', bSplit);
+  byId('task').enterKeyHint = usesMobileComposer() ? 'enter' : 'send';
   byId('task').placeholder = !sProject ? 'Choose a project folder to start…' :
     draftKey ? 'Edit draft · Ctrl+Enter to queue a follow-up prompt…' :
     oDetail?.status === 'Waiting for credits' ? 'Waiting for credits · Ctrl+Enter to queue next prompt…' :
@@ -2645,6 +2649,10 @@ function openDraftQueueDialog() {
   eQueued.focus();
 }
 byId('task').onkeydown = oEvent => {
+  if (usesMobileComposer() && oEvent.key === 'Enter' && !oEvent.ctrlKey) {
+    if (!oEvent.isComposing) closePicker();
+    return; // The textarea inserts a newline using the native keyboard behavior.
+  }
   if (interceptKeys(oEvent)) return;
   if (browsePromptHistory(oEvent)) return;
   if (oEvent.key === 'Enter' && !oEvent.shiftKey && !oEvent.isComposing) {
@@ -3084,6 +3092,11 @@ function mailbox(folder) {
   if (changed) queueSearch();
   else renderMailbox(folder);
 }
+async function completeMailboxChat(row) {
+  await api('mark-complete', { id: row.id });
+  markChatSeen({ ...row, status: 'Completed' });
+  await index();
+}
 function renderMailbox(folder) {
   layoutSidebar();
   const list = byId('mailRows');
@@ -3096,26 +3109,28 @@ function renderMailbox(folder) {
     oState.chats.filter(o => matchesSidebarProject(o) &&
       (folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project)) &&
       (!bUnreadOnly || isUnseenCompleted(o)));
-  // Pinned conversations stay above the rest; each group keeps its recency order.
-  rows.sort((a, b) => (Number(aPins.has(b.id ?? b.key)) - Number(aPins.has(a.id ?? a.key))) ||
-    (b.updated || b.created || 0) - (a.updated || a.created || 0));
-  list.setAttribute('aria-label', folder);
   const isArchive = folder === 'Archive';
+  rows.sort(isDraft ? compareDraftRows : isArchive ? (a, b) =>
+    Number(aPins.has(b.id)) - Number(aPins.has(a.id)) || b.updated - a.updated :
+    (a, b) => compareInboxRows(a, b, aPins, isUnseenCompleted));
+  list.setAttribute('aria-label', folder);
   list.replaceChildren(...rows.map(row => {
     const sender = projectName(row.project);
     const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
-    const status = isDraft ? row.error || (row.runAt ? '◷ Scheduled' : '✎ Draft') :
+    const status = isDraft ? row.error || (row.waiting ? 'Waiting for credits' : row.runAt ? '◷ Scheduled' : '✎ Draft') :
       ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
     // Status colour flags: live turns and scheduled drafts highlight blue, plain drafts green, failures red.
-    const flag = isDraft ? (row.error ? 'failed' : row.runAt ? 'scheduled' : 'draft') : statusFlag(row);
+    const isPinned = !isDraft && !isArchive && aPins.has(row.id);
+    const isCompact = isArchive || isPinned;
+    const flag = isDraft ? (row.error ? 'failed' : row.waiting ? 'waiting' : row.runAt ? 'scheduled' : 'draft') : statusFlag(row);
     const main = isDraft ? draftButton(row) : chatButton(row);
     if (!isDraft) main.className = 'mailMain';
     const item = element('div');
-    item.className = `mailRow${flag ? ` ${flag}` : ''}${isArchive ? ' archived' : ''}`;
-    item.title = `${row.project}\n${subject}\n${status}`;
+    item.className = `mailRow${flag ? ` ${flag}` : ''}${isCompact ? ' compact' : ''}`;
+    item.title = `${row.project}\n${subject}${isPinned ? '' : `\n${status}`}`;
     item.setAttribute('aria-current', String(isDraft ? draftKey === row.key : sId === row.id));
     const avatar = projectAvatar(row.project);
-    const date = new Date(isDraft ? row.created ?? row.updated : row.updated);
+    const date = new Date(isDraft ? row.updated : isArchive ? row.updated : row.lastResponseAt ?? row.created);
     const time = element('time');
     time.className = 'mailCreated';
     if (Number.isFinite(+date)) {
@@ -3125,7 +3140,8 @@ function renderMailbox(folder) {
         date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
     }
     const eMainTarget = isDraft ? main.querySelector('.mailMain') : main;
-    if (isArchive) {
+    if (isPinned) main.setAttribute('aria-label', `${sender}: ${subject} · ${status}`);
+    if (isCompact) {
       const eSender = element('strong');
       eSender.className = 'mailSender';
       const eSenderName = element('span', sender);
@@ -3148,9 +3164,7 @@ function renderMailbox(folder) {
         const markDone = async oEvent => {
           oEvent.preventDefault();
           oEvent.stopPropagation();
-          await api('mark-complete', { id: row.id });
-          markChatSeen({ ...row, status: 'Completed' });
-          await index();
+          await completeMailboxChat(row);
         };
         eDone.addEventListener('click', oEvent => { markDone(oEvent).catch(oError => showError(oError.message)); });
         eDone.addEventListener('keydown', oEvent => {
@@ -3194,6 +3208,13 @@ function renderMailbox(folder) {
           notice(aPins.has(row.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
         });
         actions.append(action, pin);
+        if (isPinned && row.status === 'Needs input') {
+          const done = button('✓', () => completeMailboxChat(row));
+          done.className = 'mailAction markCompleteBtn';
+          done.title = 'Mark conversation as complete';
+          done.setAttribute('aria-label', done.title);
+          actions.append(done);
+        }
       }
       item.append(actions);
     }
@@ -4673,6 +4694,42 @@ async function openDiff(file) {
   byId('canvas').hidden = true;
   if (oNarrow.matches) closePanel();
 }
+function gitMainControls(project, data, panelVersion, branch) {
+  const reason = !data.hasOrigin ? 'Add a remote named origin to sync main.' : data.current !== 'main' ?
+    'Switch to local main to sync with origin/main.' : '';
+  const controls = element('div');
+  controls.className = 'gitMainControls';
+  const status = element('small', reason || 'origin/main · Fast-forward pulls only');
+  status.setAttribute('role', 'status');
+  controls.append(status);
+  const pull = button('Pull from main', () => syncMain(false));
+  const push = button('Push to main', () => {
+    const confirm = button('Push to main', async () => {
+      closeDialog();
+      await syncMain(true);
+    });
+    dialog('Push to origin/main?', element('p', `Publish the local main commits in ${projectName(project)} to origin/main?`),
+      button('Cancel', closeDialog), confirm);
+  });
+  controls.append(pull, push);
+  function setDisabled(disabled) { pull.disabled = push.disabled = disabled; }
+  setDisabled(Boolean(reason));
+  async function syncMain(pushing) {
+    setDisabled(true);
+    branch.disabled = true;
+    status.textContent = pushing ? 'Pushing to origin/main…' : 'Pulling from origin/main…';
+    try {
+      notice(await api(pushing ? 'push-main' : 'pull-main', { project, id: '' }));
+      if (panelVersion === iPanelVersion && project === sProject && !byId('panel').hidden) await showPanel('Git', true);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      setDisabled(false);
+      branch.disabled = false;
+    }
+  }
+  return controls;
+}
 async function showPanel(sName, refresh = false) {
   if (!refresh) closeDialog();
   const bOpening = byId('panel').hidden;
@@ -4772,7 +4829,7 @@ async function showPanel(sName, refresh = false) {
       const message = element('textarea');
       message.rows = 5; message.placeholder = 'Commit message'; message.value = commitMessages.get(project) || '';
       message.oninput = () => commitMessages.set(project, message.value);
-      eBody.append(field('Current branch', branch), field('Commit message', message),
+      eBody.append(field('Current branch', branch), gitMainControls(project, oData, iVersion, branch), field('Commit message', message),
         button('Commit staged changes', async () => { notice(await api('commit', { message: message.value })); commitMessages.delete(project); await showPanel('Git'); }),
         button('↻ Refresh', () => showPanel('Git')));
       const aConflicts = oData.conflicts ?? [];
@@ -5013,7 +5070,7 @@ setInterval(() => refreshUsage().catch(() => {}), 60000);
 // Sidebar status flag shared by the mailbox rows and the project tree: live and
 // needs-input conversations are blue, waiting for credit reset is orange, failures are red.
 function statusFlag(oRow) {
-  return ['Working', 'Stopping', 'Running in another workbench'].includes(oRow.status) ? 'running' :
+  return runningStatuses.includes(oRow.status) ? 'running' :
     oRow.status === 'Waiting for credits' ? 'waiting' :
     oRow.status === 'Needs input' ? 'attention' :
     oRow.status === 'Failed' ? 'failed' :

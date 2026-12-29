@@ -29,6 +29,43 @@ test('source control stages a literal filename and switches existing local branc
   await assert.rejects(call('branch', { branch: 'unknown' }), /local branch/);
 });
 
+test('main sync pushes and fast-forwards only main, rejecting divergent or wrong branches', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'thinloop-main-sync-'));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  const origin = path.join(root, 'origin.git');
+  const local = path.join(root, 'local');
+  const contributor = path.join(root, 'contributor');
+  git(root, 'init', '--bare', '-b', 'main', origin);
+  git(root, 'init', '-b', 'main', local);
+  const commit = (cwd, message) => git(cwd, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '-m', message);
+  const call = action => workspaceAction(local, { action });
+  commit(local, 'Initial commit');
+  await assert.rejects(call('push-main'), /remote named origin/);
+  git(local, 'remote', 'add', 'origin', origin);
+  assert.equal((await call('source-control')).hasOrigin, true);
+  await call('push-main');
+  assert.equal(git(origin, 'rev-parse', 'main'), git(local, 'rev-parse', 'main'));
+  git(root, 'clone', origin, contributor);
+  commit(contributor, 'Remote change');
+  git(contributor, 'push', 'origin', 'main');
+  await call('pull-main');
+  assert.equal(git(local, 'rev-parse', 'main'), git(contributor, 'rev-parse', 'main'));
+  git(local, 'switch', '-c', 'feature');
+  await assert.rejects(call('pull-main'), /Switch to local main/);
+  await assert.rejects(call('push-main'), /Switch to local main/);
+  git(local, 'switch', 'main');
+  commit(local, 'Local change');
+  const localHead = git(local, 'rev-parse', 'main');
+  commit(contributor, 'Another remote change');
+  git(contributor, 'push', 'origin', 'main');
+  await assert.rejects(call('pull-main'), /fast-forward/i);
+  await assert.rejects(call('push-main'), /rejected/i);
+  assert.equal(git(local, 'rev-parse', 'main'), localHead);
+  assert.equal(git(origin, 'rev-parse', 'main'), git(contributor, 'rev-parse', 'main'));
+});
+
 test('open in editor and open folder validate the chosen path', async t => {
   const temp = await mkdtemp(path.join(tmpdir(), 'thinloop-open-'));
   t.after(() => rm(temp, { recursive: true, force: true }));
@@ -60,7 +97,7 @@ test('scheduled draft survives restart and resumes the same transcript once afte
   const home = await mkdtemp(path.join(tmpdir(), 'thinloop-schedule-'));
   let calls = 0;
   let exhausted = true;
-  const options = { home, cwd: home, port: 0, model: 'fixture',
+  const options = { home, cwd: home, port: 0, model: 'fixture', creditPollIntervalMs: 100,
     usage: async () => [{ id: 'openai-responses', windows: [{ remaining: exhausted ? 0 : 100, reset: Date.now() + 500 }] }],
     provider: { async *stream({ messages }) {
       calls++;
@@ -169,13 +206,18 @@ test('source control detects merge conflicts, lists unfetched PRs from remote, a
   assert.deepEqual(oStatus.conflicts, ['app.txt']);
 });
 
-test('prompts can be queued while waiting for credits and onto drafts/scheduled drafts', async t => {
+test('Babysit polls past unavailable or exhausted usage, resumes before the predicted reset, then drains queued prompts', { timeout: 20_000 }, async t => {
   const home = await mkdtemp(path.join(tmpdir(), 'thinloop-queue-wait-'));
   let calls = 0;
-  let exhausted = true;
+  let remaining;
+  let usageChecks = 0;
   const seen = [];
   const options = { home, cwd: home, port: 0, model: 'fixture',
-    usage: async () => [{ id: 'openai-responses', windows: [{ remaining: exhausted ? 0 : 100, reset: Date.now() + 400 }] }],
+    creditPollIntervalMs: 100,
+    usage: async fresh => {
+      if (fresh) usageChecks++;
+      return [{ id: 'openai-responses', windows: remaining == null ? [] : [{ remaining, reset: Date.now() + 86_400_000 }] }];
+    },
     provider: { async *stream({ messages }) {
       calls++;
       const lastUser = [...messages].reverse().find(m => m.role === 'user')?.content ?? '';
@@ -208,9 +250,15 @@ test('prompts can be queued while waiting for credits and onto drafts/scheduled 
   const queued = await call('send', { id: started.id, task: 'Queued after credits', queue: true });
   assert.equal(queued.status, 'Waiting for credits');
   assert.equal(queued.queued, 1);
+  assert.equal(queued.lastResponseAt, null);
   assert.equal(calls, 1, 'queueing while waiting for credits must not start drain early');
 
-  exhausted = false;
+  while (usageChecks < 1) await delay(50);
+  assert.equal(calls, 1, 'unavailable usage must not restart the turn');
+  remaining = 0;
+  while (usageChecks < 2) await delay(50);
+  assert.equal(calls, 1, 'exhausted credits must not restart the turn');
+  remaining = 100;
   for (let i = 0; i < 60; i++) {
     const det = await call('detail', { id: started.id });
     if (!det.busy && det.status === 'Completed' && calls >= 3) break;
@@ -219,6 +267,7 @@ test('prompts can be queued while waiting for credits and onto drafts/scheduled 
   assert.equal(calls, 3);
   assert.match(seen[1], /Initial prompt/);
   assert.match(seen[2], /Queued after credits/);
+  assert.ok((await call('detail', { id: started.id })).lastResponseAt >= started.created);
 
   // 2) Queueing follow-up prompts onto a draft/scheduled draft dispatches them in order when the draft runs.
   const draft = await call('draft', { task: 'Draft first step', runAt: Date.now() + 60_000 });

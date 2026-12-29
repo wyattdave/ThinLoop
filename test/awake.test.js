@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -47,6 +48,24 @@ test('awake controller clears a dead helper so the next request can spawn one', 
   assert.equal(oAwake.isAwake(), true);
 });
 
+test('keep-awake requests system idle prevention only, and ignores exits from an old helper', () => {
+  const children = [];
+  const awake = awakeController({ spawnAwake: script => {
+    assert.match(script, /SetThreadExecutionState\(2147483649\)/); // ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+    const child = new EventEmitter();
+    child.kill = () => {};
+    children.push(child);
+    return child;
+  } });
+  awake.setAwake(true);
+  awake.setAwake(false);
+  awake.setAwake(true);
+  children[0].emit('exit');
+  assert.equal(awake.isAwake(), true);
+  children[1].emit('exit');
+  assert.equal(awake.isAwake(), false);
+});
+
 test('awake mode setting persists, validates, and drives keep-awake with conversation activity', async t => {
   const sTemp = await mkdtemp(path.join(os.tmpdir(), 'thinloop-awake-'));
   t.after(() => rm(sTemp, { recursive: true, force: true, maxRetries: 5 }));
@@ -55,10 +74,13 @@ test('awake mode setting persists, validates, and drives keep-awake with convers
   await mkdir(sProject, { recursive: true });
 
   const aStates = [];
-  let bStreaming = false;
+  let entered, finish;
+  const prepareTurn = () => new Promise(resolve => { entered = resolve; });
   const provider = { async *stream() {
-    bStreaming = true;
-    await delay(300);
+    await new Promise(resolve => {
+      finish = resolve;
+      entered();
+    });
     yield { textDelta: 'done' };
   } };
   const oAwake = fakeAwakeController();
@@ -80,9 +102,10 @@ test('awake mode setting persists, validates, and drives keep-awake with convers
   const oState = await call('state');
   assert.equal(oState.awakeMode, 'normal');
   assert.deepEqual(oState.awakeSupported, awakeSupported());
+  const firstStream = prepareTurn();
   const { id } = await call('send', { task: 'first' });
-  await delay(120);
-  assert.equal(bStreaming, true);
+  await firstStream;
+  finish();
   assert.equal(oAwake.isAwake(), false, 'normal mode must not keep the computer awake');
   await untilIdle(call, id);
 
@@ -93,8 +116,10 @@ test('awake mode setting persists, validates, and drives keep-awake with convers
   // Active mode: awake while a conversation is running, released when idle.
   assert.equal((await call('awake-mode', { mode: 'active' })).awakeMode, 'active');
   assert.equal(oAwake.isAwake(), false, 'active mode stays asleep when no conversation is running');
+  const secondStream = prepareTurn();
   const oTurn = await call('send', { task: 'second' });
-  await delay(120);
+  await secondStream;
+  finish();
   assert.equal(oAwake.isAwake(), true, 'active mode keeps the computer awake while a turn is streaming');
   await untilIdle(call, oTurn.id);
   assert.equal(oAwake.isAwake(), false, 'awake is released once the conversation goes idle');
