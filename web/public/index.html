@@ -21,12 +21,6 @@
       <button id="unreadFilter" type="button" aria-pressed="false" aria-label="Filter by unread" title="Filter by unread"><span aria-hidden="true">●</span><span class="menuLabel">Unread</span></button>
     </div>
   </nav>
-  <div id="mobileTools" hidden>
-    <button type="button" id="mobileCamera" hidden title="Scan a ThinLoop pairing QR" aria-label="Scan pairing QR"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M2 4.5h3l1-2h4l1 2h3v8H2z"/><circle cx="8" cy="8.5" r="2.4"/></svg><span class="menuLabel">Pair</span></button>
-    <button type="button" id="mobileInstall" hidden>Install</button>
-    <p id="mobileSyncStatus" role="status" hidden></p>
-    <a id="mobileRepair" href="/mobile/pair" hidden>Pair again</a>
-  </div>
   <div id="searchBox" role="search">
     <input id="searchInput" type="search" placeholder="Filter conversations…" aria-label="Search conversations by prompt text">
     <div id="searchProject"></div>
@@ -44,7 +38,6 @@
     <button id="shutdown" hidden title="Shut down Thinloop" aria-label="Shut down Thinloop">⏻</button></div>
 </aside>
 <main>
-  <p id="mobileComposeStatus" role="status" hidden></p>
   <p id="connectionStatus" role="status" hidden></p>
   <header>
     <button id="openMenu" class="iconButton mobileOnly" type="button" aria-label="Back to conversations" title="Back to conversations">←</button>
@@ -144,14 +137,6 @@
 <dialog id="usageMetricsDialog" aria-labelledby="usageMetricsTitle">
   <header class="panelTitle metrics-heading"><div><span class="metrics-kicker">WORKBENCH / PROVIDERS</span><h2 id="usageMetricsTitle">Usage metrics</h2></div><button id="closeUsageMetrics" aria-label="Close usage metrics" autofocus>×</button></header>
   <div id="usageMetricsBody"></div>
-</dialog>
-<dialog id="mobileInstallDialog" aria-labelledby="mobileInstallTitle" aria-describedby="mobileInstallHelp">
-  <h2 id="mobileInstallTitle">Install ThinLoop</h2>
-  <p id="mobileInstallHelp"></p>
-  <form method="dialog" class="mobileInstallActions">
-    <button type="submit">Not now</button>
-    <button type="button" id="confirmMobileInstall" hidden>Install app</button>
-  </form>
 </dialog>
 <dialog id="dialog" aria-labelledby="dialogTitle"><div class="panelTitle"><h2 id="dialogTitle"></h2><button id="closeDialog" aria-label="Close dialog">×</button></div><div id="dialogBody"></div></dialog>
 <div id="notice" role="status" hidden></div>

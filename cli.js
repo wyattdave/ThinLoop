@@ -2,7 +2,6 @@
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createSession, resumeSession } from './core/session.js';
 import { runTurn } from './core/loop.js';
@@ -27,8 +26,6 @@ async function main() {
     desktop: { type: 'boolean' },
     workbench: { type: 'boolean' },
     lan: { type: 'boolean' },
-    'lan-cert': { type: 'string' },
-    'lan-key': { type: 'string' },
     'stop-when-closed': { type: 'boolean' },
     yes: { type: 'boolean' },
     prompt: { type: 'string', short: 'p' },
@@ -42,7 +39,6 @@ async function main() {
   } });
   if (values.help) {
     console.log('thinloop web --lan  # enable private Wi-Fi pairing for this run');
-    console.log('thinloop web --lan --lan-cert CERT.pem --lan-key KEY.pem  # trusted HTTPS for the mobile PWA');
     console.log(`thinloop [web] [--provider openai-responses|copilot|opencode-go] [--model MODEL] [--browser=chrome|edge] [--no-open] [--stop-when-closed]\nthinloop shortcut|startmenu [remove] [--browser=chrome|edge] [--desktop]\nthinloop setup-gitbash\nthinloop uninstall [--yes]\nthinloop [--provider compatible --api-base URL --api-key-env NAME] [-p TASK] [-c | --resume ID] [--effort low|medium|high|xhigh|max]\nthinloop login\nthinloop trust|untrust [folder]\nthinloop export [file.json] [--project DIR] [--no-archived]\nthinloop import <file.json|.jsonl> [--project DIR] [--on-conflict skip|duplicate]\nthinloop skills\n${sHelp}`);
     return;
   }
@@ -160,9 +156,6 @@ async function main() {
   const registry = providerRegistry(values);
   let selection = registry.default;
   if (sAction === 'web') {
-    const certPath = values['lan-cert'], keyPath = values['lan-key'];
-    if (Boolean(certPath) !== Boolean(keyPath)) throw new Error('Provide both --lan-cert and --lan-key for HTTPS.');
-    const lanTls = certPath && { cert: await readFile(certPath), key: await readFile(keyPath) };
     const { startWeb } = await import('./web/server.js');
     const { browserOverride, preferredBrowser, openAppWindow, launchWorkbench } = await import('./web/launch.js');
     const browser = values['no-open'] ? undefined : await preferredBrowser(browserOverride(values.browser));
@@ -178,7 +171,7 @@ async function main() {
     const bShortcut = !values['no-open'] && (values.workbench || values['stop-when-closed']);
     const start = async () => {
       const workbench = await startWeb({ registry, prices: oPrices, model: selection.model,
-        stopWhenClosed: !bShortcut && values['stop-when-closed'], lan: values.lan, lanTls, restart });
+        stopWhenClosed: !bShortcut && values['stop-when-closed'], lan: values.lan, restart });
       const shutdown = signal => {
         const status = signal === 'SIGINT' ? 130 : 143;
         void workbench.shutdown().finally(() => process.exit(status));

@@ -116,6 +116,19 @@ dialog{width:clamp(360px,50vw,94vw);max-height:84vh;background:var(--bg);color:v
 .card{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px;display:grid;gap:12px}
 .card h2{margin:0;font-size:17px}.card h3{margin:0;font-size:14px}
 .card p{margin:0;color:var(--muted);font-size:13px}
+.settingsCard{border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.settingsCard>summary{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;cursor:pointer;list-style:none;border-radius:inherit}
+.settingsCard>summary::-webkit-details-marker{display:none}
+.settingsCard>summary:hover{background:var(--rail)}
+.settingsCard>summary::after{content:'';width:7px;height:7px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin-right:4px}
+.settingsCard[open]>summary::after{transform:rotate(225deg)}
+.settingsCard>summary h2{margin:0;font-size:16px}
+.settingsCard>.card{border:0;background:none;padding-top:4px}
+article[data-type=user] .message,.splitPromptBody{user-select:text;cursor:text}
+article[data-type=user]>.editPrompt{float:right;margin-inline-start:8px}
+.splitPromptHead>.editPrompt{margin-inline-start:auto}
+.editPromptInput{width:100%;resize:vertical}
+button.splitPromptTag{padding:2px 0;border:0;background:none;font:inherit;font-weight:650;letter-spacing:.06em;color:var(--info)}
 .row,.chips{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .row button,.card>label.check{border:1px solid var(--line);border-radius:5px;font-size:13px}
 .chips button{border:1px solid var(--line);border-radius:16px;font-size:12px;padding:4px 12px}
@@ -915,25 +928,8 @@ article[data-type=error] strong{color:inherit}
   #canvas.mobileConversation.active #meter {flex:none;padding:0}
 }
 
-/* The /mobile workbench reuses the same rails and responsive composer. */
-#mobileTools{padding:4px 10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-#mobileTools button{display:inline-flex;align-items:center;gap:5px}
-#mobileSyncStatus,#mobileComposeStatus{color:var(--muted);font-size:12px;margin:0}
-#mobileSyncStatus{flex-basis:100%}
-#mobileComposeStatus{padding:6px 12px;border-bottom:1px solid var(--line)}
-#mobileRepair{font-size:12px}
-.mobileCamera{display:block;width:100%;max-height:48dvh;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:var(--rail)}
-.mobilePairingOptions,.mobileInstallActions{display:flex;flex-wrap:wrap;gap:8px}
-.mobilePairingOptions button{background:var(--rail);border:1px solid var(--line)}
-.mobilePairingOptions button:hover:not(:disabled){border-color:var(--accent)}
 .mobilePairingDetails{display:grid;gap:10px;justify-items:start}
 .mobilePairingDetails p{margin:0;color:var(--muted)}
 .mobilePairingDetails small{color:var(--muted)}
 .mobilePairingDetails .field{width:100%;min-width:0}
 .mobilePairingQr{display:block;max-width:100%;height:auto;border-radius:8px}
-#mobileInstallDialog{width:min(400px,calc(100vw - 24px));padding:20px}
-#mobileInstallHelp{color:var(--muted);line-height:1.5}
-.mobileInstallActions{justify-content:flex-end}
-#confirmMobileInstall{background:var(--accent);color:var(--rail)}
-.mobileOutboxRow{flex-wrap:wrap}
-.mobileOutboxRow small{flex-basis:100%;color:var(--danger)}

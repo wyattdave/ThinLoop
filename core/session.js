@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { createServer } from 'node:net';
@@ -27,6 +27,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
   const sTranscript = path.join(sDirectory, 'transcript.json');
   const sModelContext = path.join(sDirectory, 'compacted-context.json');
   const sCheckpoint = path.join(sDirectory, 'undo.json');
+  const sContextCheckpoint = path.join(sDirectory, 'undo-context.json');
   const sActive = path.join(sDirectory, 'active-turn.json');
   // Cache parsed transcript keyed by file stat stamp so external edits to
   // transcript.json are always picked up immediately while repeated reads
@@ -104,6 +105,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
     }),
     turn: fn => exclusive(async () => {
       await save(await read(), sCheckpoint);
+      await rm(sContextCheckpoint, { force: true });
       await rm(sActive, { force: true });
       return fn();
     }),
@@ -163,6 +165,10 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
         }
       } else {
         await save(messages, sCheckpoint);
+        await copyFile(sModelContext, sContextCheckpoint).catch(async error => {
+          if (error.code !== 'ENOENT') throw error;
+          await rm(sContextCheckpoint, { force: true });
+        });
         marker = { id: randomUUID(), startLength: messages.length, task };
         await save(marker, sActive);
       }
@@ -202,6 +208,8 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
         if (oError.code === 'ENOENT') throw new Error('No turn checkpoint is available.');
         throw oError;
       }
+      try { await rename(sContextCheckpoint, sModelContext); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
       await rm(sActive, { force: true });
     }),
     recordMeter: oMeter => appendFile(path.join(sDirectory, 'meters.jsonl'), `${JSON.stringify(oMeter)}\n`),

@@ -1,6 +1,7 @@
 import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 
 export const harnessHome = path.join(homedir(), '.myharness');
@@ -38,7 +39,14 @@ export async function updateConfig(sHome, update) {
     const oConfig = await readConfig(sHome);
     update(oConfig);
     await writeFile(sTemp, JSON.stringify(oConfig, null, 2));
-    await rename(sTemp, path.join(sHome, 'config.json'));
+    // On Windows an overlapping read can briefly deny replacement of config.json.
+    for (let attempt = 0; ; attempt++) {
+      try { await rename(sTemp, path.join(sHome, 'config.json')); break; }
+      catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 4) throw error;
+        await delay(20 * (attempt + 1));
+      }
+    }
   } finally {
     await oLock.close();
     await rm(sLock);

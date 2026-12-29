@@ -165,6 +165,24 @@ test('model context survives reopening and appending but does not mask transcrip
   assert.deepEqual(await oReloaded.readModelContext(), aOriginal);
 });
 
+test('undoing a stopped workbench turn restores the previous compacted prefix', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-compact-edit-'));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }));
+  const session = await createSession(home, home);
+  await session.append([{ role: 'user', content: 'Earlier prompt' }, { role: 'assistant', content: 'Earlier reply' }]);
+  const original = await session.read();
+  const compacted = [original[0], { role: 'user', content: '<compacted_history>Previous prefix</compacted_history>' }];
+  await session.saveModelContext(original, compacted);
+  await session.workbenchTurn({ task: 'Mistake' }, null, async () => {
+    await session.append([{ role: 'user', content: 'Mistake' }, { role: 'assistant', content: 'Stopped by user.' }]);
+    await session.saveModelContext(await session.read(), [{ role: 'user', content: 'A different compacted prefix' }]);
+  });
+  await session.undo();
+  const replacement = { role: 'user', content: 'Correction' };
+  await session.append([replacement]);
+  assert.deepEqual(await session.readModelContext(), [...compacted, replacement]);
+});
+
 test('web server persists per-vendor cold-start compaction setting and runs compaction once when quota is low', async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-compact-web-'));
   let iStreamCalls = 0;

@@ -187,3 +187,30 @@ test('model visibility migrates once per provider and follows the workbench acro
   assert.notEqual(Number(new URL(workbench.url).port), oldPort);
   assert.deepEqual((await call('state')).hiddenModels, saved);
 });
+
+test('browser preferences migrate without overwriting saved choices and survive restarts', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-preferences-'));
+  const options = { home, cwd: home, port: 0, updateStatus: async () => null };
+  let workbench = await startWeb(options);
+  t.after(async () => { await workbench.shutdown(); await rm(home, { recursive: true, force: true, maxRetries: 5 }); });
+  const call = async (action, fields = {}) => {
+    const response = await fetch(new URL('/api', workbench.url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...fields }) });
+    const result = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(result));
+    return result;
+  };
+  await call('preferences', { mode: 'update', preferences: { theme: 'dark', splitView: true } });
+  await call('preferences', { mode: 'import', preferences: { theme: 'light', center: true, 'width.sidebar': 320,
+    picker: { provider: 'copilot', models: { copilot: ['custom'] }, selected: { copilot: 'custom' }, hidden: ['ignored'] },
+    unknown: 'ignored' } });
+  const expected = { theme: 'dark', splitView: true, center: true, 'width.sidebar': 320,
+    picker: { provider: 'copilot', models: { copilot: ['custom'] }, selected: { copilot: 'custom' }, effort: {} } };
+  assert.deepEqual(JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8')).preferences, expected);
+  assert.deepEqual((await call('state')).preferences, expected);
+  const oldPort = new URL(workbench.url).port;
+  await workbench.shutdown();
+  workbench = await startWeb({ ...options, port: oldPort === '4321' ? 4322 : 4321 });
+  assert.notEqual(new URL(workbench.url).port, oldPort);
+  assert.deepEqual((await call('state')).preferences, expected);
+});

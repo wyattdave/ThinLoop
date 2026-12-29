@@ -75,8 +75,14 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
     ]
   }));
   const opened = [];
+  const provider = { async *stream({ messages, signal }) {
+    if (messages.at(-1).content === 'Mistaken prompt') {
+      yield { textDelta: 'Partial text before stop' };
+      await delay(30000, null, { signal });
+    } else yield { textDelta: 'Revised answer' };
+  } };
   const sProfile = path.join(home, 'browser-profile');
-  const { url, shutdown } = await startWeb({ home, cwd: project, port: 0, updateStatus: async () => null,
+  const { url, shutdown } = await startWeb({ home, cwd: project, port: 0, provider, updateStatus: async () => null,
     openPreviewBrowser: url => opened.push(url), makeAwakeController: () => fakeAwakeController() });
   let oChild;
   let oSocket;
@@ -263,9 +269,12 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await evalJs(`document.getElementById('closeDialog').click()`);
   const modelPrefs = async () => JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8')).hiddenModels;
   assert.deepEqual(await modelPrefs(), { 'openai-responses': ['legacy-model'] });
-  assert.equal(await evalJs(`Object.hasOwn(JSON.parse(localStorage.getItem('thinloop.picker')), 'hidden')`), false);
+  assert.equal(await evalJs(`localStorage.getItem('thinloop.picker')`), null);
   const modelCheckbox = 'document.querySelector("#modelChoices input")';
   await evalJs(`document.getElementById('settings').click()`);
+  assert.equal(await evalJs(`document.querySelectorAll('#settingsInner .settingsCard[open]').length`), 0);
+  await evalJs(`document.querySelector('#modelChoices').closest('details').querySelector('summary').click()`);
+  assert.equal(await evalJs(`document.querySelector('#modelChoices').closest('details').open`), true);
   const modelId = await evalJs(`${modelCheckbox}.dataset.model`);
   await evalJs(`${modelCheckbox}.click()`);
   for (let i = 0; i < 40; i++) {
@@ -301,18 +310,19 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.equal(await evalJs(`document.querySelector('.metrics-totals dd').textContent`), '2');
   await evalJs(`document.getElementById('closeUsageMetrics').click()`);
   await evalJs(`document.getElementById('back').click()`);
+  await evalJs(`[...document.querySelectorAll('#settingsInner summary')].find(summary => summary.textContent === 'Power').click()`);
   const awakeCard = async () => evalJs(`(() => {
-    const power = [...document.querySelectorAll('#settingsInner .card')].find(c => c.querySelector('h2')?.textContent === 'Power');
+    const power = [...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power');
     const sel = power?.querySelector('select');
     return sel ? { value: sel.value, options: [...sel.options].map(o => o.value) } : null;
   })()`);
   const power = await awakeCard();
   assert.deepEqual(power, { value: 'normal', options: ['normal', 'active', 'open'] }, 'Power card should expose the three keep-awake modes with normal as default');
-  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .card')].find(c => c.querySelector('h2')?.textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'open'; sel.onchange(new Event('change')); })()`);
+  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'open'; sel.onchange(new Event('change')); })()`);
   const awakeConfig = async () => JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8').catch(() => '{}'));
   for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'open') break; await delay(50); }
   assert.equal((await awakeConfig()).awakeMode, 'open', 'Choosing a keep-awake mode should persist to config.json');
-  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .card')].find(c => c.querySelector('h2')?.textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'normal'; sel.onchange(new Event('change')); })()`);
+  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'normal'; sel.onchange(new Event('change')); })()`);
   for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'normal') break; await delay(50); }
   const oToggle = await evalJs(`(() => {
     const eUnread = document.getElementById('unreadFilter');
@@ -395,7 +405,12 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await evalJs(`document.getElementById('task').value = ''; document.getElementById('mobilePromptsTab').click()`);
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('#splitLeft .splitPromptBody')].map(node => node.textContent)`),
     mobilePrompts);
-  await evalJs(`document.querySelector('#splitFollowList .splitCard').click()`);
+  const promptText = 'document.querySelector("#splitFollowList .splitPromptBody")';
+  assert.equal(await evalJs(`getComputedStyle(${promptText}).userSelect`), 'text');
+  await evalJs(`getSelection().selectAllChildren(${promptText}); ${promptText}.click()`);
+  assert.equal(await evalJs(`getSelection().toString()`), mobilePrompts[1]);
+  assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Prompts');
+  await evalJs(`getSelection().removeAllRanges(); document.querySelector('#splitFollowList .splitPromptTag').click()`);
   assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Responses');
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('.mobileResponse .message')].map(node => node.textContent)`),
     mobileResponses);
@@ -423,6 +438,33 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.equal(await visible('#mobileConversationTabs'), false);
   assert.equal(await visible('#composer'), true);
   assert.deepEqual(aErrors, [], 'Mobile navigation should not cause browser errors');
+  await cdp('Emulation.clearDeviceMetricsOverride');
+  const localCall = async (action, fields) => {
+    const response = await fetch(new URL('/api', url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project, ...fields }) });
+    const data = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(data));
+    return data;
+  };
+  const sent = await localCall('send', { task: 'Mistaken prompt' });
+  await until(async () => (await localCall('detail', { id: sent.id })).live.some(event => event.type === 'text'));
+  await localCall('stop', { id: sent.id, runId: sent.runId });
+  await until(async () => (await localCall('detail', { id: sent.id })).editablePrompt);
+  await clickFolder('Inbox');
+  await until(() => evalJs(`[...document.querySelectorAll('#mailRows .mailMain')].some(button => button.textContent.includes('Mistaken prompt'))`));
+  await evalJs(`[...document.querySelectorAll('#mailRows .mailMain')].find(button => button.textContent.includes('Mistaken prompt')).click()`);
+  await until(() => visible('#thread article[data-type=user] .editPrompt'));
+  await evalJs(`document.querySelector('#thread .editPrompt').click()`);
+  await until(() => evalJs(`document.querySelector('.editPromptInput')?.value === 'Mistaken prompt'`));
+  await evalJs(`document.querySelector('.editPromptInput').value = 'Corrected prompt'`);
+  assert.equal(await click('Resubmit prompt', '#dialogBody'), true);
+  const revised = await until(async () => {
+    const detail = await localCall('detail', { id: sent.id });
+    return !detail.busy && detail.messages.at(-1).content === 'Revised answer' ? detail : null;
+  });
+  assert.equal(revised.title, 'Corrected prompt');
+  assert.equal(revised.messages.filter(message => message.content === 'Corrected prompt').length, 1);
+  assert.equal(revised.messages.some(message => /Mistaken prompt|Partial text before stop/.test(message.content)), false);
 });
 
 for (const action of ['restart-app', 'shutdown-app']) {
@@ -721,7 +763,7 @@ test('shortcut servers keep active turns available for reconnect and stop when i
   assert.ok(ordinary.server.listening);
 });
 
-test('the web port falls back when busy and the PWA manifest is served', async t => {
+test('the web port falls back when busy and the desktop workbench manifest is served', async t => {
   const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-port-'));
   t.after(() => rm(sHome, { recursive: true, force: true }));
   const oBlocker = createServer((oReq, oRes) => oRes.end());
@@ -1334,15 +1376,18 @@ test('rollback clears a stopped turn with no edits and returns the prompt, but i
   assert.equal(oRestored.messages.at(-1).content, 'First reply.');
 
   // Case 3: shell turn that edits a file before being stopped -> canRollback is false and rollback fails
+  await call('send', { id: oSecond.id, task: '!echo first > edited.txt' });
+  await idle(oSecond.id);
   const oShell = await call('send', { id: oSecond.id, task: '!powershell.exe -NoProfile -Command "Set-Content edited.txt hi; Start-Sleep -Seconds 30"' });
   for (let i = 0; i < 200; i++) {
-    if (await stat(path.join(sProject, 'edited.txt')).then(() => true, () => false)) break;
+    if ((await readFile(path.join(sProject, 'edited.txt'), 'utf8').catch(() => '')).trim() === 'hi') break;
     await delay(25);
   }
   await call('stop', { id: oSecond.id, runId: oShell.runId });
   const oStoppedShell = await idle(oSecond.id);
   assert.equal(oStoppedShell.status, 'Stopped');
   assert.equal(oStoppedShell.canRollback, false);
+  assert.equal(oStoppedShell.editablePrompt, null);
   await call('rollback', { id: oSecond.id }, 400);
 });
 

@@ -160,41 +160,19 @@ thinloop -p "Report the Node version using Git Bash."   # headless one-shot
 
 Because the web UI ships a `manifest.json`, Edge can also pin it: open the URL in Edge and choose **Install** to keep a standalone app window of your own.
 
+### Workbench preferences and stopped prompts
+
+Settings sections start collapsed. Appearance, layout, model choices, pins, and other workbench preferences are saved in `%USERPROFILE%\.myharness\config.json` and shared by browsers connected to this workbench. Unsent composer text and prompt history stay in the browser.
+
+If you spot a mistake while a turn is running, click **Stop**. Once the turn has stopped, use the pencil next to the prompt if the turn made no tracked file edits. **Resubmit prompt** replaces the stopped turn and its partial response in the same conversation, keeping earlier context and the original attachments. Actual prompt cache hits depend on the provider.
+
 ### Pair a phone or tablet on private Wi-Fi
 
-By default only `127.0.0.1` listens. Run `thinloop web --lan` or enable **Settings → Remote / LAN** on the PC to open an additional IPv4 listener for this run. Allow the displayed port on **Private** networks only in Windows Defender Firewall. Use trusted Wi-Fi: HTTP does not encrypt the pairing URL, device cookie, or commands. A paired device can run commands with your Windows account's permissions.
+By default only `127.0.0.1` listens. Run `thinloop web --lan` to open an additional IPv4 listener for this run, or enable **Settings → Remote / LAN** on the PC to save that choice for future launches. Allow the displayed port on **Private** networks only in Windows Defender Firewall. Use trusted Wi-Fi: HTTP does not encrypt the pairing URL, device cookie, or commands. A paired device can run commands with your Windows account's permissions.
 
-In **Settings → Remote / LAN**, choose **Open in mobile browser** for the regular workbench, or **Install mobile app** for the installable workbench (requires HTTPS). Scan the QR code with the phone’s camera and open the result. Both QR codes include the pairing code and pair automatically; there’s nothing to type. The latest QR works once within five minutes, and a link-preview request does not redeem it. If the code has expired or already been used, generate and scan a fresh QR.
+In **Settings → Remote / LAN**, choose **Open in mobile browser**. Scan the QR code with the phone’s camera and open the result. The QR includes a one-time pairing code, so there’s nothing to type. The latest QR works once within five minutes, and a link-preview request does not redeem it. If the code has expired or already been used, generate and scan a fresh QR.
 
 The browser keeps an HttpOnly cookie; ThinLoop stores its hash and device metadata in `%USERPROFILE%\.myharness\devices.json`. Use **Refresh devices** to see new pairings, **Revoke** to disconnect a device, or **Revoke All / Disable LAN** to forget all devices and close the LAN port.
-
-### Install the mobile workbench
-
-The mobile workbench lives at `/mobile` on **your running ThinLoop PC**, for example `https://192.168.1.52:4322/mobile`. It is not hosted at `thinloop.powerdevbox.com/mobile`. The actual LAN address is shown in **Remote / LAN** and is already included in the QR. Open the app using **Install mobile app** on the PC to pair on first launch.
-
-For offline launch, installation, and live camera on a phone or tablet, serve LAN over **trusted HTTPS**. Start the host with a PEM certificate and private key:
-
-```powershell
-thinloop web --lan --lan-cert "C:\certs\thinloop.pem" --lan-key "C:\certs\thinloop-key.pem"
-```
-
-For example, use [mkcert](https://github.com/FiloSottile/mkcert) on the PC to create the PEM files (replace the IP with the one shown in **Remote / LAN**):
-
-```powershell
-mkcert -install
-mkcert -cert-file "C:\certs\thinloop.pem" -key-file "C:\certs\thinloop-key.pem" 192.168.1.52
-mkcert -CAROOT
-```
-
-Create the certificate output folder first. On the phone, install and trust only the `rootCA.pem` from the folder printed by `mkcert -CAROOT`. On iPhone/iPad, also enable full trust for that CA in **Settings → General → About → Certificate Trust Settings**. Never copy or share `rootCA-key.pem` or the server private key. If the browser warns that the certificate is untrusted, fix trust or the IP on the certificate before pairing.
-
-1. Start ThinLoop with the HTTPS command above. On the same private Wi-Fi, scan **Install mobile app** from the PC’s **Remote / LAN** settings.
-2. Open the scan result in Safari on iPhone/iPad or Chrome on Android. ThinLoop pairs automatically and shows an install dialog on first load. Use **Install app** where offered, or **Share → Add to Home Screen** in Safari.
-3. Open ThinLoop from the home screen once while the PC is still reachable. If the installed app does not share the browser’s pairing, tap **Pair** and scan a fresh install QR from the PC.
-
-Keep the PC’s LAN IP (ideally a DHCP reservation) and port stable across restarts. Start ThinLoop with the same HTTPS options when you want to sync. Installed apps, pairings, and pending drafts are tied to that exact address. Plain HTTP still supports the browser QR, but not the install QR.
-
-When the host is unreachable, **Draft** and **Send** save ordinary drafts, and **Schedule** saves the requested time. Deferred items appear in **Drafts** and sync when the installed app is open and the PC is reachable again. Future schedules are handed to the PC’s scheduler; if a time passed before sync, the prompt becomes a draft marked **Missed schedule** for you to review or reschedule. Sync does not run in the background when the app is closed. Only the app shell and project picker metadata are cached for offline use, not conversation history. Pending drafts and their attachments live in browser storage until synced or removed; clearing site data deletes them.
 
 ## Sign in to a provider
 

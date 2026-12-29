@@ -1,5 +1,4 @@
 import { createServer } from 'node:http';
-import { createServer as createSecureServer } from 'node:https';
 import { createServer as createLock } from 'node:net';
 import { once } from 'node:events';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -50,10 +49,9 @@ if(params.get('code')){document.getElementById('code').value=params.get('code');
   document.getElementById('pairForm').submit();}
 </script></body></html>`;
 
-export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
+export function createLan(home, handle, now = () => Date.now(), upgrade) {
   const sFile = path.join(home, 'devices.json');
   const sPipe = `\\\\.\\pipe\\thinloop-lan-${digest(path.resolve(home).toLowerCase()).toString('hex')}`;
-  const scheme = tls ? 'https' : 'http';
   let server, lock, pairing, host;
   let devices = [];
   const streams = new Map();
@@ -72,7 +70,7 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
     } finally { await rm(temp, { force: true }); }
   }
   function status() {
-    return { enabled: Boolean(host), url: host && `${scheme}://${host}`, devices: devices.map(({ id, label, created }) => ({ id, label, created })) };
+    return { enabled: Boolean(host), url: host && `http://${host}`, devices: devices.map(({ id, label, created }) => ({ id, label, created })) };
   }
   function close() {
     host = pairing = null;
@@ -94,7 +92,7 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
       try { devices = JSON.parse(await readFile(sFile, 'utf8')); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (!Array.isArray(devices)) throw new Error('Invalid devices.json.');
-      server = tls ? createSecureServer(tls, handle) : createServer(handle);
+      server = createServer(handle);
       if (upgrade) server.on('upgrade', upgrade);
       for (let port = 4322; ; port++) {
         server.listen(port, '0.0.0.0');
@@ -105,17 +103,14 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
       return status();
     } catch (error) { close(); throw error; }
   }
-  async function manage(action, { deviceId, pairingMode = 'browser' } = {}) {
+  async function manage(action, { deviceId } = {}) {
     if (action === 'lan-enable') return enable();
     if (action === 'lan-status') return status();
     if (!host) throw new Error('LAN access is disabled.');
     if (action === 'lan-pair') {
-      if (!['browser', 'app'].includes(pairingMode)) throw new Error('Unknown pairing mode.');
-      if (pairingMode === 'app' && !tls) throw new Error('Installing the mobile app requires trusted HTTPS.');
-      const route = pairingMode === 'app' ? '/mobile/pair' : '/pair';
       const code = randomBytes(12).toString('base64url');
       pairing = { hash: digest(code), expires: now() + 300000 };
-      const url = `${scheme}://${host}${route}?code=${code}`;
+      const url = `http://${host}/pair?code=${code}`;
       return { code, url, expires: pairing.expires, svg: await QRCode.toString(url, { type: 'svg', margin: 4 }) };
     }
     if (action === 'lan-disable') {
@@ -135,18 +130,12 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
     return devices.find(o => o.hash === hash && now() < Date.parse(o.created) + 2592000000)?.id;
   }
   async function pair(req, res) {
-    const url = new URL(req.url, `${scheme}://${host}`);
-    if (!['/pair', '/mobile/pair'].includes(url.pathname)) return false;
-    const mobile = url.pathname === '/mobile/pair';
-    if (mobile && !tls) {
-      res.writeHead(303, { Location: '/pair' }).end();
-      return true;
-    }
-    const form = mobile ? sForm.replace('action="/pair"', 'action="/mobile/pair"') : sForm;
+    const url = new URL(req.url, `http://${host}`);
+    if (url.pathname !== '/pair') return false;
     // GET never redeems: QR-scanner link previews must not consume the code.
     if (req.method === 'GET') {
       res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(form);
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(sForm);
       return true;
     }
     if (req.method !== 'POST') { res.writeHead(405).end(); return true; }
@@ -162,7 +151,7 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
       // only a successful redemption (or expiry) consumes it.
       if (!host || !pairing || now() >= pairing.expires || !timingSafeEqual(digest(code ?? ''), pairing.hash)) {
         res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(form.replace('<h1>Pair this device</h1>', '<h1 class="error">Invalid or expired code</h1>')
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(sForm.replace('<h1>Pair this device</h1>', '<h1 class="error">Invalid or expired code</h1>')
           .replace('On your PC, go to Settings → Remote / LAN and scan a pairing QR with this device. If you already have a code, enter it below.',
             'Check the code and try again, or generate a fresh QR in Settings → Remote / LAN on your PC.'));
         return;
@@ -171,11 +160,11 @@ export function createLan(home, handle, now = () => Date.now(), upgrade, tls) {
       const token = randomBytes(32).toString('base64url');
       await save([...devices, { id: randomUUID(), hash: digest(token).toString('hex'),
         label: (req.headers['user-agent'] || 'Unknown device').slice(0, 200), created: new Date(now()).toISOString() }]);
-      res.writeHead(303, { Location: mobile ? '/mobile' : '/', 'Set-Cookie': `thinloop_device=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000${tls ? '; Secure' : ''}` }).end();
+      res.writeHead(303, { Location: '/', 'Set-Cookie': `thinloop_device=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000` }).end();
     });
     return true;
   }
   return { status, device, pair, close, manage: (action, fields) => serialize(() => manage(action, fields)),
     track(res, id) { streams.set(res, id); res.once('close', () => streams.delete(res)); },
-    scheme, get host() { return host; } };
+    get host() { return host; } };
 }

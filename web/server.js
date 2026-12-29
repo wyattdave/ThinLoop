@@ -25,6 +25,7 @@ import { providerRegistry } from '../providers/registry.js';
 import { clearGoAuth, goLogin, goSaveApiKey, oOpenCodeGo, readGoAuth } from '../providers/opencode-go.js';
 import { selectFolder } from './select-folder.js';
 import { createLan } from './lan.js';
+import { validatePreferences } from './preferences.js';
 import { sendWindowsNotification } from './notify.js';
 import { readUsageMetrics } from './metrics.js';
 import { AWAKE_MODES, awakeController, awakeSupported } from './awake.js';
@@ -46,12 +47,6 @@ function modelIdList(value) {
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
-oAssets.set('/mobile', ['index.html', 'text/html']);
-oAssets.set('/mobile-site.webmanifest', ['mobile-site.webmanifest', 'application/manifest+json']);
-oAssets.set('/mobile.js', ['mobile.js', 'text/javascript']);
-oAssets.set('/mobile-worker.js', ['mobile-worker.js', 'text/javascript']);
-oAssets.set('/mobile-qr.js', [new URL(import.meta.resolve('jsqr')), 'text/javascript']);
-for (const size of [192, 512]) oAssets.set(`/mobile-icon-${size}.png`, [`mobile-icon-${size}.png`, 'image/png']);
 oAssets.set('/metrics.js', ['metrics.js', 'text/javascript']);
 oAssets.set('/project-picker.js', ['project-picker.js', 'text/javascript']);
 oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
@@ -59,22 +54,10 @@ for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
   oAssets.set(`/${name}.mjs`, [new URL(`./${name}.mjs`, import.meta.resolve(`@xterm/${name}`)), 'text/javascript']);
 }
 oAssets.set('/xterm.css', [new URL(import.meta.resolve('@xterm/xterm/css/xterm.css')), 'text/css']);
-const mobileShell = [...oAssets.keys()].filter(route => !['/', '/manifest.json', '/mobile-worker.js'].includes(route));
-const publicMobileAssets = new Set([...mobileShell, '/mobile-worker.js']);
 function readAsset(route) {
   const [file] = oAssets.get(route);
   return readFile(file instanceof URL ? file : new URL(`./public/${file}`, import.meta.url));
 }
-let mobileWorker;
-function readMobileWorker() {
-  return mobileWorker ??= Promise.all([readAsset('/mobile-worker.js'), ...mobileShell.map(readAsset)]).then(([worker, ...assets]) => {
-    const version = createHash('sha256');
-    [worker, ...assets].forEach(bytes => version.update(bytes));
-    return worker.toString().replace('__SHELL_VERSION__', version.digest('hex')).replace('/* SHELL_ROUTES */ []', JSON.stringify(mobileShell));
-  }).catch(error => { mobileWorker = null; throw error; });
-}
-
-
 // Detect when an assistant reply asks the user a question or requests confirmation/input.
 export function replyNeedsInput(sReply) {
   const sText = String(sReply ?? '').trim();
@@ -89,11 +72,13 @@ export function replyNeedsInput(sReply) {
   return /\b(?:please confirm|confirm (?:that )?(?:you|if|whether|before)|let me know (?:if|when|once|whether|how|which|what|before)|would you like|do you want|shall i|should i|can i proceed|may i proceed|ready (?:for me )?to proceed|awaiting your (?:confirmation|approval|input|reply|response)|waiting for your (?:confirmation|approval|input|reply|response)|before i (?:proceed|continue|run|apply|patch|delete|deploy|update|make|modify|execute)[^.?!]{0,120}:)/i.test(sClosing);
 }
 
-export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan = false, lanTls, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser, makeAwakeController = awakeController }) {
+export async function startWeb({ provider, prices, model, registry, port = 4321, home = harnessHome, cwd = process.cwd(), pickFolder = selectFolder, githubLogin = copilotLogin, usage = usageReader(home), updateStatus = defaultUpdateStatus, notify = sendWindowsNotification, stopWhenClosed = false, lan, restart, externalRoots = null, openPreviewBrowser = openDefaultBrowser, makeAwakeController = awakeController }) {
   registry ??= providerRegistry({ provider: 'openai-responses', model }, home);
   const oPackage = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   const sToken = randomBytes(32).toString('hex');
   const oConfig = await readConfig(home);
+  let savedPreferences = validatePreferences(oConfig.preferences);
+  let savedLanEnabled = oConfig.lanEnabled === true;
   let backend = await resolveShell(oConfig);
   await installStarterSkill(home);
   let sUpdateChannel = oConfig.updateChannel === 'test' ? 'test' : 'stable';
@@ -258,7 +243,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     return aMessages.some((oMessage, iIndex) => oMessage.role === 'user' && !isInitialContextMessage(oMessage, iIndex));
   }
   async function canRollbackChat(oChat) {
-    if (!oChat || oChat.busy || !oChat.stopped) return false;
+    if (!oChat || oChat.busy || !oChat.stopped || oChat.otherOwner || oChat.reconnect || oChat.deleting || oChat.replacingPrompt) return false;
     if (!(await oChat.session.hasCheckpoint())) return false;
     if (oChat.rollback) return !oChat.rollback.hadEdits;
     const aChanges = await conversationChanges(oChat.session);
@@ -458,7 +443,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         let iTurnShellCount = 0;
         let oTurnMeter = null;
         let iUserMessageIndex = null;
-        const aChangesBeforeTurn = await conversationChanges(oChat.session).catch(() => []);
+        let bDetachedShell = false;
+        const aChangesBeforeTurn = await conversationChanges(oChat.session, undefined, { recordsOnly: true }).catch(() => null);
         try {
           oChat.base = await oChat.session.read();
           iUserMessageIndex = oChat.base.length;
@@ -553,7 +539,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
                 }
                 appendLive(oChat, 'summary', s);
               },
-              onResult: o => { oFileStatsCache.clear(); appendLive(oChat, 'result', JSON.stringify(o, null, 2)); },
+              onResult: o => {
+                bDetachedShell ||= o.background === true;
+                oFileStatsCache.clear(); appendLive(oChat, 'result', JSON.stringify(o, null, 2));
+              },
               onMeter: o => {
                 oTurnMeter = o;
                 oChat.meter = o;
@@ -629,14 +618,19 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (signal.aborted) {
           oChat.stopped = true;
           oChat.error = '';
-          const aChangesAfterTurn = await conversationChanges(oChat.session).catch(() => aChangesBeforeTurn);
+          const aChangesAfterTurn = await conversationChanges(oChat.session, undefined, { recordsOnly: true }).catch(() => null);
           const oBeforeSet = new Set(aChangesBeforeTurn);
-          const bNewEdits = aChangesAfterTurn.some(sFile => !oBeforeSet.has(sFile));
+          const bNewEdits = !aChangesBeforeTurn || !aChangesAfterTurn || aChangesAfterTurn.some(job => !oBeforeSet.has(job));
+          const aTranscript = await oChat.session.read();
+          const bEditable = !bNewEdits && !bDetachedShell && !recoveryId && aTranscript[iUserMessageIndex]?.role === 'user';
           oChat.rollback = {
             prompt: sPromptText ?? sTask,
             images: userContent?.images ?? [],
             files: task.files ?? [],
-            hadEdits: bNewEdits
+            hadEdits: !bEditable,
+            editId: bEditable ? randomUUID() : null,
+            userIndex: iUserMessageIndex,
+            setup: task.setup === true
           };
           if (oChat.reconnect) {
             await oChat.session.cancelRetry(oChat.reconnect.id);
@@ -825,6 +819,21 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { awakeMode: sAwakeMode };
     }
     if (oBody.action === 'model-visibility') return saveModelVisibility(oBody);
+    if (oBody.action === 'preferences') {
+      if (!['import', 'update'].includes(oBody.mode)) throw new Error('Unknown preferences operation.');
+      const preferences = validatePreferences(oBody.preferences);
+      await serializeMutation(async () => {
+        let next;
+        await updateConfig(home, config => {
+          const saved = validatePreferences(config.preferences);
+          next = oBody.mode === 'import' ? { ...preferences, ...saved } : { ...saved, ...preferences };
+          config.preferences = next;
+        });
+        savedPreferences = next;
+      });
+      publish({ type: 'index' });
+      return { saved: true };
+    }
     if (oBody.action === 'cold-start-compaction') {
       const sProvider = oBody.provider;
       if (!Object.hasOwn(oColdStartCompaction, sProvider)) throw new Error('Unsupported provider for cold-start compaction.');
@@ -840,7 +849,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       hiddenProjects: [...hiddenProjects], drafts: drafts.map(draftSummary), chats: [...oChats.values()].map(summary), model,
       version: oPackage.version, released: oPackage.released, shell: backend.kind, update: oUpdate.status, installedVersion: sInstalledVersion,
       updateChannel: sUpdateChannel,
-      hiddenModels: savedHiddenModels,
+      hiddenModels: savedHiddenModels, preferences: savedPreferences,
       coldStartCompaction: oColdStartCompaction,
       providers: registry.list().filter(o => !o.hidden), selection: registry.default, copilotAccount: await copilotAccount(home),
       windowsNotifications: bWindowsNotifications, windowsNotificationsSupported: process.platform === 'win32',
@@ -976,7 +985,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { copied: true };
     }
     if (oBody.action === 'undo' && oChat) {
-      if (oChat.busy) throw new Error('Wait for the current turn before undoing it.');
+      if (oChat.busy || oChat.replacingPrompt) throw new Error('Wait for the current turn before undoing it.');
       await oChat.session.undo();
       const aRestored = await oChat.session.read();
       const iRestored = aRestored.length;
@@ -987,6 +996,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat.error = ''; oChat.meter = null; oChat.reconnect = null; oChat.uncertain = false; oChat.needsInput = false;
       publish({ type: 'refresh', id: oChat.id });
       return { notice: 'Previous conversation context restored.' };
+    }
+    if (oBody.action === 'edit-prompt' && oChat) {
+      if (!oBody.editId || oBody.editId !== oChat.rollback?.editId || !(await canRollbackChat(oChat))) {
+        throw new Error('This stopped prompt is no longer available to edit.');
+      }
+      return { prompt: oChat.rollback.prompt, attachments: oChat.rollback.images.length + oChat.rollback.files.length };
     }
     if (oBody.action === 'rollback' && oChat) {
       if (oChat.busy) throw new Error('Wait for the current turn to stop before rolling back.');
@@ -1026,7 +1041,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'delete-conversation') return serializeMutation(async () => {
       requireChat(oChat);
       if (!archived.has(oChat.id)) throw new Error('Archive the conversation before deleting it.');
-      if (oChat.busy || oChat.otherOwner || oChat.reconnect || oChat.queue.length) {
+      if (oChat.busy || oChat.otherOwner || oChat.reconnect || oChat.replacingPrompt || oChat.queue.length) {
         throw new Error('Wait for the conversation to stop before deleting it.');
       }
       oChat.deleting = true;
@@ -1080,6 +1095,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { ...summary(oChat), started: oChat.started, messages: aMessages, live: oChat.live, sequence: oChat.sequence ?? 0,
         meter: oChat.meter, cost: oChat.meter ? oChat.cost : null, tokens: oChat.tokens,
         turns: oChat.turns, currentTurn: oChat.currentTurn, canRollback: bCanRollback,
+        editablePrompt: bCanRollback && oChat.rollback?.editId ? { id: oChat.rollback.editId, userIndex: oChat.rollback.userIndex } : null,
         error: oChat.error, uncertain: oChat.uncertain };
     }
     if (oBody.action === 'context' && oChat) {
@@ -1257,39 +1273,6 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         return { hidden: true };
       });
     }
-    if (oBody.action === 'mobile-draft') {
-      // A receipt is committed with the draft, so an interrupted response can be
-      // retried without restoring a draft someone already dispatched or deleted.
-      const key = oBody.syncKey;
-      if (typeof key !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(key)) throw new Error('Invalid mobile draft ID.');
-      const receipts = await readConfig(home).then(config => config.mobileDraftReceipts);
-      if (Object.hasOwn(receipts ?? {}, key)) return { key };
-      const sProject = oBody.project;
-      if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
-      if (oBody.id && (!oChat || oChat.session.workspace !== sProject)) throw new Error('Conversation unavailable.');
-      if (hiddenProjects.has(sProject)) throw new Error('This project is hidden. Choose an available project.');
-      if (typeof oBody.task !== 'string' || !oBody.task.trim()) throw new Error('Enter a prompt first.');
-      const selection = registry.selection(oBody.provider || undefined, oBody.model || undefined, oBody.effort);
-      const images = validateImages(oBody.images);
-      const files = validateFiles(oBody.files);
-      const requestedTime = oBody.runAt ?? null;
-      if (requestedTime !== null && (!Number.isSafeInteger(requestedTime) || requestedTime <= 0 || requestedTime > 8.64e15)) throw new Error('Invalid schedule time.');
-      if (requestedTime && interactiveDraftCommand(oBody.task)) throw new Error('This command is interactive; save it as an unscheduled draft.');
-      await editDrafts((rows, config) => {
-        config.mobileDraftReceipts ??= {};
-        if (Object.hasOwn(config.mobileDraftReceipts, key)) return rows;
-        if (oChat) requireChat(oChat);
-        if (rows.some(row => row.key === key)) throw new Error('This mobile draft ID already exists. Reopen the local draft and save it again.');
-        const created = Date.now();
-        const missed = requestedTime !== null && requestedTime <= created;
-        config.mobileDraftReceipts[key] = created;
-        return [...rows, { key, project: sProject, id: oChat?.id ?? '', task: oBody.task, ...selection,
-          setup: !oChat && oBody.setup === true, babysit: Boolean(oBody.babysit), created, updated: created,
-          runAt: missed ? null : requestedTime, ...(missed && { error: 'Missed schedule while offline. Review and reschedule or run manually.' }),
-          ...(images.length && { images }), ...(files.length && { files }) }];
-      });
-      return { key };
-    }
     const sProject = oChat?.session.workspace ?? oBody.project;
     if (!aProjects.includes(sProject)) throw new Error('Choose an available project.');
     if (oBody.action === 'mcp') return mcpCatalog(oConfig.mcpServers ?? {}, sProject);
@@ -1368,17 +1351,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.id && !oChat) throw new Error('Unknown conversation.');
     let sTask = oBody.task?.trim();
     if (!sTask) throw new Error('Enter a message.');
-    const setup = !oChat && oBody.setup === true;
+    const replacement = oBody.editId && oChat?.rollback;
+    if (oBody.editId && (!replacement || replacement.editId !== oBody.editId || oBody.key || oBody.queue || oBody.waiting)) {
+      throw new Error('This stopped prompt is no longer available to edit.');
+    }
+    const setup = replacement ? replacement.setup : !oChat && oBody.setup === true;
     const sPrompt = sTask; // The typed text before skill and @mention expansion, reused for queued-prompt previews.
-    const aImages = validateImages(oBody.images);
-    const aFiles = validateFiles(oBody.files);
+    const aImages = validateImages(replacement ? replacement.images : oBody.images);
+    const aFiles = validateFiles(replacement ? replacement.files : oBody.files);
     const saved = oChat?.selection;
     const selection = saved && oBody.provider === undefined && oBody.model === undefined && oBody.effort === undefined
       ? registry.selection(saved.provider, saved.model, saved.effort)
       : registry.selection(oBody.provider, oBody.model, oBody.effort);
     let oDiscovery;
     const bHasSlashSkill = /(?:^|\s)\/[\w-]+/.test(sTask);
-    if (!oChat || bHasSlashSkill) oDiscovery = await discover(sProject, home);
+    if (!oChat || replacement || bHasSlashSkill) oDiscovery = await discover(sProject, home);
+    if (replacement && (interactiveDraftCommand(sTask) || (sTask.startsWith('#') && sTask.slice(1).trim()))) throw new Error('Enter a prompt to run, not a settings command.');
     if (sTask === '/skills') {
       if (oBody.key) await editDrafts(rows => rows.filter(row => row.key !== oBody.key));
       return { notice: slashSkillIndex(oDiscovery.skills).map(({ name, description }) => `${name} | ${description}`).join('\n') || 'No skills found.' };
@@ -1520,6 +1508,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     requireChat(oChat);
     const oUser = { content: sTask, selection, ...(aImages.length && { images: aImages }) };
+    if (oChat.replacingPrompt) throw new Error('A prompt is being replaced. Try again in a moment.');
+    if (replacement) await replaceStoppedPrompt(oChat, replacement, sPrompt);
     if (oChat.controller?.signal.aborted) throw new Error('Conversation is stopping. Send again after it stops.');
     if (oChat.reconnect && !bQueueWhileWaiting) {
       // Preserve the outstanding turn when the user sends more work during a long outage.
@@ -1542,6 +1532,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     publish({ type: 'index', id: oChat.id });
     return summary(oChat);
   }
+  async function replaceStoppedPrompt(chat, replacement, prompt) {
+    requireChat(chat);
+    if (chat.rollback !== replacement || chat.busy || !chat.stopped || chat.otherOwner || chat.replacingPrompt) {
+      throw new Error('This stopped prompt is no longer available to edit.');
+    }
+    chat.replacingPrompt = true;
+    try {
+      await chat.session.undo();
+      const messages = await chat.session.read();
+      chat.turns = chat.turns.filter(turn => turn.userIndex < messages.length);
+      await chat.session.replaceTurns(chat.turns).catch(() => {});
+      if (!hasUserConversation(messages)) chat.title = prompt.split(/\r?\n/, 1)[0];
+      chat.error = ''; chat.meter = null; chat.uncertain = false; chat.needsInput = false;
+      chat.rollback = null;
+    } finally { chat.replacingPrompt = false; }
+  }
   async function setBabysit(chat, enabled) {
     await serializeMutation(() => {
       requireChat(chat);
@@ -1554,7 +1560,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!enabled) await editDrafts(rows => rows.filter(row => !(row.waiting && row.id === chat.id)));
     publish({ type: 'index', id: chat.id });
   }
-  const oLan = createLan(home, handleRequest, undefined, upgrade, lanTls);
+  const oLan = createLan(home, handleRequest, undefined, upgrade);
   const oServer = createServer(handleRequest);
   oServer.on('upgrade', upgrade);
   function upgrade(req, socket, head) {
@@ -1562,7 +1568,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     const host = local ? `127.0.0.1:${socket.localPort}` : oLan.host;
     const device = !local && oLan.device(req);
     if (bClosing || req.url !== '/terminal' || !host || req.headers.host !== host ||
-        req.headers.origin !== `${local ? 'http' : oLan.scheme}://${host}` || (!local && !device)) {
+        req.headers.origin !== `http://${host}` || (!local && !device)) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return;
     }
     if (device) oLan.track(socket, device);
@@ -1580,33 +1586,45 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       await closed;
     })();
   }
+  function manageLan(body) {
+    if (body.action === 'lan-status') return { ...oLan.status(), savedEnabled: savedLanEnabled };
+    const enable = body.action === 'lan-enable';
+    if (!enable && body.action !== 'lan-disable') return oLan.manage(body.action, body);
+    return serializeMutation(async () => {
+      const wasEnabled = oLan.status().enabled;
+      if (enable) await oLan.manage(body.action, body);
+      try { await updateConfig(home, config => { config.lanEnabled = enable; }); }
+      catch (error) {
+        if (enable && !wasEnabled) oLan.close();
+        throw error;
+      }
+      savedLanEnabled = enable;
+      const status = !enable && wasEnabled ? await oLan.manage(body.action, body) : oLan.status();
+      return { ...status, savedEnabled: savedLanEnabled };
+    });
+  }
   async function handleRequest(req, res) {
     const bLocal = req.socket.server === oServer && ['127.0.0.1', '::1'].includes(req.socket.remoteAddress);
     const sHost = bLocal ? `127.0.0.1:${req.socket.localPort}` : oLan.host;
-    const scheme = bLocal ? 'http' : oLan.scheme;
     const bOwner = bLocal && req.headers.authorization === `Bearer ${sToken}`;
     // The pairing page may be opened from a QR app whose sandboxed context posts Origin: null;
     // that origin is only ever accepted on /pair, never on the app or API.
     if (!sHost || req.headers.host !== sHost ||
-        (req.headers.origin && req.headers.origin !== `${scheme}://${sHost}` &&
-          !(!bLocal && ['/pair', '/mobile/pair'].includes(req.url) && req.method === 'POST' && req.headers.origin === 'null'))) {
+        (req.headers.origin && req.headers.origin !== `http://${sHost}` &&
+          !(!bLocal && req.url === '/pair' && req.method === 'POST' && req.headers.origin === 'null'))) {
       res.writeHead(403).end(); return;
     }
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; frame-src 'self' http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'"
-      + (scheme === 'https' ? `; connect-src 'self' wss://${sHost}` : ''));
+    res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; frame-src 'self' http://localhost:* http://127.0.0.1:*; object-src 'none'; base-uri 'none'");
     try {
       let deviceId;
       if (!bLocal) {
         if (await oLan.pair(req, res)) return;
         deviceId = oLan.device(req);
-        // A newly installed app may have its own cookie jar. Let it load the
-        // static HTTPS shell and pair there, without exposing any workbench data.
-        const mobileAsset = scheme === 'https' && req.method === 'GET' && publicMobileAssets.has(req.url);
-        if (!deviceId && !mobileAsset) {
-          if (req.method === 'GET' && ['/', '/mobile'].includes(req.url)) {
+        if (!deviceId) {
+          if (req.method === 'GET' && req.url === '/') {
             res.writeHead(303, { Location: '/pair' }).end();
           }
           else res.writeHead(401).end();
@@ -1615,12 +1633,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
       if (req.method === 'GET' && oAssets.has(req.url)) {
         const [, sType] = oAssets.get(req.url);
-        let bytes = req.url === '/mobile-worker.js' ? await readMobileWorker() : await readAsset(req.url);
-        if (req.url === '/mobile') bytes = bytes.toString()
-          .replace('</head>', '<link rel="apple-touch-icon" href="/mobile-icon-192.png"></head>')
-          .replace('/manifest.json', '/mobile-site.webmanifest')
-          .replace('<body ', '<body data-mobile-app ');
-        res.writeHead(200, { 'Content-Type': sType.startsWith('image/png') ? sType : `${sType}; charset=utf-8` }).end(bytes); return;
+        res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(await readAsset(req.url)); return;
       }
       if (req.method === 'GET' && req.url.startsWith('/project-icon?')) {
         const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
@@ -1714,7 +1727,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if ((bManage || oBody.action === 'update-app') && !bLocal) { res.writeHead(403).end(); return; }
       iActiveRequests++;
       try {
-        const oResult = bManage ? await oLan.manage(oBody.action, oBody) : await action(oBody);
+        const oResult = bManage ? await manageLan(oBody) : await action(oBody);
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(oResult));
       } finally { iActiveRequests--; }
     } catch (oError) { res.writeHead(400, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: oError.message })); }
@@ -1808,9 +1821,12 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     clearInterval(heartbeat);
     clearTimeout(oIdleTimer);
   });
-  if (lan) {
+  if (lan ?? savedLanEnabled) {
     try { await oLan.manage('lan-enable'); }
-    catch (error) { oServer.close(); throw error; }
+    catch (error) {
+      if (lan) { oServer.close(); throw error; }
+      console.warn(`Saved LAN access could not start: ${error.message}`);
+    }
   }
   // A hidden launch may fail to open a browser; don't leave an orphan server.
   if (stopWhenClosed) scheduleShutdown(60000);

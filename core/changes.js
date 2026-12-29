@@ -94,7 +94,7 @@ export async function recordChanges(root, job, before) {
   await rename(path.join(job, 'changes.tmp'), path.join(job, 'changes.json'));
 }
 
-export async function conversationChanges(session, file) {
+export async function conversationChanges(session, file, { recordsOnly = false } = {}) {
   if (session.workspace) await flushPendingChanges(session.workspace);
   const jobs = path.join(session.directory, 'jobs');
   const records = [];
@@ -102,11 +102,18 @@ export async function conversationChanges(session, file) {
   for (const entry of await readdir(jobs, { withFileTypes: true }).catch(() => [])) {
     if (!entry.isDirectory()) continue;
     try {
-      const record = JSON.parse(await readFile(path.join(jobs, entry.name, 'changes.json'), 'utf8'));
+      const recordFile = path.join(jobs, entry.name, 'changes.json');
+      if (recordsOnly) {
+        await stat(recordFile);
+        records.push(entry.name);
+        continue;
+      }
+      const record = JSON.parse(await readFile(recordFile, 'utf8'));
       if (file) records.push({ time: record.time, changes: record.changes.filter(change => change.file === file) });
       else for (const change of record.changes) names.add(change.file);
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
+  if (recordsOnly) return records;
   return file ? records.sort((a, b) => a.time - b.time).flatMap(record => record.changes) : [...names].sort();
 }
 
