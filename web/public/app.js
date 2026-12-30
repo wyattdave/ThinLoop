@@ -1,5 +1,6 @@
 import { showTerminal } from '/terminal.js';
 import { usageMetricsView } from '/metrics.js';
+import { monthlyAllowance } from '/copilot-allowance.js';
 import { projectMatches, searchableProjectPicker } from '/project-picker.js';
 import { compareDraftRows, compareInboxRows, runningStatuses } from '/mailbox.js';
 const byId = s => document.getElementById(s);
@@ -1060,8 +1061,12 @@ function showActivity(type, text = '') {
 function formatShellResultError(sText) {
   let oResult;
   try { oResult = JSON.parse(sText); } catch { return ''; }
-  if (!oResult?.error && !oResult?.timedOut && !oResult?.exitCode) return '';
-  return oResult.error || oResult.stderr || (oResult.timedOut ? 'Shell command timed out.' : `Shell exited with code ${oResult.exitCode}.`);
+  if (!oResult) return '';
+  const sStatus = oResult.timedOut ? 'Shell command timed out.' : oResult.stopped ? 'Shell command cancelled.' :
+    oResult.signal ? `Shell terminated by ${oResult.signal}.` : '';
+  const sTermination = oResult.terminationFailed ? 'Shell process termination could not be confirmed.' : '';
+  if (sStatus || sTermination) return [sStatus, sTermination, oResult.error || oResult.stderr].filter(Boolean).join('\n');
+  return oResult.error || (oResult.exitCode ? oResult.stderr || `Shell exited with code ${oResult.exitCode}.` : '');
 }
 function updateShellGroupSummary(eGroup) {
   const iCount = Number(eGroup.dataset.commands || 0);
@@ -1611,48 +1616,44 @@ function renderPromptCard(eTarget, oExchange, bPrimary, bSelected, onSelect) {
         aChildren.push(eSteerStrip);
       }
       const eSteerBody = element('div', oSteer.prompt || '(empty steer)');
-      eSteerBody.className = 'splitPromptBody splitSteerBody';
+      eSteerBody.className = 'splitPromptBody';
       aChildren.push(eSteerBody);
     }
   }
+  const promptKey = JSON.stringify([sId, oExchange.index]);
+  const scrollTop = eTarget.dataset.promptKey === promptKey ? eTarget.scrollTop : 0;
+  eTarget.dataset.promptKey = promptKey;
   eTarget.replaceChildren(...aChildren);
+  eTarget.scrollTop = scrollTop;
   eTarget.onclick = event => {
     if (!event.target.closest(`button, ${promptTextSelector}`) && !hasPromptSelection(eTarget)) select();
   };
 }
 function openResponsePopup(oExchange) {
   if (!oExchange) return;
-  const sTheme = document.documentElement.dataset.theme || 'dark';
   const sTitle = `Thinloop · Prompt #${oExchange.index + 1} response`;
+  const sResponse = oExchange.response || 'No response yet.';
   const oPopup = window.open('', '_blank', 'width=860,height=720,resizable=yes,scrollbars=yes');
   if (!oPopup) {
-    // Fallback to themed in-app modal if the browser blocked the popup window.
-    const eWrap = element('div');
-    eWrap.className = 'message markdown';
-    renderMarkdown(eWrap, oExchange.response || 'No response yet.');
-    dialog(sTitle, eWrap);
+    const eDialog = byId('responseDialog');
+    eDialog.setAttribute('aria-label', sTitle);
+    const eBody = byId('responseDialogBody');
+    renderMarkdown(eBody, sResponse);
+    if (!eDialog.open) eDialog.showModal();
+    eBody.scrollTop = 0;
     return;
   }
+  const oDoc = oPopup.document;
+  const sTheme = document.documentElement.dataset.theme || 'dark';
+  oDoc.open();
+  oDoc.write(`<!doctype html><html lang="en" data-theme="${escapeHtml(sTheme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(sTitle)}</title><link rel="stylesheet" href="${location.origin}/style.css"></head><body><main class="popupBody message markdown" tabindex="0" aria-label="Response"></main></body></html>`);
+  oDoc.close();
   aResponsePopups.add(oPopup);
   oPopup.addEventListener('beforeunload', () => aResponsePopups.delete(oPopup), { once: true });
-  const oDoc = oPopup.document;
-  oDoc.open();
-  oDoc.write(`<!doctype html><html lang="en" data-theme="${escapeHtml(sTheme)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(sTitle)}</title><link rel="stylesheet" href="${location.origin}/style.css"><style>body{display:block;height:auto;min-height:100dvh;padding:24px 28px;overflow:auto}.popupWrap{max-width:860px;margin:0 auto;display:grid;gap:14px}.popupHeader{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}.popupHeader h1{margin:0;font-size:18px}.popupMeta{font:12px/1.4 Consolas,monospace;color:var(--muted)}.popupPrompt{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--info);border-radius:8px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}.popupBody{background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:18px 20px}</style></head><body><div class="popupWrap"><div class="popupHeader"><h1></h1><span class="popupMeta"></span></div><div class="popupPrompt"></div><div class="popupBody message markdown"></div></div></body></html>`);
-  oDoc.close();
-  oDoc.documentElement.dataset.theme = sTheme;
-  oDoc.querySelector('.popupHeader h1').textContent = `Prompt #${oExchange.index + 1} response`;
-  const aMeta = [
-    oExchange.model ? `${providerLabel(oExchange.provider)} · ${oExchange.model}` : '',
-    oExchange.effort ? `reasoning: ${oExchange.effort}` : '',
-    formatShortTime(oExchange.finishedAt ?? oExchange.startedAt)
-  ].filter(Boolean);
-  oDoc.querySelector('.popupMeta').textContent = aMeta.join(' · ');
-  oDoc.querySelector('.popupPrompt').textContent = [oExchange.prompt || '', ...(oExchange.steers ?? []).map(oSteer => `Steer:\n${oSteer.prompt || ''}`)].filter(Boolean).join('\n\n');
-  const eBody = oDoc.querySelector('.popupBody');
-  const aNodes = markdownBlocks(oExchange.response || 'No response yet.');
-  eBody.replaceChildren(...aNodes.map(oNode => oDoc.importNode(oNode, true)));
+  renderMarkdown(oDoc.querySelector('.popupBody'), sResponse);
   oPopup.focus();
 }
+byId('closeResponseDialog').onclick = () => byId('responseDialog').close();
 async function refreshSplitFileStats() {
   if (!usesConversationPanels() || !sId || !sProject || (oNarrow.matches && mobileTab !== 'mobileTotalsTab')) return;
   const iReq = ++iSplitStatsRequest;
@@ -4777,7 +4778,7 @@ async function showPanel(sName, refresh = false) {
     } catch (oError) { if (iVersion === iPanelVersion) eBody.textContent = oError.message; }
     return;
   }
-  eBody.textContent = 'Loading…';
+  if (!refresh || sName !== 'Usage') eBody.textContent = 'Loading…';
   try {
     if (sName === 'Changes') {
       const files = await api('conversation-changes');
@@ -4927,6 +4928,11 @@ async function showPanel(sName, refresh = false) {
       if (!oData.length) eBody.append(element('p', 'No signed-in subscriptions.'));
       for (const row of oData) {
         const card = section(row.label);
+        if (row.id === 'copilot') {
+          card.append(copilotAllowanceView(row.windows.find(window => window.label === 'Coding')));
+          eBody.append(card);
+          continue;
+        }
         if (!row.windows.length) card.append(element('p', 'Allowance unavailable'));
         for (const w of row.windows) {
           card.append(element('strong', `${w.label} · ${percent(w.remaining)} left`));
@@ -5046,6 +5052,34 @@ async function events() {
   }
 }
 function percent(value) { return value == null ? 'Unknown' : `${Number(value.toFixed(1))}%`; }
+function copilotAllowanceView(window) {
+  if (window?.unlimited) return element('p', 'Coding allowance: Unlimited');
+  const usage = window && monthlyAllowance(window);
+  if (!usage) return element('p', 'Coding allowance unavailable');
+
+  const root = element('section');
+  root.className = 'copilotAllowance';
+  const bar = element('div');
+  bar.className = 'copilotAllowanceBar';
+  bar.title = `Actual usage: ${percent(usage.actual)}\nExpected usage: ${percent(usage.expected)}\nExcess usage: ${percent(usage.red)}\nRemaining allowance: ${percent(usage.grey)}`;
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', 'Monthly Copilot allowance used');
+  bar.setAttribute('aria-valuenow', usage.actual);
+  bar.setAttribute('aria-valuetext', bar.title.replaceAll('\n', '; '));
+  for (const [kind, value] of [['inPace', usage.green], ['excess', usage.red], ['remaining', usage.grey]]) {
+    if (value <= 0) continue;
+    const segment = element('span');
+    segment.className = `copilotAllowanceSegment ${kind}`;
+    segment.style.flexBasis = `${value}%`;
+    segment.append(element('span', `${kind === 'excess' ? '+' : ''}${percent(value)}`));
+    bar.append(segment);
+  }
+  const totals = element('div');
+  totals.className = 'copilotAllowanceTotals';
+  totals.append(element('span', `${percent(usage.actual)} used`), element('span', `${percent(usage.grey)} remaining`));
+  root.append(bar, totals);
+  return root;
+}
 function drawUsage(rows) {
   usageRows = rows;
   const header = byId('creditSummary');
@@ -5054,12 +5088,12 @@ function drawUsage(rows) {
   // Keep the 5-hour Codex, coding Copilot and rolling Go headlines independent of window order.
   const aWindows = row?.windows.filter(w => Number.isFinite(w.remaining)) ?? [];
   const headline = { 'openai-responses': '5 hour', copilot: 'Coding', 'opencode-go': 'rolling' }[row?.id];
-  const oWindow = aWindows.find(w => w.label === headline) ?? aWindows[0];
-  const allowance = row ? `${row.label} · ${oWindow ? `${percent(oWindow.remaining)} left` : 'Usage unavailable'}` : '';
+  const oWindow = aWindows.find(w => w.label === headline) ?? (row?.id === 'copilot' ? null : aWindows[0]);
+  const allowance = row ? `${row.label} · ${oWindow?.unlimited ? 'Unlimited' : oWindow ? `${percent(oWindow.remaining)} left` : 'Usage unavailable'}` : '';
   header.title = header.textContent = [allowance, oDetail?.cost != null ? `$${oDetail.cost.toFixed(4)}` : ''].filter(Boolean).join(' · ');
 }
 async function refreshUsage() {
-  if (sTab === 'Usage' && !byId('panel').hidden) await showPanel('Usage');
+  if (sTab === 'Usage' && !byId('panel').hidden) await showPanel('Usage', true);
   else drawUsage(await api('usage'));
 }
 byId('canvas').classList.toggle('centerFocus', preferences.center === true);

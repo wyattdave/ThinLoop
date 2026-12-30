@@ -24,6 +24,14 @@ The agent's `shell` tool prefers Git Bash and automatically falls back to native
 - **Terminal:** `thinloop setup-gitbash` does the same headlessly.
 - **Already have Git?** Point at it with `"gitBashPath": "D:/Apps/Git/bin/bash.exe"` in `%USERPROFILE%\.myharness\config.json`; standard install locations are detected automatically.
 
+### Shell job output and timing
+
+Foreground and detached shell-tool jobs default to `NO_COLOR=1`, `PAGER=cat`, and `GIT_PAGER=cat` when those variables are unset. Inherited values (including empty strings) and command-level overrides are preserved. The interactive terminal is unchanged.
+
+Completed jobs keep raw `stdout.txt` and `stderr.txt` in the returned `jobDirectory`. Previews use up to 6 KiB and 80 lines per stream; each model-facing result shares an 8 KiB budget including JSON escaping, with more room for stderr on failures. If a very long absolute job path cannot fit, the model result uses `jobs/<job id>` relative to the session directory. Truncated failures may include up to three diagnostic lines from a bounded scan of stderr first, then stdout; `highlightsPartial` means the scan didn't cover both logs in full.
+
+`timeoutMs` accepts 1–2,147,483,647 ms and covers the spawned shell until exit; it does not include command preparation, workspace change tracking, or preview formatting. `durationMs` measures from launch through completion or the termination wait. `timedOut` and `stopped` distinguish a timeout from cancellation, and `terminationFailed` means the shell was not observed exiting after a four-second grace period. Windows tree termination is best effort: even a confirmed shell exit does not guarantee that every descendant stopped. Neither the timeout nor the grace period is a hard end-to-end deadline. If termination could not be confirmed, logs may still be growing.
+
 ## Updates
 
 thinloop checks npm for a newer version when it starts (and hourly afterwards). When one is available, a small **↑** badge appears next to the Settings button and the **Update** card at the top of Settings shows the current vs. new version with a link to [npm](https://www.npmjs.com/package/@wyattdave/thinloop) to read the release notes. A globally installed thinloop updates itself with one click (`npm install -g @wyattdave/thinloop@latest`, then restart). npx runs have nothing on disk to update: the card tells you to relaunch with `npx @wyattdave/thinloop@latest web` instead.
@@ -38,22 +46,23 @@ thinloop checks npm for a newer version when it starts (and hourly afterwards). 
 
 The preference is saved in `%USERPROFILE%\.myharness\config.json` (`"updateChannel": "test"`) and survives restarts. To leave the program, switch Early Release off and Thinloop installs the current `latest` version the same way.
 
-### Publishing a release candidate (maintainers)
+### Publishing and promoting builds (maintainers)
 
-Use both a **SemVer prerelease suffix** (`-test.0`) and npm's **`test` dist-tag**. The suffix keeps the candidate out of ordinary stable dependency ranges, and the dist-tag lets Early Release users opt in without moving `latest`. Candidates are still public and visible in npm's version history; a Git tag or GitHub prerelease does not set an npm dist-tag.
-
-For example, when preparing `0.12.2`:
+Run these commands in your own terminal from the ThinLoop checkout. If npm needs you to sign in, run `npm login --registry=https://registry.npmjs.org/` and retry. npm handles browser approval and MFA; the release script does not collect passwords, tokens, or codes.
 
 ```powershell
-npm version 0.12.2-test.0 --no-git-tag-version
-npm pack --dry-run
-npm publish --tag test
-npm dist-tag ls @wyattdave/thinloop
+# On main with a clean working tree, choose a new unused version:
+npm run release:test -- 0.12.7
+
+# Later, after testing that exact build:
+npm run release:stable -- 0.12.7
 ```
 
-Verify that `test` points at `0.12.2-test.0` and `latest` is unchanged. For a revised candidate use `npm version prerelease --preid test --no-git-tag-version` **only when the current package version is already a candidate for the intended release**; it advances `0.12.2-test.0` to `0.12.2-test.1`. Then repeat the package review and `npm publish --tag test`.
+The test command bumps `package.json` and `package-lock.json` without creating a Git commit or tag, runs the tests, shows the tarball contents, and asks before publishing to the `test` tag. After publishing, review and commit the version bump. If you cancel or a check fails after the bump, review the two files and either commit the bump or revert it before retrying. If npm reports a write error, check `npm dist-tag ls @wyattdave/thinloop` before retrying; the registry may have received the write.
 
-Once the candidate passes testing, publish the tested source as a new unsuffixed version: `npm version 0.12.2 --no-git-tag-version`, review the package, then `npm publish --tag latest`. Do not point `latest` at a suffixed candidate. If an older ThinLoop installation does not detect the first suffixed candidate, bootstrap once with `npm install -g @wyattdave/thinloop@test`, then restart.
+The stable command requires `test` to point to the exact version you specify. After confirmation it moves `latest` to the same published tarball without rebuilding or republishing. It does not change `test` or your local files. Neither command pushes to GitHub.
+
+Test builds are public. These commands use normal versions so you can promote the exact artifact you tested. Default installs and ThinLoop's stable update channel follow `latest`, but a dependency range such as `^0.12.0` can also match a build tagged `test`.
 
 ### Updating or rolling back from the terminal
 
@@ -199,7 +208,7 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 - **Filter search** — `Ctrl+K` focuses the sidebar search; it matches conversation **prompt text** (not just titles), narrows by project, and shows a ten-row scrollable list with snippets.
 - **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** checks the provider every minute while a turn is waiting for credits and resumes it as soon as the provider reports credits are available.
 - **Terminal** — `Ctrl+J` toggles an interactive PowerShell panel. Each project has its own session in the current window, separate from model commands. Hiding it keeps commands running; refreshing or closing the window ends the sessions. Use Tab for completion, ↑ for history, Ctrl+click to open links, and Ctrl+C to copy a selection or interrupt a command. Drag the top edge to resize. Interactive commands like `npm login` can wait for browser authentication without a 30-second cutoff.
-- **Side panel** — tabs for **Changes**, **Files**, **Git** (staging, commits, and syncing local `main` with `origin/main` via fast-forward-only pulls and non-force pushes), **Usage** (subscription allowances; the top bar prioritizes Weekly for Codex, Coding for Copilot and rolling for OpenCode Go), **Preview** (launch or open a local workspace in a sandboxed browser panel) and **Conversation** (view context, copy transcript, export JSON).
+- **Side panel** — tabs for **Changes**, **Files**, **Git** (staging, commits, and syncing local `main` with `origin/main` via fast-forward-only pulls and non-force pushes), **Usage** (subscription allowances, including a monthly pacing bar for Copilot Coding; the top bar prioritizes Weekly for Codex, Coding for Copilot and rolling for OpenCode Go), **Preview** (launch or open a local workspace in a sandboxed browser panel) and **Conversation** (view context, copy transcript, export JSON).
 - **Settings** — provider accounts with status pills and live model discovery, model visibility shared across browsers and saved in `config.json` (existing visibility is imported when you open the previous browser and address), skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt. **Power** (Windows) sets when the computer stays awake: sleep normally (default), stay awake while a conversation is active, or stay awake while the workbench is open — the display can still turn off and manual sleep always works.
 - **Usage metrics** (Settings → Providers) — explore saved conversations, tokens in/out, turn run time, and recorded file changes. Click a provider slice, model bar, or project bar to cross-filter the report. Projects are labeled using their root `package.json` name when available, otherwise their folder name.
 
@@ -243,6 +252,8 @@ thinloop trust|untrust [folder]
 Slash commands inside a session: `/model`, `/effort`, `/theme`, `/context`, `/undo`, `/skills`, `/<skill-name>`, `/quit`.
 
 ## Skills, trust and instructions
+
+The model is instructed to stay in the conversation’s project folder and ask before accessing a specific path outside it. This is a model instruction, not an enforced filesystem sandbox: Git Bash and PowerShell still run with your Windows account’s permissions.
 
 Edit `%USERPROFILE%\.myharness\instruction.md` to customize the instructions appended to the system prompt. It is created blank, so nothing is added to the model's context unless you write something. `## Code standards` applies to every model turn. `## Setup` applies only to the first turn of a new conversation when you check **Setup** beside the folder picker. This choice is saved with drafts, including scheduled ones.
 

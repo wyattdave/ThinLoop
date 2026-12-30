@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { addProjectScope } from './project-scope.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runShell, shellTool } from '../tools/shell.js';
+import { boundShellMessages, serializeShellResult } from '../tools/shell-result.js';
 import { revealChildren, skillLine } from './discovery.js';
 import { resolveShell } from '../tools/shell-backend.js';
 import { flushPendingChanges, scheduleRecordChanges, snapshot } from './changes.js';
@@ -96,11 +98,12 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       const aTranscript = await session.read();
       const iBeforeShellLen = aTranscript.length;
       let aMessages = session.readModelContext ? await session.readModelContext(aTranscript) : aTranscript;
+      aMessages = boundShellMessages(aMessages);
       if (prepareCompaction) {
         const oCompacted = await prepareCompaction(aMessages, { signal, anchorTokens: iMeasuredAnchorTokens });
         if (oCompacted?.compacted) {
           await session.saveModelContext(aTranscript, oCompacted.messages);
-          aMessages = oCompacted.messages;
+          aMessages = boundShellMessages(oCompacted.messages);
           iEphemeralIndex = -1;
         }
       }
@@ -163,7 +166,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       }
       // Pasted images travel as OpenAI-style content parts; the transcript keeps a
       // compact { content, images } pair instead of duplicating the base64 payload.
-      const aWire = aMessages.map(({ images, selection, turnError, steer, ...message }) => {
+      const aWire = addProjectScope(aMessages).map(({ images, selection, turnError, steer, shellOutput, ...message }) => {
         if (!images?.length) return message;
         if (textOnly) return { ...message, content: `${message.content || ''}\n[${images.length} earlier image(s) unavailable to this text-only model]` };
         return { ...message, content: [
@@ -183,7 +186,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
             const oCompacted = await prepareCompaction(aMessages, { signal, force: true }).catch(() => null);
             if (oCompacted?.compacted) {
               await session.saveModelContext(aTranscript, oCompacted.messages);
-              aMessages = oCompacted.messages;
+              aMessages = boundShellMessages(oCompacted.messages);
               iEphemeralIndex = -1;
               return null; // next loop iteration rebuilds the wire format from the compacted context
             }
@@ -243,7 +246,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         if (oBefore && sLastJob) scheduleRecordChanges(session.workspace, sLastJob, oBefore);
         for (let i = 0; i < aCalls.length; i++) {
           const oResult = aResults[i];
-          aBatch.push({ role: 'tool', tool_call_id: aCalls[i].id, content: JSON.stringify(oResult) });
+          aBatch.push({ role: 'tool', tool_call_id: aCalls[i].id, content: serializeShellResult(oResult) });
           onResult?.(oResult);
         }
       } else {
@@ -261,7 +264,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
             oResult = { error: oError.message };
           }
           revealChildren(oResult, skills);
-          aBatch.push({ role: 'tool', tool_call_id: oCall.id, content: JSON.stringify(oResult) });
+          aBatch.push({ role: 'tool', tool_call_id: oCall.id, content: serializeShellResult(oResult) });
           onResult?.(oResult);
         }
       }

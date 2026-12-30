@@ -112,5 +112,10 @@ test('system prompt adapts PowerShell executable to the detected shell backend',
   await runTurn({ session: oSession, provider: oProvider, task: 'hi again', backend: { kind: 'bash', executable: 'bash.exe', powershell: 'pwsh.exe' }, onText: noop, onTool: noop, onResult: noop, onMeter: noop });
   assert.match(aPrompts[0], /use `powershell\.exe -NoProfile -Command - <<'EOF'` with a closing EOF on its own line\./);
   assert.doesNotMatch(aPrompts[0], /pwsh\.exe/);
+  for (const prompt of aPrompts) {
+    assert.match(prompt, /Project scope:.*outside it without the user's explicit approval/);
+    assert.match(prompt, /wait for the user to approve before making any tool call that needs it/);
+  }
+  assert.doesNotMatch((await oSession.read())[0].content, /Project scope:/, 'scope is attached at inference time');
   assert.match(aPrompts[1], /use `pwsh\.exe -NoProfile -Command - <<'EOF'` with a closing EOF on its own line\./);
 });

@@ -158,6 +158,15 @@ button.splitPromptTag{padding:2px 0;border:0;background:none;font:inherit;font-w
 #creditSummary{width:auto;max-width:45vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:auto;font:12px Consolas,monospace;color:var(--accent);padding:6px}
 #panelBody .card{margin:12px 0;gap:5px}#panelBody .card>div{display:flex;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
 progress{width:100%;accent-color:var(--accent)}
+.copilotAllowance{display:grid;gap:4px;font:11px/1.4 Consolas,monospace;font-variant-numeric:tabular-nums}
+.copilotAllowanceBar{display:flex;height:20px;overflow:hidden;border-radius:4px;background:var(--line)}
+.copilotAllowanceSegment{display:grid;place-items:center;container-type:inline-size;min-width:0;overflow:hidden;color:var(--bg);font-weight:650;white-space:nowrap}
+.copilotAllowanceSegment.inPace{background:var(--accent)}
+.copilotAllowanceSegment.excess{background:var(--danger)}
+.copilotAllowanceSegment.remaining{background:#b9bdba;background:light-dark(#d8dad7,#b9bdba);color:#151617}
+.copilotAllowanceSegment span{display:none}
+@container (min-width: 7ch){.copilotAllowanceSegment span{display:block}}
+.copilotAllowanceTotals{display:flex;justify-content:space-between;flex-wrap:wrap;gap:0 8px;color:var(--muted)}
 #sidebar{width:clamp(255px,24vw,380px)}
 #searchBox{display:grid;gap:6px}
 #searchBox input{width:100%}
@@ -342,6 +351,12 @@ button.projectPickerTrigger{display:flex;align-items:center;justify-content:spac
 .markdown th{background:var(--surface)}
 .markdown hr{border:0;border-top:1px solid var(--line);margin:12px 0}
 .markdown a{color:var(--accent)}
+.popupBody,#responseDialogBody{min-width:0;margin:0;overflow:auto;scrollbar-gutter:stable;padding:clamp(12px,2.5vw,24px)}
+.popupBody{flex:1}
+#responseDialog{width:calc(100% - 20px);max-width:none;padding:0;overflow:hidden}
+#responseDialog[open]{display:flex;flex-direction:column}
+#closeResponseDialog{align-self:flex-end;margin:4px 4px 0;padding:2px 10px}
+#responseDialogBody{min-height:0}
 
 /* Inline API-key errors and update indicator */
 .inlineError{color:#e06c60;margin:0}
@@ -441,6 +456,8 @@ button.projectPickerTrigger{display:flex;align-items:center;justify-content:spac
 .splitPrimary {
   flex: 0 0 auto;
   max-height: 42%;
+  grid-auto-rows: max-content;
+  align-content: start;
   overflow: auto;
 }
 .splitFollow {
@@ -482,6 +499,7 @@ button.projectPickerTrigger{display:flex;align-items:center;justify-content:spac
   gap: 8px;
   padding-right: 2px;
 }
+#splitFollowList > .splitCard { flex: none; }
 .splitPromptHead {
   display: flex;
   align-items: center;
@@ -535,7 +553,7 @@ button.projectPickerTrigger{display:flex;align-items:center;justify-content:spac
   max-height: 8.5em;
   overflow: auto;
 }
-.splitPrimary .splitPromptBody {
+.splitPrimary .splitPromptBody, .splitCard:has(.splitSteerHead) .splitPromptBody {
   max-height: none;
 }
 .splitSteerHead {
@@ -553,9 +571,6 @@ button.projectPickerTrigger{display:flex;align-items:center;justify-content:spac
   letter-spacing: .06em;
   text-transform: uppercase;
   color: var(--warn);
-}
-.splitSteerBody {
-  max-height: 6em;
 }
 .splitStatsCard {
   flex: none;

@@ -99,8 +99,9 @@ test('text-only model can continue image history without modifying it or droppin
   };
   await executeTurn(options);
   assert.equal(requests.length, 2);
-  assert.match(requests[1][0].content, /Look at @image-1.*\n.*unavailable/);
-  assert.equal(requests[1][1].content, 'Continue');
+  const userMessages = requests[1].filter(message => message.role === 'user');
+  assert.match(userMessages[0].content, /Look at @image-1.*\n.*unavailable/);
+  assert.equal(userMessages[1].content, 'Continue');
   assert.deepEqual(history[0].images, [image]);
   assert.equal(history.at(-1).content, 'Done');
   await assert.rejects(executeTurn({ ...options, userContent: { content: 'New image', images: [image] } }), /vision model/);

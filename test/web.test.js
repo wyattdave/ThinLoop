@@ -22,7 +22,7 @@ import { startMenuShortcut } from '../web/startmenu.js';
 const exec = promisify(execFile);
 
 test('workbench browser modules parse before the UI initializes', async () => {
-  for (const sFile of ['app.js', 'terminal.js', 'metrics.js', 'project-picker.js', 'mailbox.js']) {
+  for (const sFile of ['app.js', 'terminal.js', 'copilot-allowance.js', 'metrics.js', 'project-picker.js', 'mailbox.js']) {
     const sPath = fileURLToPath(new URL(`../web/public/${sFile}`, import.meta.url));
     await exec(process.execPath, ['--check', sPath], { windowsHide: true });
   }
@@ -57,13 +57,14 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   const otherSession = await createSession(home, path.join(home, 'sessions'));
   const mobilePrompts = ['one', 'two', 'three', 'four', 'five'].map(number => `Mobile test prompt ${number}`);
   const mobileResponses = mobilePrompts.map(prompt => prompt.replace('prompt', 'answer'));
-  mobileResponses[0] += ' Long response.'.repeat(180);
+  mobileResponses[0] += ' Long response.'.repeat(450);
+  const steers = Array.from({ length: 9 }, (_, index) => ({ role: 'user', steer: true, content: 'Steer line ' + (index + 1) }));
   await session.append(mobilePrompts.flatMap((content, index) => [
-    { role: 'user', content }, { role: 'assistant', content: mobileResponses[index] }
+    { role: 'user', content }, ...(index === 0 ? steers : []), { role: 'assistant', content: mobileResponses[index] }
   ]));
   await session.recordTurn({ userIndex: 1, provider: 'openai-responses', model: 'one', startedAt: 100, finishedAt: 200, inputTokens: 20 });
-  await session.recordTurn({ userIndex: 3, provider: 'copilot', model: 'two', startedAt: 200, finishedAt: 300, inputTokens: 10, summary: 'Checked the mobile work feed.' });
-  for (const userIndex of [5, 7, 9]) await session.recordTurn({ userIndex });
+  await session.recordTurn({ userIndex: 3 + steers.length, provider: 'copilot', model: 'two', startedAt: 200, finishedAt: 300, inputTokens: 10, summary: 'Checked the mobile work feed.' });
+  for (const userIndex of [5, 7, 9]) await session.recordTurn({ userIndex: userIndex + steers.length });
   await otherSession.append([{ role: 'user', content: 'Archived test prompt' }, { role: 'assistant', content: 'Done.' }]);
   await otherSession.recordTurn({ provider: 'openai-responses', model: 'three', startedAt: 200, finishedAt: 300, inputTokens: 25 });
   await writeFile(path.join(home, 'config.json'), JSON.stringify({
@@ -83,6 +84,9 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   } };
   const sProfile = path.join(home, 'browser-profile');
   const { url, shutdown } = await startWeb({ home, cwd: project, port: 0, provider, updateStatus: async () => null,
+    usage: async () => [{ id: 'copilot', label: 'Copilot', windows: [
+      { label: 'Coding', remaining: 35, reset: Date.UTC(2026, 4, 1) }, { label: 'completions', remaining: 80 }
+    ] }],
     openPreviewBrowser: url => opened.push(url), makeAwakeController: () => fakeAwakeController() });
   let oChild;
   let oSocket;
@@ -157,6 +161,7 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await cdp('Runtime.enable');
   await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `
     localStorage.setItem('thinloop.picker', JSON.stringify({ hidden: { 'openai-responses': ['legacy-model'] } }));
+    localStorage.setItem('thinloop.splitView', 'true');
   ` });
   await cdp('Page.navigate', { url });
   let oBootState = null;
@@ -384,6 +389,90 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.ok(relaunchedURL);
   assert.deepEqual(aErrors, [], 'The preview controls should not cause browser errors');
 
+  await evalJs(`document.getElementById('closePanel').click()`);
+  await clickFolder('Inbox');
+  await until(() => evalJs(`(() => {
+    const row = [...document.querySelectorAll('#mailRows .mailMain')].find(button => button.textContent.includes('Mobile test prompt one'));
+    if (!row) return false;
+    row.click();
+    return true;
+  })()`));
+  await until(() => evalJs(`document.querySelector('#splitMainPrompt .splitSteerHead')?.getClientRects().length`));
+  assert.deepEqual(await evalJs(`(() => {
+    const card = document.getElementById('splitMainPrompt');
+    const bodies = [...card.querySelectorAll('.splitPromptBody')];
+    card.scrollTop = card.scrollHeight;
+    return { scrolls: card.scrollTop > 0, unclipped: bodies.every(body => body.scrollHeight <= body.clientHeight),
+      lastVisible: bodies.at(-1).getBoundingClientRect().bottom <= card.getBoundingClientRect().bottom };
+  })()`), { scrolls: true, unclipped: true, lastVisible: true });
+  await evalJs(`document.querySelector('#splitMainPrompt [data-prompt-select]').click()`);
+  assert.equal(await evalJs(`document.getElementById('splitMainPrompt').scrollTop > 0`), true, 'rerender should preserve the prompt scroll');
+  const openResponse = `document.getElementById('splitResponseSection').dispatchEvent(new MouseEvent('dblclick'))`;
+  const popup = await cdp('Runtime.evaluate', { expression: `(() => {
+    const openWindow = window.open;
+    try {
+      window.open = (...args) => (window.thinloopTestPopup = openWindow(...args));
+      ${openResponse};
+      return Boolean(window.thinloopTestPopup);
+    } finally { window.open = openWindow; }
+  })()`, userGesture: true, returnByValue: true });
+  assert.equal(popup.result.value, true);
+  await until(() => evalJs(`(() => {
+    const popup = window.thinloopTestPopup;
+    return popup.getComputedStyle(popup.document.body).display === 'flex';
+  })()`));
+  assert.deepEqual(await evalJs(`(() => {
+    const popup = window.thinloopTestPopup;
+    const body = popup.document.body;
+    const response = body.firstElementChild;
+    response.scrollTop = response.scrollHeight;
+    const result = { onlyResponse: body.children.length === 1 && body.textContent.startsWith('Mobile test answer one') && !body.textContent.includes('Steer line'),
+      fullWidth: response.offsetWidth === body.clientWidth, scrolls: response.scrollTop > 0 };
+    popup.close();
+    return result;
+  })()`), { onlyResponse: true, fullWidth: true, scrolls: true });
+
+  await evalJs(`(() => {
+    const openWindow = window.open;
+    try { window.open = () => null; ${openResponse}; }
+    finally { window.open = openWindow; }
+  })()`);
+  assert.equal(await evalJs(`(() => {
+    const dialog = document.getElementById('responseDialog');
+    const response = document.getElementById('responseDialogBody');
+    return dialog.open && dialog.clientWidth > innerWidth - 30 && response.scrollHeight > response.clientHeight &&
+      response.textContent.startsWith('Mobile test answer one');
+  })()`), true, 'blocked popup should show the same scrollable response in a wide dialog');
+  await evalJs(`document.getElementById('closeResponseDialog').click()`);
+
+  await evalJs(`(() => {
+    const NativeDate = window.Date;
+    window.Date = class extends NativeDate {
+      constructor(...args) { super(...(args.length ? args : ['2026-04-16T00:00:00Z'])); }
+    };
+  })()`);
+  assert.equal(await click('Usage', '#tabs'), true);
+  await until(() => evalJs(`document.querySelector('.copilotAllowanceBar')?.offsetWidth`));
+  assert.deepEqual(await evalJs(`(() => {
+    const bar = document.querySelector('.copilotAllowanceBar');
+    return { widths: [...bar.children].map(segment => segment.style.flexBasis),
+      tooltip: bar.title.split('\\n'), totals: [...bar.nextElementSibling.children].map(label => label.textContent),
+      noCompletions: !document.querySelector('#panelBody').textContent.includes('completions') };
+  })()`), { widths: ['50%', '15%', '35%'], tooltip: ['Actual usage: 65%', 'Expected usage: 50%', 'Excess usage: 15%', 'Remaining allowance: 35%'],
+    totals: ['65% used', '35% remaining'], noCompletions: true });
+  assert.deepEqual(await evalJs(`(() => {
+    const bar = document.querySelector('.copilotAllowanceBar');
+    const redLabel = bar.querySelector('.excess span');
+    bar.style.width = '400px';
+    const wide = getComputedStyle(redLabel).display;
+    bar.style.width = '180px';
+    const narrow = getComputedStyle(redLabel).display;
+    bar.style.removeProperty('width');
+    return { wide, narrow, label: redLabel.textContent };
+  })()`), { wide: 'block', narrow: 'none', label: '+15%' });
+  await evalJs(`fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'preferences', mode: 'update', preferences: { splitView: false } }) }).then(response => response.json())`);
+
   await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 760, deviceScaleFactor: 1, mobile: true });
   await cdp('Page.reload');
   const visible = selector => evalJs(`Boolean(document.querySelector(${JSON.stringify(selector)})?.getClientRects().length)`);
@@ -411,7 +500,7 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.equal(await evalJs(`document.getElementById('task').value`), 'Unsent follow-up');
   await evalJs(`document.getElementById('task').value = ''; document.getElementById('mobilePromptsTab').click()`);
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('#splitLeft .splitPromptBody')].map(node => node.textContent)`),
-    mobilePrompts);
+    [mobilePrompts[0], ...steers.map(steer => steer.content), ...mobilePrompts.slice(1)]);
   const promptText = 'document.querySelector("#splitFollowList .splitPromptBody")';
   assert.equal(await evalJs(`getComputedStyle(${promptText}).userSelect`), 'text');
   await evalJs(`getSelection().selectAllChildren(${promptText}); ${promptText}.click()`);

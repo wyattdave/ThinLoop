@@ -18,10 +18,11 @@ function windowData(label, remaining, reset) {
 
 export function usageWindows(id, data) {
   if (id === 'copilot') {
-    const aWindows = Object.entries(data.quota_snapshots ?? {}).map(([key, quota]) => {
+    const aWindows = Object.entries(data.quota_snapshots ?? {}).filter(([key]) => key !== 'completions').map(([key, quota]) => {
       const left = quota.remaining ?? quota.quota_remaining;
       const percent = quota.percent_remaining ?? (Number.isFinite(left) && quota.entitlement > 0 ? 100 * left / quota.entitlement : null);
-      return windowData(key === 'premium_interactions' ? 'Coding' : key.replaceAll('_', ' '), quota.unlimited ? 100 : percent, data.quota_reset_date_utc ?? data.quota_reset_date);
+      const window = windowData(key === 'premium_interactions' ? 'Coding' : key.replaceAll('_', ' '), quota.unlimited ? 100 : percent, data.quota_reset_date_utc ?? data.quota_reset_date);
+      return quota.unlimited ? { ...window, unlimited: true } : window;
     });
     // Premium interactions are the headline allowance; keep the rest in API order.
     const headline = w => w.label === 'Coding' || w.label.startsWith('premium');

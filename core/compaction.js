@@ -3,6 +3,8 @@
 // so provider prompt caching works cleanly on resume, while replacing bulky history with a
 // structured <compacted_history> summary and preserving the most recent turns verbatim.
 
+import { boundShellMessages, isWorkbenchShellOutput, parseShellResult } from '../tools/shell-result.js';
+
 const sOpenTag = '<compacted_history>';
 const sCloseTag = '</compacted_history>';
 const iCharsPerToken = 4;
@@ -144,10 +146,18 @@ export function pruneToolOutputs(aMessages, iKeepTokens = oDefaultCompaction.kee
   let iSavedChars = 0;
   const aNext = aMessages.map((oMessage, iIndex) => {
     if (iIndex < iPrefixEnd || iIndex >= iKeepFrom) return oMessage;
-    if (oMessage.role !== 'tool' || typeof oMessage.content !== 'string') return oMessage;
+    const bWorkbench = isWorkbenchShellOutput(oMessage, aMessages[iIndex - 1]);
+    if ((!bWorkbench && oMessage.role !== 'tool') || typeof oMessage.content !== 'string') return oMessage;
     if (oMessage.content.length <= minPruneChars || oMessage.content.startsWith('[Output pruned:')) return oMessage;
     const sToolName = oToolNames.get(oMessage.tool_call_id) ?? 'tool';
-    const sStub = `[Output pruned: ${sToolName} (${oMessage.content.length} chars)]`;
+    const bShell = bWorkbench || sToolName === 'shell';
+    if (bShell && oMessage.content.startsWith('{"outputPruned":true,')) return oMessage;
+    const oShell = bShell && parseShellResult(oMessage.content);
+    if (bWorkbench && !oShell) return oMessage;
+    const sStub = oShell ? JSON.stringify({ outputPruned: true, jobDirectory: oShell.jobDirectory,
+      exitCode: oShell.exitCode, timedOut: oShell.timedOut, ...(oShell.stopped && { stopped: true }),
+      ...(oShell.terminationFailed && { terminationFailed: true }), stdout: 'stdout.txt', stderr: 'stderr.txt' }) : `[Output pruned: ${sToolName} (${oMessage.content.length} chars)]`;
+    if (oShell && sStub.length >= oMessage.content.length) return oMessage;
     iPruned++;
     iSavedChars += oMessage.content.length - sStub.length;
     return { ...oMessage, content: sStub };
@@ -295,7 +305,7 @@ export async function summarizeHistory(aToSummarize, sPreviousSummary, oProvider
 }
 
 export async function compactMessages(aMessages, oProvider, { keepTokens = oDefaultCompaction.keepTokens, minPruneChars = oDefaultCompaction.minPruneChars, messages: aOverride, signal } = {}) {
-  const aScoped = aOverride ?? aMessages;
+  const aScoped = boundShellMessages(aOverride ?? aMessages);
   const iBeforeTokens = estimateTokens(aScoped);
   const oPruned = pruneToolOutputs(aScoped, keepTokens, { minPruneChars });
   const oSplit = findCompactionBoundary(oPruned.messages, keepTokens);

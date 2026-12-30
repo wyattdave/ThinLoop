@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createSession, resumeSession } from './core/session.js';
 import { runTurn } from './core/loop.js';
+import { addProjectScope } from './core/project-scope.js';
 import { discover, instructions, loadSkill, skillLine, slashSkillIndex, installStarterSkill } from './core/discovery.js';
 import { changeTrust, harnessHome, readConfig } from './core/trust.js';
 import { resolveShell } from './tools/shell-backend.js';
@@ -230,7 +231,7 @@ async function main() {
           const aCtx = await oSession.readModelContext();
           const sExtra = await instructions();
           if (sExtra && aCtx[0]?.role === 'system') aCtx[0].content += `\n\n${sExtra}`;
-          console.log(JSON.stringify(aCtx, null, 2)); return;
+          console.log(JSON.stringify(addProjectScope(aCtx), null, 2)); return;
         }
         case '/undo': await oSession.undo(); console.log('Previous conversation context restored.'); return;
         default: {

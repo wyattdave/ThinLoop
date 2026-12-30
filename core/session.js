@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { once } from 'node:events';
 import path from 'node:path';
 import { savedJobResult } from '../tools/shell.js';
+import { serializeShellResult } from '../tools/shell-result.js';
 
 export async function createSession(sWorkspace, sSessionsRoot = path.join(homedir(), '.myharness', 'sessions')) {
   const sDirectory = path.join(sSessionsRoot, randomUUID());
@@ -128,7 +129,7 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
               }
               try {
                 const oRes = await savedJobResult(path.join(sDirectory, 'jobs', oJob.jobId));
-                aTools.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(oRes) });
+                aTools.push({ role: 'tool', tool_call_id: call.id, content: serializeShellResult(oRes) });
               } catch (cause) {
                 const error = new Error(`Interrupted shell command; verify its outcome before continuing:\n${oJob.command}`, { cause });
                 error.code = 'UNCERTAIN_COMMAND';
@@ -145,13 +146,13 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
               throw error;
             }
             if (task.shell) {
-              await append([{ role: 'user', content: task.task }, { role: 'assistant', content: JSON.stringify(result, null, 2) }]);
+              await append([{ role: 'user', content: task.task }, { role: 'assistant', shellOutput: true, content: JSON.stringify(result, null, 2) }]);
             } else {
               const batch = marker.batch;
               const remaining = batch[0].tool_calls.slice(batch.length - 1);
               // Only this job was launched. Let the model reconsider later calls after recovery.
               await append([...batch, ...remaining.map((call, i) => ({ role: 'tool', tool_call_id: call.id,
-                content: JSON.stringify(i === 0 ? result : { error: 'Not executed before the workbench stopped.' }) }))]);
+                content: serializeShellResult(i === 0 ? result : { error: 'Not executed before the workbench stopped.' }) }))]);
             }
           }
           messages = await read();

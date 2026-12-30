@@ -21,10 +21,9 @@ test('preview preserves head and tail without splitting multi-byte UTF-8 charact
   const sResult = await preview(sFile);
   assert.ok(sResult.startsWith('HEAD_MARKER_'));
   assert.ok(sResult.endsWith('_TAIL_MARKER'));
-  assert.match(sResult, /bytes omitted; preview truncated; full output in job directory/);
+  assert.match(sResult, /preview truncated; see saved log/);
   assert.ok(!sResult.includes('\uFFFD'), 'preview must not introduce UTF-8 replacement characters');
-  assert.equal(iPreviewBytes, 12288);
-  assert.ok(Buffer.byteLength(sResult, 'utf8') < iPreviewBytes + 256);
+  assert.ok(Buffer.byteLength(sResult, 'utf8') <= iPreviewBytes);
 });
 
 test('session.read() caches transcript in memory while picking up external edits', async t => {

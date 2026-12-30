@@ -17,6 +17,7 @@ import { isNewer, runGlobalUpdate, updateStatus as defaultUpdateStatus } from '.
 import { mcpCatalog, mcpPrompt, mcpResource } from './mcp.js';
 import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from '../core/trust.js';
 import { executeTurn } from '../core/loop.js';
+import { addProjectScope, projectScope } from '../core/project-scope.js';
 import { compactMessages, estimateTokens, estimateTokensWithAnchor, findLowQuotaWindow, oDefaultCompaction, resolveVendorCompaction } from '../core/compaction.js';
 import { findProjectIcon, findProjectName, workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
@@ -49,6 +50,7 @@ const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.j
 
 oAssets.set('/mailbox.js', ['mailbox.js', 'text/javascript']);
 oAssets.set('/metrics.js', ['metrics.js', 'text/javascript']);
+oAssets.set('/copilot-allowance.js', ['copilot-allowance.js', 'text/javascript']);
 oAssets.set('/project-picker.js', ['project-picker.js', 'text/javascript']);
 oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
 for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
@@ -292,12 +294,15 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       let oRes;
       try { oRes = JSON.parse(oMessage.content); } catch { return oMessage; }
       if (!oRes || typeof oRes !== 'object') return oMessage;
-      if (!oRes.error && !oRes.timedOut && !oRes.exitCode) {
+      if (!oRes.error && !oRes.timedOut && !oRes.stopped && !oRes.terminationFailed && !oRes.signal && !oRes.exitCode) {
         return { role: 'tool', tool_call_id: oMessage.tool_call_id, content: '{}' };
       }
       const oErr = {};
       if (oRes.exitCode) oErr.exitCode = oRes.exitCode;
       if (oRes.timedOut) oErr.timedOut = true;
+      if (oRes.stopped) oErr.stopped = true;
+      if (oRes.terminationFailed) oErr.terminationFailed = true;
+      if (oRes.signal) oErr.signal = oRes.signal;
       if (oRes.error) oErr.error = oRes.error;
       else if (oRes.stderr) oErr.stderr = oRes.stderr;
       return { role: 'tool', tool_call_id: oMessage.tool_call_id, content: JSON.stringify(oErr) };
@@ -490,7 +495,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               const messages = [{ role: 'user', content: sTask }];
               try {
                 const result = await runShell({ command: sTask.slice(1), timeoutMs: 120000 }, oChat.session, backend, signal, beforeShell);
-                messages.push({ role: 'assistant', content: JSON.stringify(result, null, 2) });
+                messages.push({ role: 'assistant', shellOutput: true, content: JSON.stringify(result, null, 2) });
               } finally {
                 if (signal.aborted) messages.push({ role: 'assistant', content: 'Stopped by user.' });
                 await oChat.session.append(messages);
@@ -1123,7 +1128,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const aMessages = await oChat.session.readModelContext();
       const sExtra = await instructions(home, oBody.setup === true);
       if (sExtra && aMessages[0]?.role === 'system') aMessages[0].content += `\n\n${sExtra}`;
-      return { messages: aMessages };
+      return { messages: addProjectScope(aMessages) };
     }
     if (oBody.action === 'export-conversations') {
       return exportConversationsBundle(home, {
@@ -1197,7 +1202,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oBody.action === 'system-prompt') {
       const prompt = await readFile(new URL('../prompt.md', import.meta.url), 'utf8');
       const sExtra = await instructions(home, oBody.setup === true);
-      return { prompt: sExtra ? `${prompt.trim()}\n\n${sExtra}` : prompt.trim() };
+      return { prompt: [prompt.trim(), sExtra, projectScope].filter(Boolean).join('\n\n') };
     }
     if (oBody.action === 'search') {
       const sQuery = String(oBody.query ?? '').toLowerCase().trim();
