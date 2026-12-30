@@ -6,8 +6,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runShell, savedJobResult } from '../tools/shell.js';
+import { resolveShell } from '../tools/shell-backend.js';
 
-const oBackend = { kind: 'bash', executable: process.platform === 'win32' ? 'bash.exe' : 'bash' };
+// Use Git for Windows even when PowerShell's PATH does not expose bash.exe.
+const oBackend = process.platform === 'win32' ? await resolveShell() : { kind: 'bash', executable: 'bash' };
+assert.equal(oBackend.kind, 'bash', 'These tests require Git Bash on Windows.');
 const oOptions = { trackChanges: false };
 
 async function fixture(t) {

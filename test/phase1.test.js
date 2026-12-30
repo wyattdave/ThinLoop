@@ -18,7 +18,9 @@ test('Git Bash override, quoted PowerShell heredoc, and native fallback', { skip
   const session = { directory: root, workspace: root };
   const bash = await resolveShell();
   assert.equal(bash.kind, 'bash');
-  assert.deepEqual(await resolveShell({ gitBashPath: bash.executable }, {}), bash);
+  assert.deepEqual(await resolveShell({ gitBashPath: bash.executable }, {}), {
+    kind: 'bash', executable: bash.executable, powershell: 'powershell.exe'
+  });
   await assert.rejects(resolveShell({ gitBashPath: path.join(root, 'missing.exe') }), /gitBashPath/);
   const legacyDir = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0');
   const modernDir = path.join(process.env.ProgramFiles, 'PowerShell', '7');

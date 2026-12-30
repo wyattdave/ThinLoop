@@ -7,9 +7,12 @@ import { createSession } from '../core/session.js';
 import { executeTurn } from '../core/loop.js';
 import { pruneToolOutputs } from '../core/compaction.js';
 import { runShell, savedJobResult } from '../tools/shell.js';
+import { resolveShell } from '../tools/shell-backend.js';
 import { iPreviewBytes, iPreviewLines, iShellResultBytes, serializeShellResult } from '../tools/shell-result.js';
 
-const oBackend = { kind: 'bash', executable: process.platform === 'win32' ? 'bash.exe' : 'bash' };
+// Use Git for Windows even when PowerShell's PATH does not expose bash.exe.
+const oBackend = process.platform === 'win32' ? await resolveShell() : { kind: 'bash', executable: 'bash' };
+assert.equal(oBackend.kind, 'bash', 'These tests require Git Bash on Windows.');
 const oCallbacks = { onText() {}, onTool() {}, onMeter() {} };
 
 async function tempDirectory(t) {

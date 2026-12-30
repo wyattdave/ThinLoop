@@ -13,7 +13,7 @@ const registryRead = [registry, '--prefer-online', '--fetch-retries=0', '--fetch
 const root = fileURLToPath(new URL('../', import.meta.url));
 const usage = 'Usage: npm run release:test -- <version>\n       npm run release:stable -- <tested-version>';
 
-function run(command, args, { capture = false } = {}) {
+function run(command, args, { capture = false, label = command } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, windowsHide: true,
       stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit' });
@@ -22,7 +22,7 @@ function run(command, args, { capture = false } = {}) {
     child.once('error', reject);
     child.once('close', (code, signal) => {
       if (code === 0) resolve(output.trim());
-      else reject(new Error(`${args.slice(0, 2).join(' ')} exited with ${signal ?? code}.`));
+      else reject(new Error(`${label} exited with ${signal ?? code}.`));
     });
   });
 }
@@ -31,7 +31,7 @@ function run(command, args, { capture = false } = {}) {
 // shell quoting. Inherited terminal streams let npm handle login/MFA itself.
 function npm(args, options) {
   if (!process.env.npm_execpath) throw new Error('Run this command through npm.');
-  return run(process.execPath, [process.env.npm_execpath, ...args], options);
+  return run(process.execPath, [process.env.npm_execpath, ...args], { ...options, label: `npm ${args[0]}` });
 }
 
 async function confirm(message) {
