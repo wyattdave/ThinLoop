@@ -128,7 +128,7 @@ test('compactMessages keeps system prefix byte-for-byte identical and rolls prev
   assert.ok(extractCompactedSummary(oSecond.messages[1]).includes('Goal #2'));
 });
 
-test('findLowQuotaWindow triggers when remaining quota is between >0% and thresholdPercent', () => {
+test('findLowQuotaWindow permits only 1–4% of the lowest applicable allowance', () => {
   const aUsage = [
     { id: 'openai-responses', windows: [{ label: '5 hour', remaining: 4, reset: 999 }, { label: 'Weekly', remaining: 60, reset: 1999 }] },
     { id: 'copilot', windows: [{ label: 'Coding', remaining: 50, reset: 999 }] },
@@ -137,6 +137,11 @@ test('findLowQuotaWindow triggers when remaining quota is between >0% and thresh
   assert.equal(findLowQuotaWindow(aUsage, 'openai-responses')?.label, '5 hour');
   assert.equal(findLowQuotaWindow(aUsage, 'copilot'), null);
   assert.equal(findLowQuotaWindow(aUsage, 'opencode-go'), null, '0% remaining means already exhausted');
+  const windowAt = (remaining, ...other) => findLowQuotaWindow([{ id: 'openai-responses', windows: [{ remaining }, ...other] }], 'openai-responses');
+  for (const remaining of [null, 0, 0.99, 4.01, 5, 12]) assert.equal(windowAt(remaining), null);
+  for (const remaining of [1, 2.5, 4]) assert.equal(windowAt(remaining)?.remaining, remaining);
+  assert.equal(windowAt(4, { remaining: 0 }), null, 'a second window cannot override exhausted credits');
+  assert.equal(findLowQuotaWindow([{ id: 'copilot', windows: [{ label: 'chat', remaining: 0 }, { label: 'Coding', remaining: 3 }] }], 'copilot')?.label, 'Coding');
 });
 
 test('model context survives reopening and appending but does not mask transcript edits or undone turns', async t => {
@@ -321,6 +326,16 @@ test('executeTurn prunes bulky old tool outputs once per turn into the model con
     { role: 'assistant', content: 'recent reply ' + 'z'.repeat(15000) }
   ]);
   const aBefore = await oSession.read();
+  let pruneChecks = 0;
+  await executeTurn({ session: oSession, task: 'continue without pruning', backend: { kind: 'bash' },
+    provider: { async *stream({ messages }) {
+      assert.equal(messages.find(message => message.tool_call_id === 'call1').content, sBulky);
+      yield { textDelta: 'Finished.' };
+    } },
+    canPrune: () => { pruneChecks++; return false; },
+    onPrune: () => assert.fail('the quota gate should prevent pruning'), onText: () => {}, onMeter: () => {} });
+  assert.equal(pruneChecks, 1);
+  assert.deepEqual(await oSession.readModelContext(), await oSession.read(), 'skipping pruning does not save a compacted context');
   const aRequests = [];
   let iInferenceCalls = 0;
   const oProvider = {
@@ -500,65 +515,81 @@ test('executeTurn records the cache hit ratio on the meter', async t => {
   assert.equal(aMeters[0].cacheHitRatio, 0.75);
 });
 
-test('background precompute is held at 12% quota and swapped in at the 5% trigger without a second summarize call', async t => {
-  const sHome = await mkdtemp(path.join(os.tmpdir(), 'thinloop-precompute-'));
-  t.after(() => rm(sHome, { recursive: true, force: true, maxRetries: 5 }));
-  let iQuotaPercent = 12;
-  let iSummaryCalls = 0;
-  const aInferenceRequests = [];
-  const oProvider = {
-    async *stream({ messages }) {
-      if (messages[0]?.role === 'system' && messages[0].content.includes('compacting an ongoing coding-agent conversation')) {
-        iSummaryCalls++;
-        yield { textDelta: '## 1. User Goal & Hard Constraints\\nPrecompute goal\\n## 2. Key Decisions & Findings\\nOK\\n## 3. Files Modified / Inspected\\nnone\\n## 4. Current State & Exact Next Steps\\nContinue' };
-        return;
-      }
-      aInferenceRequests.push(messages);
-      yield { textDelta: 'Answered.' };
-      yield { usage: { prompt_tokens: 60, completion_tokens: 10 } };
+test('quota gate skips background, exhausted and just-outside-band summaries, and queues a follow-up during compaction', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-quota-gate-'));
+  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 5 }));
+  const session = await createSession(home, path.join(home, 'sessions'));
+  await session.append(Array.from({ length: 4 }, (_, index) => [
+    { role: 'user', content: 'Old prompt ' + index + ' ' + 'a'.repeat(30000) },
+    { role: 'assistant', content: 'Old answer ' + index + ' ' + 'b'.repeat(30000) }
+  ]).flat());
+  const id = path.basename(session.directory);
+  const compaction = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(() => release.resolve());
+  let remaining = 12;
+  let summaries = 0;
+  const requests = [];
+  const provider = { async *stream({ messages }) {
+    if (messages[0]?.content.includes('compacting an ongoing coding-agent conversation')) {
+      summaries++;
+      compaction.resolve();
+      if (remaining === 4) await release.promise;
+      yield { textDelta: 'Summary of the older conversation.' };
+      return;
     }
-  };
-  const oService = await startWeb({ home: sHome, cwd: sHome, port: 0, model: 'fixture', provider: oProvider,
-    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: iQuotaPercent, reset: Date.now() + 60000 }] }],
-    updateStatus: async () => null });
-  t.after(async () => { oService.server.closeAllConnections(); await new Promise(r => oService.server.close(r)); });
-  const oSession = await createSession(sHome, path.join(sHome, 'sessions'));
-  await oSession.append([
-    { role: 'user', content: 'big turn 1 ' + 'a'.repeat(50000) },
-    { role: 'assistant', content: 'big reply ' + 'b'.repeat(50000) }
-  ]);
-  const sId = path.basename(oSession.directory);
-  // Restart so the server restores the seeded session (same pattern as the cold-start test).
-  oService.server.closeAllConnections();
-  await new Promise(r => oService.server.close(r));
-  const oService2 = await startWeb({ home: sHome, cwd: sHome, port: 0, model: 'fixture', provider: oProvider,
-    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining: iQuotaPercent, reset: Date.now() + 60000 }] }],
-    updateStatus: async () => null });
-  t.after(async () => { oService2.server.closeAllConnections(); await new Promise(r => oService2.server.close(r)); });
-  const oUrl2 = new URL(oService2.url);
-  const call = async (sAction, oFields = {}) => {
-    const oRes = await fetch(`${oUrl2.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${oUrl2.hash.slice(1)}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: sAction, project: sHome, ...oFields }) });
-    const oData = await oRes.json();
-    assert.equal(oRes.status, 200, JSON.stringify(oData));
-    return oData;
-  };
-  const waitComplete = async () => {
-    for (let i = 0; i < 80; i++) { const d = await call('detail', { id: sId }); if (!d.busy && d.status === 'Completed') break; await new Promise(r => setTimeout(r, 50)); }
-  };
-  // Turn 1 at 12%: above the 5% trigger, inside the draining band (5-30%). After the turn
-  // completes, the idle scheduler precomputes the summary and holds it.
-  await call('send', { id: sId, task: 'continue turn one' });
-  await waitComplete();
-  await new Promise(r => setTimeout(r, 300)); // let the detached precompute finish
-  assert.equal(iSummaryCalls, 1, 'the background precompute ran exactly once');
-  // Quota falls to 4%: the next turn's 5% trigger swaps the held summary in —
-  // no second summarize call, so the quota-scarce moment is nearly free.
-  iQuotaPercent = 4;
-  await call('send', { id: sId, task: 'turn two under low quota' });
-  await waitComplete();
-  assert.equal(iSummaryCalls, 1, 'the held summary is swapped in without re-summarizing');
-  assert.ok(aInferenceRequests.at(-1).some(m => typeof m.content === 'string' && m.content.includes('Precompute goal')),
-    'the swapped-in context carries the precomputed summary');
-  const aAfter = await oSession.read();
-  assert.ok(aAfter.some(m => m.role === 'user' && m.content === 'turn two under low quota'), 'transcript keeps both turns verbatim');
+    requests.push(messages);
+    if (remaining === 0) throw new Error('HTTP 429 quota exceeded');
+    yield { textDelta: 'Answered.' };
+  } };
+  const service = await startWeb({ home, cwd: home, port: 0, model: 'fixture', provider,
+    usage: async () => [{ id: 'openai-responses', windows: [{ label: '5 hour', remaining }] }],
+    creditPollIntervalMs: 100, updateStatus: async () => null });
+  t.after(async () => { service.server.closeAllConnections(); await new Promise(resolve => service.server.close(resolve)); });
+  const url = new URL(service.url);
+  async function call(action, fields = {}) {
+    const response = await fetch(`${url.origin}/api`, { method: 'POST', headers: { Authorization: `Bearer ${url.hash.slice(1)}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, id, project: home, ...fields }) });
+    const data = await response.json();
+    assert.equal(response.status, 200, JSON.stringify(data));
+    return data;
+  }
+  async function waitFor(status) {
+    for (let index = 0; index < 120; index++) {
+      const detail = await call('detail');
+      if (!detail.busy && detail.status === status && !detail.queued) return detail;
+      if (!detail.busy && detail.status === 'Waiting for credits' && status === detail.status) return detail;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail('Timed out waiting for ' + status);
+  }
+  for (const quota of [12, 5]) {
+    remaining = quota;
+    await call('send', { task: 'Turn with ' + quota + '% left' });
+    await waitFor('Completed');
+  }
+  assert.equal(summaries, 0);
+  remaining = 4;
+  await call('send', { task: 'Turn that compacts', babysit: true });
+  await Promise.race([compaction.promise, waitFor('Completed').then(() => assert.fail('Turn did not compact'))]);
+  const followup = 'New prompt sent during compaction';
+  const queued = await call('send', { task: followup });
+  assert.equal(queued.steering, 0);
+  assert.equal(queued.queued, 1);
+  remaining = 0;
+  release.resolve();
+  const waiting = await waitFor('Waiting for credits');
+  assert.equal(waiting.queued, 1, 'the follow-up stays queued while the preceding turn waits for credits');
+  assert.equal(summaries, 1);
+  remaining = 100;
+  const done = await waitFor('Completed');
+  assert.equal(summaries, 1);
+  assert.equal(done.messages.find(message => message.content === followup)?.steer, undefined);
+  assert.equal(done.turns.at(-1).prompt, followup);
+  assert.equal(requests.at(-1).findLast(message => message.role === 'user')?.content, followup);
+
+  remaining = 0;
+  await call('send', { task: 'Prompt started with no credits', babysit: true });
+  await waitFor('Waiting for credits');
+  assert.equal(summaries, 1, 'no summary attempted when a turn starts at 0%');
 });

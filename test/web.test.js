@@ -85,7 +85,7 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   const sProfile = path.join(home, 'browser-profile');
   const { url, shutdown } = await startWeb({ home, cwd: project, port: 0, provider, updateStatus: async () => null,
     usage: async () => [{ id: 'copilot', label: 'Copilot', windows: [
-      { label: 'Coding', remaining: 35, reset: Date.UTC(2026, 4, 1) }, { label: 'completions', remaining: 80 }
+      { label: 'Coding', remaining: 35, reset: Date.UTC(2026, 4, 1) }, { label: 'chat', remaining: 75 }, { label: 'completions', remaining: 80 }
     ] }],
     openPreviewBrowser: url => opened.push(url), makeAwakeController: () => fakeAwakeController() });
   let oChild;
@@ -457,9 +457,10 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
     const bar = document.querySelector('.copilotAllowanceBar');
     return { widths: [...bar.children].map(segment => segment.style.flexBasis),
       tooltip: bar.title.split('\\n'), totals: [...bar.nextElementSibling.children].map(label => label.textContent),
+      originalCharts: [...bar.closest('.card').querySelectorAll('progress')].map(chart => chart.value),
       noCompletions: !document.querySelector('#panelBody').textContent.includes('completions') };
   })()`), { widths: ['50%', '15%', '35%'], tooltip: ['Actual usage: 65%', 'Expected usage: 50%', 'Excess usage: 15%', 'Remaining allowance: 35%'],
-    totals: ['65% used', '35% remaining'], noCompletions: true });
+    totals: ['65% used', '35% remaining'], originalCharts: [35, 75], noCompletions: true });
   assert.deepEqual(await evalJs(`(() => {
     const bar = document.querySelector('.copilotAllowanceBar');
     const redLabel = bar.querySelector('.excess span');
@@ -637,7 +638,7 @@ test('web workbench streams, steers the current turn and queues a separate meter
   const provider = { async *stream({ messages, tools }) {
     assert.equal(tools[0].function.name, 'shell');
     aRequests.push(messages.at(-1).content);
-    if (aRequests.length === 1) { oStarted.resolve(); await oGate.promise; }
+    if (aRequests.length === 1) { yield { summaryDelta: 'Working' }; oStarted.resolve(); await oGate.promise; }
     yield { textDelta: 'Fixture reply.' };
     yield { usage: { prompt_tokens: 2, completion_tokens: 1 } };
   } };
@@ -1541,6 +1542,7 @@ test('steering marks transcript messages, records turn steers, clears steerPrevi
     aWireBatches.push(structuredClone(messages));
     iCall++;
     if (iCall === 1) {
+      yield { summaryDelta: 'Working' };
       oStep1Started.resolve();
       await oStep1Gate.promise;
       yield { textDelta: 'Initial partial.' };

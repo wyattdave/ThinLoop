@@ -45,7 +45,8 @@ export function findAnchorIndex(aMessages) {
 
 export const oDefaultCompaction = {
   enabled: true,
-  thresholdPercent: 5,
+  minRemainingPercent: 1,
+  thresholdPercent: 4,
   keepTokens: 15000,
   minContextTokens: 20000,
   minPruneChars: 500,
@@ -333,13 +334,12 @@ export async function compactMessages(aMessages, oProvider, { keepTokens = oDefa
   };
 }
 
-// Determine whether a provider's active quota window is at or below thresholdPercent
-// (and still > 0%, so we still have enough budget left to run the compaction call).
-export function findLowQuotaWindow(aUsageRows, sProviderId, iThresholdPercent = oDefaultCompaction.thresholdPercent) {
+// The lowest relevant allowance governs eligibility, even with multiple quota windows.
+export function findLowQuotaWindow(aUsageRows, sProviderId) {
   const oAccount = (aUsageRows ?? []).find(oRow => oRow?.id === sProviderId);
-  if (!oAccount?.windows?.length) return null;
-  const aLow = oAccount.windows
-    .filter(oWindow => Number.isFinite(oWindow?.remaining) && oWindow.remaining > 0 && oWindow.remaining <= iThresholdPercent)
-    .sort((oA, oB) => oA.remaining - oB.remaining);
-  return aLow[0] ?? null;
+  const oLowest = oAccount?.windows?.filter(oWindow => Number.isFinite(oWindow?.remaining) &&
+    !oWindow.unlimited && (sProviderId !== 'copilot' || oWindow.label === 'Coding'))
+    .reduce((oMin, oWindow) => !oMin || oWindow.remaining < oMin.remaining ? oWindow : oMin, null);
+  return oLowest && oLowest.remaining >= oDefaultCompaction.minRemainingPercent &&
+    oLowest.remaining <= oDefaultCompaction.thresholdPercent ? oLowest : null;
 }

@@ -292,13 +292,9 @@ Delete the folder to reset everything.
 
 ThinLoop keeps the model's working context lean throughout a conversation, in two layers. Both only ever change what the model sees — the transcript stays verbatim, so `/undo`, exports and the conversation view are unaffected.
 
-- **Steady-state pruning** — once per turn, before the first inference, stale shell outputs outside the recent window are replaced with compact stubs in the model context only. Pruning is batched behind a high-water-mark trigger (a whole keep-window of prunable tokens, or a 60K-token ceiling with a third of a window to reclaim), so tiny prunes never churn the provider prompt cache. Tool-call arguments are always preserved, and the turn meter shows each cache break as a `Pruned … stale shell outputs` notice in the work feed.
-- **Cold-start compaction** — when a provider rejects a request as too long, or when remaining subscription quota drops to 5% or less, older history is summarized once into `compacted-context.json` and the turn continues (or resumes after the quota reset) from that shorter context. A failed compaction never takes the turn down; the context is re-sent un-compacted.
-
-Two efficiency features work behind those triggers:
-
-- **Background precompute** — while quota is draining but still comfortable (6-30% left), the compaction summary is computed in the background after a turn ends and held. When the 5% trigger fires, the held summary is swapped in without a new summarize call, so the quota-scarce moment costs almost nothing and rides a warm prompt cache. The swap appears as a `Precomputed compaction summary` / `Swapped in background-compacted context` notice.
-- **Measured token accounting** — compaction decisions use the provider-reported prompt size of the last accepted request as an anchor for the covered prefix instead of a pure characters-divided-by-four estimate, correcting for tokenizer density (code runs denser than prose). The turn meter also shows the prompt cache hit ratio per turn (`N cached · X% hit`), so a subscription's cache efficiency is visible at a glance.
+- **Steady-state pruning** — stale shell outputs outside the recent window can be replaced with compact stubs in the model context only. In the workbench this runs before a turn's first inference only when 1–4% of the subscription allowance remains and enough old output can be reclaimed. Tool-call arguments and the original transcript are preserved.
+- **Cold-start compaction** — the workbench summarizes older history only when 1–4% of the subscription allowance remains. It skips compaction if any applicable allowance is exhausted and no longer precomputes summaries in the background. A context-length retry also respects the quota gate.
+- **Measured token accounting** — compaction decisions use the provider-reported prompt size of the last accepted request as an anchor instead of a pure characters-divided-by-four estimate. The turn meter shows prompt cache hit ratio per turn.
 
 ## Uninstall
 

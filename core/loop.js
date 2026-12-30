@@ -24,7 +24,7 @@ function transientStreamError(error) {
 }
 
 // Retry only inference, before any tool calls from this response are dispatched.
-async function readCompletion(provider, request, { onSummary, onText, onRetry, onStoppedText, signal }) {
+async function readCompletion(provider, request, { onSummary, onText, onRetry, onStoppedText, onInferenceActivity, onInferenceEnd, signal }) {
   const backoff = [2000, 8000, 30000];
   for (let attempt = 0; ; attempt++) {
     const controller = new AbortController();
@@ -50,6 +50,7 @@ async function readCompletion(provider, request, { onSummary, onText, onRetry, o
       for await (const event of provider.stream({ ...request, signal: attemptSignal, onActivity })) {
         attemptSignal.throwIfAborted();
         onActivity();
+        onInferenceActivity?.();
         if (event.summaryDelta) onSummary?.(event.summaryDelta);
         if (event.textDelta) { sText += event.textDelta; onText(event.textDelta); }
         if (event.toolCall) aCalls.push(event.toolCall);
@@ -64,13 +65,16 @@ async function readCompletion(provider, request, { onSummary, onText, onRetry, o
       }
       if (!onRetry || !(controller.signal.aborted || transientStreamError(error))) throw error;
       if (attempt >= backoff.length) throw Object.assign(new Error('Model connection still unavailable.', { cause: error }), { code: 'RETRY_LATER' });
-    } finally { clearInterval(watchdog); }
+    } finally {
+      clearInterval(watchdog);
+      onInferenceEnd?.();
+    }
     await onRetry(attempt + 1, backoff.length);
     await delay(backoff[attempt], undefined, { signal });
   }
 }
 
-export async function executeTurn({ session, provider, skills, instructions, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, onPrune, onOverflow, takeSteering, prepareCompaction, signal }) {
+export async function executeTurn({ session, provider, skills, instructions, task, userContent = null, resume = false, backend, prices, ephemeral = '', onText, onSummary, onRetry, beforeShell, onTool, onMeter, onResult, onPrune, onOverflow, takeSteering, onInferenceActivity, onInferenceEnd, canPrune, prepareCompaction, signal }) {
   const oUser = userContent ?? { content: task };
   const iStart = performance.now();
   let iInput = 0;
@@ -115,7 +119,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         const oPruned = pruneToolOutputs(aMessages, oDefaultCompaction.keepTokens);
         // Batch trigger: only persist when the one-off tail re-cache is clearly
         // outweighed — a whole keep-window of stale bulk, or a ceiling-crossing context.
-        if (shouldPruneToolOutputs(aMessages, oPruned)) {
+        if (shouldPruneToolOutputs(aMessages, oPruned) && (!canPrune || await canPrune())) {
           await session.saveModelContext(aTranscript, oPruned.messages);
           onPrune?.({ prunedCount: oPruned.prunedCount, savedChars: oPruned.savedChars,
             beforeTokens: estimateTokens(aMessages), afterTokens: estimateTokens(oPruned.messages) });
@@ -176,15 +180,16 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       });
       iContextBytes = Buffer.byteLength(JSON.stringify(aWire));
       const completion = await readCompletion(provider, { messages: aWire, tools: [tool], showSummary: Boolean(onSummary), cacheKey: sCacheKey },
-        { onSummary, onText, signal, onStoppedText: content => session.append([{ role: 'assistant', content }]),
+        { onSummary, onText, signal, onInferenceActivity, onInferenceEnd,
+          onStoppedText: content => session.append([{ role: 'assistant', content }]),
           onRetry: onRetry && (async (...args) => { bUsageKnown = false; await onRetry(...args); }) }).catch(async error => {
           // A request the provider rejected outright as too long: compact the context once
           // and let the loop retry the same inference against the shrunken model context.
           if (isContextOverflow(error) && !bOverflowCompactAttempted && prepareCompaction) {
             bOverflowCompactAttempted = true;
-            await onOverflow?.(error.message);
             const oCompacted = await prepareCompaction(aMessages, { signal, force: true }).catch(() => null);
             if (oCompacted?.compacted) {
+              await onOverflow?.(error.message);
               await session.saveModelContext(aTranscript, oCompacted.messages);
               aMessages = boundShellMessages(oCompacted.messages);
               iEphemeralIndex = -1;
@@ -210,6 +215,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
         if (Number.isFinite(iStepCached)) { iCached += iStepCached; bCachedKnown = true; }
       } else bUsageKnown = false;
       const aBatch = [{ role: 'assistant', content: sText || null, ...(aCalls.length && { tool_calls: aCalls }) }];
+      if (aCalls.length) onInferenceActivity?.();
       if (aCalls.length > 1) {
         // Run independent calls emitted in a single assistant turn concurrently,
         // taking one workspace snapshot around the whole batch.
@@ -270,6 +276,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
       }
       await session.append(aBatch);
       signal?.throwIfAborted();
+      onInferenceEnd?.();
       const aSteering = takeSteering?.() ?? [];
       if (aSteering.some(task => task.images?.length)) textOnly = false;
       if (aSteering.length) await session.append(aSteering.map(task => ({
@@ -283,6 +290,7 @@ export async function executeTurn({ session, provider, skills, instructions, tas
     if (signal?.aborted) await session.append([{ role: 'assistant', content: 'Stopped by user.' }]);
     throw error;
   } finally {
+    onInferenceEnd?.();
     if (session.workspace) await flushPendingChanges(session.workspace).catch(() => {});
     const oMeter = {
       status: bFinished ? 'completed' : signal?.aborted ? 'stopped' : 'failed', contextBytes: iContextBytes,

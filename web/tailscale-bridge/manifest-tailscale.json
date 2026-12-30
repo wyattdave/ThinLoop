@@ -1,0 +1,13 @@
+{
+  "name": "thinloop",
+  "short_name": "thinloop",
+  "description": "Lightweight CLI focused harness",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#151617",
+  "theme_color": "#151617",
+  "icons": [
+    { "src": "/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "maskable" }
+  ]
+}

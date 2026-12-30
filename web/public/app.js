@@ -3342,8 +3342,8 @@ function vendorCompactionToggle(oProfile) {
   };
   const eLabel = element('label');
   eLabel.className = 'inlineCheck';
-  eLabel.title = 'While quota is draining (6-30% left), precompute the compaction summary in the background so the swap is nearly free. When remaining quota drops to 5% or less, compact older history before the reset so resuming after it avoids a cold-start token spike.';
-  eLabel.append(eCheck, 'Compact context near quota limit (≤5% left) for cold-start resume');
+  eLabel.title = 'Summarize older context only when 1–4% of the subscription allowance remains. No background summaries are run.';
+  eLabel.append(eCheck, 'Compact context near quota limit (1–4% left) for cold-start resume');
   return eLabel;
 }
 function goAccountCard(oProfile) {
@@ -4928,17 +4928,15 @@ async function showPanel(sName, refresh = false) {
       if (!oData.length) eBody.append(element('p', 'No signed-in subscriptions.'));
       for (const row of oData) {
         const card = section(row.label);
-        if (row.id === 'copilot') {
-          card.append(copilotAllowanceView(row.windows.find(window => window.label === 'Coding')));
-          eBody.append(card);
-          continue;
-        }
-        if (!row.windows.length) card.append(element('p', 'Allowance unavailable'));
-        for (const w of row.windows) {
-          card.append(element('strong', `${w.label} · ${percent(w.remaining)} left`));
-          if (w.remaining !== null) card.append(Object.assign(element('progress'), { max: 100, value: w.remaining }));
+        const windows = row.id === 'copilot' ? row.windows.filter(window => window.label.toLowerCase() !== 'completions') : row.windows;
+        if (!windows.length) card.append(element('p', 'Allowance unavailable'));
+        for (const w of windows) {
+          card.append(element('strong', `${w.label} · ${w.unlimited ? 'Unlimited' : percent(w.remaining) + ' left'}`));
+          if (!w.unlimited && w.remaining !== null) card.append(Object.assign(element('progress'), { max: 100, value: w.remaining }));
           if (w.reset) card.append(element('small', `Resets ${new Date(w.reset).toLocaleString()}`));
         }
+        const coding = row.id === 'copilot' && windows.find(window => window.label === 'Coding');
+        if (coding && !coding.unlimited && Number.isFinite(coding.remaining)) card.append(copilotAllowanceView(coding));
         eBody.append(card);
       }
       if (oDetail?.cost != null) eBody.append(element('p', `Conversation estimate: $${oDetail.cost.toFixed(6)}`));
