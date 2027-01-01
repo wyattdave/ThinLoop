@@ -22,10 +22,10 @@ function monthlyCycle(now, reset) {
 export function monthlyAllowance({ remaining, reset, unlimited }, now = new Date()) {
   if (unlimited || !Number.isFinite(remaining)) return null;
   const { today, start, end } = monthlyCycle(now, reset);
-  const daysElapsed = (today - start) / dayMs;
-  const daysInBillingCycle = (end - start) / dayMs;
-  const expected = (daysElapsed / daysInBillingCycle) * 100;
+  const cycleDay = (today - start) / dayMs + 1;
+  const daysInCycle = (end - start) / dayMs;
+  const expected = (cycleDay / daysInCycle) * 100;
   const actual = 100 - clampPercent(remaining);
-  return { actual, expected, green: Math.min(actual, expected), red: Math.max(0, actual - expected),
-    grey: 100 - actual };
+  const difference = Number((expected - actual).toFixed(4));
+  return { actual, expected, difference, position: 50 + difference / 2 };
 }

@@ -80,10 +80,30 @@ export function createLan(home, handle, now = () => Date.now(), upgrade) {
     if (lock?.listening) lock.close();
     server = lock = null;
     devices = [];
+    if (watchdog) { clearInterval(watchdog); watchdog = null; }
+  }
+  // Site-local addresses preferred so a Tailscale/VPN adapter (100.64.0.0/10)
+  // can never become the pinned host; some driver updates flag it non-internal.
+  // Tailscale is still a last-resort fallback so a VPN-only machine can enable.
+  function pickLanIp() {
+    const aAll = Object.values(networkInterfaces()).flat()
+      .filter(o => o?.family === 'IPv4' && !o.internal).map(o => o.address);
+    return aAll.find(sAddress => !/^100\.|^169\.254\./.test(sAddress)) ?? aAll[0] ?? null;
+  }
+  // The pinned host goes stale whenever interfaces change (DHCP renewal, WiFi
+  // drop, adapter flags). Re-pin periodically instead of leaving the gate
+  // rejecting every request until a manual toggle.
+  let watchdog = null;
+  function refreshPin() {
+    if (!host) return;
+    const oAddress = server?.address?.();
+    if (!oAddress) return;
+    const sIp = pickLanIp();
+    if (sIp && `${sIp}:${oAddress.port}` !== host) host = `${sIp}:${oAddress.port}`;
   }
   async function enable() {
     if (host) return status();
-    const ip = Object.values(networkInterfaces()).flat().find(o => o?.family === 'IPv4' && !o.internal)?.address;
+    const ip = pickLanIp();
     if (!ip) throw new Error('No active IPv4 network interface.');
     try {
       lock = createLock(socket => socket.destroy());
@@ -100,6 +120,8 @@ export function createLan(home, handle, now = () => Date.now(), upgrade) {
         catch (error) { if (error.code !== 'EADDRINUSE' || port >= 4341) throw error; }
       }
       host = `${ip}:${server.address().port}`;
+      watchdog = setInterval(refreshPin, 30_000);
+      watchdog.unref?.();
       return status();
     } catch (error) { close(); throw error; }
   }

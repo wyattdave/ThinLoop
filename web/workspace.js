@@ -107,6 +107,22 @@ export async function workspaceAction(sRoot, { action, file = '', message, branc
   }
   const hasOrigin = async () => (await git('remote')).trim().split(/\r?\n/).includes('origin');
   switch (action) {
+    case 'main-sync-status': {
+      if ((await git('branch', '--show-current')).trim() !== 'main' || !await hasOrigin()) {
+        throw new Error('Switch to local main and configure origin before syncing.');
+      }
+      const local = (await git('rev-parse', '--verify', 'refs/heads/main').catch(() => '')).trim();
+      if (!local) throw new Error('Create a local main commit before syncing.');
+      const remote = (await git('ls-remote', '--refs', 'origin', 'refs/heads/main')).trim().split(/\s+/)[0];
+      if (!remote) return { ahead: 1, behind: 0, remoteMissing: true };
+      if (remote === local) return { ahead: 0, behind: 0 };
+      const remoteCommit = remote + '^{commit}';
+      if (!await git('cat-file', '-t', remoteCommit).catch(() => '')) {
+        await git('fetch', '--no-tags', '--no-write-fetch-head', 'origin', 'refs/heads/main');
+      }
+      const [ahead, behind] = (await git('rev-list', '--left-right', '--count', `${local}...${remote}`)).trim().split(/\s+/).map(Number);
+      return { ahead, behind };
+    }
     case 'source-control': {
       const [current, refs, status, origin] = await Promise.all([git('branch', '--show-current'),
         git('for-each-ref', '--format=%(refname:short)', 'refs/heads'), git('status', '--porcelain=v1', '-z', '--', '.'), hasOrigin()]);

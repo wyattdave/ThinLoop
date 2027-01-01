@@ -167,14 +167,17 @@ test('eventData exits promptly when aborted on a stalled stream and steerPreview
   assert.equal(cancelled, true);
 
   const home = await mkdtemp(path.join(tmpdir(), 'thinloop-steer-preview-'));
+  const started = Promise.withResolvers();
   const gate = Promise.withResolvers();
   let turn = 0;
   const { call, finished } = await workbench(t, home, { async *stream() {
     turn++;
-    if (turn === 1) await gate.promise;
+    if (turn === 1) { yield { summaryDelta: 'Thinking' }; started.resolve(); await gate.promise; }
     yield { textDelta: `Turn ${turn}` };
   } });
+  t.after(() => gate.resolve());
   const { id } = await call('send', { task: 'First' });
+  await started.promise;
   await call('send', { id, task: 'Steer prompt\nsecond line' });
   const busy = await call('detail', { id });
   assert.deepEqual(busy.steerPreview, ['Steer prompt']);

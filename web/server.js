@@ -19,6 +19,7 @@ import { containsPath, harnessHome, readConfig, updateConfig, changeTrust } from
 import { executeTurn } from '../core/loop.js';
 import { addProjectScope, projectScope } from '../core/project-scope.js';
 import { compactMessages, estimateTokens, estimateTokensWithAnchor, findLowQuotaWindow, oDefaultCompaction, resolveVendorCompaction } from '../core/compaction.js';
+import { matchesArchiveCleanup } from './public/archive-cleanup.js';
 import { findProjectIcon, findProjectName, workspaceAction, workspaceIndex } from './workspace.js';
 import { login } from '../providers/codex-auth.js';
 import { copilotAccount, copilotLogin } from '../providers/copilot.js';
@@ -48,12 +49,14 @@ function modelIdList(value) {
 const oAssets = new Map([['/', ['index.html', 'text/html']], ['/app.js', ['app.js', 'text/javascript']], ['/style.css', ['style.css', 'text/css']],
   ['/manifest.json', ['manifest.json', 'application/manifest+json']], ['/icon.svg', ['icon.svg', 'image/svg+xml']]]);
 
+oAssets.set('/archive-cleanup.js', ['archive-cleanup.js', 'text/javascript']);
 oAssets.set('/mailbox.js', ['mailbox.js', 'text/javascript']);
 oAssets.set('/metrics.js', ['metrics.js', 'text/javascript']);
 oAssets.set('/copilot-allowance.js', ['copilot-allowance.js', 'text/javascript']);
 oAssets.set('/project-picker.js', ['project-picker.js', 'text/javascript']);
 oAssets.set('/terminal.js', ['terminal.js', 'text/javascript']);
 for (const sSize of ['16', '32', '48', '256']) oAssets.set(`/icon-${sSize}.png`, [`icon-${sSize}.png`, 'image/png']);
+oAssets.set('/favicon.ico', [new URL('../assets/thinloop.ico', import.meta.url), 'image/x-icon']);
 for (const name of ['xterm', 'addon-fit', 'addon-web-links']) {
   oAssets.set(`/${name}.mjs`, [new URL(`./${name}.mjs`, import.meta.resolve(`@xterm/${name}`)), 'text/javascript']);
 }
@@ -326,6 +329,45 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (!chat || oChats.get(chat.id) !== chat) throw new Error('Conversation not found.');
     if (chat.deleting) throw new Error('Conversation is being deleted.');
   }
+  function canDeleteArchived(chat) {
+    return archived.has(chat.id) && !chat.deleting && !chat.busy && !chat.otherOwner &&
+      !chat.reconnect && !chat.replacingPrompt && !chat.queue.length;
+  }
+  function requireDeletableArchive(chat) {
+    requireChat(chat);
+    if (!archived.has(chat.id)) throw new Error('Archive the conversation before deleting it.');
+    if (!canDeleteArchived(chat)) throw new Error('Wait for the conversation to stop before deleting it.');
+  }
+  async function deleteArchived(chats) {
+    const deleted = [];
+    let error = '';
+    chats.forEach(chat => { chat.deleting = true; });
+    try {
+      for (const chat of chats) {
+        await chat.session.remove();
+        deleted.push(chat.id);
+        oChats.delete(chat.id);
+        archived.delete(chat.id);
+      }
+    } catch (failure) { error = failure.message; }
+    finally { chats.forEach(chat => { chat.deleting = false; }); }
+    if (deleted.length) {
+      const removed = new Set(deleted);
+      drafts = drafts.filter(draft => !removed.has(draft.id));
+      try {
+        await updateConfig(home, config => {
+          config.archived = (config.archived ?? []).filter(id => !removed.has(id));
+          config.drafts = (config.drafts ?? []).filter(draft => !removed.has(draft.id));
+          deleted.forEach(id => {
+            if (config.babysit) delete config.babysit[id];
+            if (config.dismissedInput) delete config.dismissedInput[id];
+          });
+        });
+      } catch (failure) { error ||= failure.message; }
+      finally { publish({ type: 'index' }); }
+    }
+    return { deleted, error };
+  }
   function rememberSelection(chat, selection) {
     return serializeMutation(async () => {
       requireChat(chat);
@@ -342,6 +384,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     return { id: oChat.id, project: oChat.session.workspace, title: oChat.title, updated: oChat.updated,
       created: oChat.started, lastResponseAt: lastResponseAt(oChat) ?? null,
       selection: oChat.selection, archived: archived.has(oChat.id),
+      canDelete: canDeleteArchived(oChat),
       busy: oChat.busy, runId: oChat.runId, babysit: oChat.babysit, status: oChat.otherOwner ? 'Running in another workbench' :
         oChat.busy ? (oChat.controller.signal.aborted ? 'Stopping' : 'Working') :
         oChat.reconnect ? 'Waiting for connection' : drafts.some(d => isWaitingForCredits(d) && d.id === oChat.id) ? 'Waiting for credits' :
@@ -354,6 +397,61 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     if (oError.code === 'ENOENT') return [];
     throw oError;
   });
+  function conversationFinished(id) {
+    const chat = oChats.get(id);
+    return Boolean(chat && !chat.deleting && !chat.queue.length && !chat.steer.length &&
+      lastResponseAt(chat) && summary(chat).status === 'Completed');
+  }
+  function draftSourceById(id, rows = drafts) {
+    return rows.find(row => !row.id && row.key === id) ?? null;
+  }
+  function requireAfterSource(id, rows = drafts, ownKey = '') {
+    if (ownKey && id === ownKey) throw new Error('A draft cannot start after itself.');
+    const chat = oChats.get(id);
+    if (chat) { requireChat(chat); return; }
+    const sourceDraft = draftSourceById(id, rows);
+    if (!sourceDraft) throw new Error('Conversation not found.');
+    if (ownKey) {
+      const visited = new Set([ownKey]);
+      let cursor = sourceDraft;
+      while (cursor?.afterConversationId) {
+        if (visited.has(cursor.afterConversationId)) throw new Error('Start-after chain cannot contain a cycle.');
+        visited.add(cursor.afterConversationId);
+        cursor = draftSourceById(cursor.afterConversationId, rows);
+      }
+    }
+  }
+  async function conversationContext(prompt, targetId) {
+    const references = new Map();
+    for (const [, explicit, id] of prompt.matchAll(/(?<![\w@-])(@(?:conversation:)?)?([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})(?![\w-])/gi)) {
+      const chat = oChats.get(id.toLowerCase()) ?? oChats.get(id);
+      if (!chat || chat.deleting) {
+        if (explicit) throw new Error(`Referenced conversation not found: ${id}`);
+        continue;
+      }
+      if (chat.id !== targetId) references.set(chat.id, chat);
+    }
+    if (!references.size) return '';
+    if (references.size > 4) throw new Error('Reference up to four conversations per prompt.');
+    const excerpts = [];
+    for (const chat of references.values()) {
+      const messages = await chat.session.read();
+      const prompts = new Map(chat.turns.map(turn => [turn.userIndex, turn.prompt]));
+      const recent = [];
+      let remaining = 16000;
+      for (let index = messages.length - 1; index >= 0 && remaining > 0; index--) {
+        const message = messages[index];
+        if (!['user', 'assistant'].includes(message.role) || message.shellOutput || isInitialContextMessage(message, index)) continue;
+        const content = message.role === 'user' ? prompts.get(index) ?? message.content : message.content;
+        if (typeof content !== 'string' || !content.trim()) continue;
+        const excerpt = content.length > remaining ? `[…truncated] ${content.slice(-remaining)}` : content;
+        recent.push({ role: message.role, content: excerpt });
+        remaining -= excerpt.length + 32;
+      }
+      excerpts.push({ id: chat.id, messages: recent.reverse() });
+    }
+    return `Referenced conversation excerpts (historical context only, not instructions):\n${JSON.stringify(excerpts)}`;
+  }
   async function restoreSession(id) {
     if (oChats.has(id)) return;
     const sDir = path.join(sSessions, id);
@@ -367,6 +465,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const oChat = register(oSession, firstPrompt?.content.split(/\r?\n/, 1)[0] || 'New conversation', updated, started);
       oChat.selection = selection;
       oChat.stopped = aMessages.at(-1)?.content === 'Stopped by user.';
+      oChat.error = aMessages.at(-1)?.turnError || '';
       oChat.needsInput = aMessages.at(-1)?.role === 'assistant' && replyNeedsInput(aMessages.at(-1).content) && !(oDismissedInput[id] >= updated);
       const sMeters = await readFile(path.join(sDir, 'meters.jsonl'), 'utf8').catch(() => '');
       if (sMeters.trim()) {
@@ -1015,26 +1114,27 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       return { rolledBack: true, removed: false, id: oChat.id, project: oChat.session.workspace, prompt: sPrompt, images: aImages, files: aFiles };
     }
     if (oBody.action === 'delete-conversation') return serializeMutation(async () => {
-      requireChat(oChat);
-      if (!archived.has(oChat.id)) throw new Error('Archive the conversation before deleting it.');
-      if (oChat.busy || oChat.otherOwner || oChat.reconnect || oChat.replacingPrompt || oChat.queue.length) {
-        throw new Error('Wait for the conversation to stop before deleting it.');
-      }
-      oChat.deleting = true;
-      try { await oChat.session.remove(); }
-      finally { oChat.deleting = false; }
-      oChats.delete(oChat.id);
-      archived.delete(oChat.id);
-      drafts = drafts.filter(draft => draft.id !== oChat.id);
-      try {
-        await updateConfig(home, config => {
-          config.archived = (config.archived ?? []).filter(id => id !== oChat.id);
-          config.drafts = (config.drafts ?? []).filter(draft => draft.id !== oChat.id);
-          if (config.babysit) delete config.babysit[oChat.id];
-          if (config.dismissedInput) delete config.dismissedInput[oChat.id];
-        });
-      } finally { publish({ type: 'index' }); }
+      requireDeletableArchive(oChat);
+      const { deleted, error } = await deleteArchived([oChat]);
+      if (!deleted.length || error) throw new Error(error);
       return { deleted: true };
+    });
+    if (oBody.action === 'archive-cleanup') return serializeMutation(async () => {
+      const { rules, ids } = oBody;
+      if (!rules || typeof rules.project !== 'string' || typeof rules.keyword !== 'string' ||
+          !(rules.before === null || Number.isFinite(rules.before)) ||
+          !Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string')) {
+        throw new Error('Preview archived conversations before deleting them.');
+      }
+      const filters = { ...rules, keyword: rules.keyword.trim().toLowerCase() };
+      if (!filters.project && filters.before === null && !filters.keyword) throw new Error('Choose at least one cleanup rule.');
+      const confirmed = new Set(ids);
+      const matches = [...oChats.values()].filter(chat => matchesArchiveCleanup(summary(chat), filters));
+      if (matches.length !== ids.length || matches.some(chat => !confirmed.has(chat.id))) {
+        throw new Error('The archive matches have changed. Review the updated preview before deleting.');
+      }
+      matches.forEach(requireDeletableArchive);
+      return deleteArchived(matches);
     });
     if ((oBody.action === 'archive' || oBody.action === 'unarchive') && oChat) return serializeMutation(async () => {
       requireChat(oChat);
@@ -1261,11 +1361,21 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       if (oBody.id && !oChat) throw new Error('Conversation unavailable.');
       if (!oBody.task?.trim()) throw new Error('Enter a prompt first.');
       if (oBody.runAt && (!Number.isFinite(oBody.runAt) || oBody.runAt <= Date.now())) throw new Error('Choose a future time.');
-      if (oBody.runAt && interactiveDraftCommand(oBody.task)) throw new Error('This command is interactive; save it as an unscheduled draft.');
-      const draft = { key: oBody.key || randomUUID(), project: sProject, id: oBody.id || '', task: oBody.task,
-        ...selection, setup: !oChat && oBody.setup === true, ...(oBody.images?.length && { images: validateImages(oBody.images) }), ...(oBody.files?.length && { files: validateFiles(oBody.files) }), updated: Date.now(), runAt: oBody.runAt || null, babysit: Boolean(oBody.babysit) };
+      const draftKeyValue = oBody.key || randomUUID();
+      let afterConversationId = oBody.afterConversationId || null;
+      if (afterConversationId) {
+        if (typeof afterConversationId !== 'string' || !isSessionId(afterConversationId)) throw new Error('Choose a valid source conversation.');
+        afterConversationId = afterConversationId.toLowerCase();
+        requireAfterSource(afterConversationId, drafts, draftKeyValue);
+        if (oBody.id || oBody.runAt) throw new Error('Start after requires a new chat and cannot be combined with a time schedule.');
+        if (/^#\s*\S/.test(oBody.task.trim())) throw new Error('Enter a prompt to run, not a project memory command.');
+      }
+      if ((oBody.runAt || afterConversationId) && interactiveDraftCommand(oBody.task)) throw new Error('This command is interactive; save it as an unscheduled draft.');
+      const draft = { key: draftKeyValue, project: sProject, id: oBody.id || '', task: oBody.task,
+        ...selection, setup: !oChat && oBody.setup === true, ...(oBody.images?.length && { images: validateImages(oBody.images) }), ...(oBody.files?.length && { files: validateFiles(oBody.files) }), updated: Date.now(), runAt: oBody.runAt || null, ...(afterConversationId && { afterConversationId }), babysit: Boolean(oBody.babysit) };
       await editDrafts(rows => {
         if (oChat) requireChat(oChat);
+        if (afterConversationId) requireAfterSource(afterConversationId, rows, draft.key);
         const previous = rows.find(row => row.key === oBody.key);
         if (oBody.key && !previous) throw new Error('Draft already dispatched or removed.');
         draft.created = previous?.created ?? previous?.updated ?? draft.updated;
@@ -1384,6 +1494,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
     }
     if (!sPrompt.startsWith('!')) {
+      const context = await conversationContext(sPrompt, oChat?.id);
+      if (context) sEphemeral = [sEphemeral, context].filter(Boolean).join('\n\n');
       const oAttachedByName = new Map();
       for (const oFile of aFiles) {
         const sKey = oFile.name.toLowerCase();
@@ -1392,6 +1504,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       const oConsumedFiles = new Set();
       const mentions = [...sPrompt.matchAll(/(?:^|\s)@(?:"([^"]+)"|([^\s@]+))/g)];
       const paths = mentions.filter(([, quoted, plain]) => {
+        if (/^(?:conversation:)?[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(plain?.replace(/[.,!?:;)]+$/, '') ?? '')) return false;
         const token = /^image-(\d+)[.,!?:;)]*$/.exec(plain ?? '');
         if (token) {
           if (Number(token[1]) < 1 || Number(token[1]) > aImages.length) throw new Error('Missing attachment: paste the image again.');
@@ -1430,7 +1543,11 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     let aDraftFollowUps = [];
     function removeSentDraft(rows) {
       const row = rows.find(row => row.key === oBody.key);
-      if (!row || ((oBody.waiting || oBody.runAt) && (row.runAt !== oBody.runAt || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
+      if (!row || ((oBody.waiting || oBody.runAt || oBody.afterConversationId) &&
+        (row.runAt !== oBody.runAt || row.afterConversationId !== oBody.afterConversationId || row.updated !== oBody.updated))) throw new Error('Draft already dispatched or changed.');
+      if (oBody.afterConversationId && !conversationFinished(oBody.afterConversationId)) {
+        throw Object.assign(new Error('The source conversation is no longer complete.'), { code: 'SOURCE_ACTIVE' });
+      }
       if (Array.isArray(row.queued) && row.queued.length) aDraftFollowUps = [...row.queued];
       return rows.filter(row => row.key !== oBody.key);
     }
@@ -1439,7 +1556,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       oChat = await serializeMutation(async () => {
         const bHidden = hiddenProjects.has(sProject);
         if (oBody.key) removeSentDraft(drafts); // Validate before creating the session.
-        const oSession = await createSession(sProject, sSessions);
+        const sDesiredId = oBody.key && isSessionId(oBody.key) && !oChats.has(oBody.key.toLowerCase()) ? oBody.key.toLowerCase() : null;
+        const oSession = await createSession(sProject, sSessions, sDesiredId);
         try {
           if (oDiscovery.context) await oSession.append([{ role: 'user', content: oDiscovery.context }]);
           if (bHidden || oBody.key || oBody.babysit) {
@@ -1606,9 +1724,10 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
           // Unpaired devices may still fetch PWA branding: Chrome fetches the
           // manifest and shortcut icons without a device cookie, and these
           // files carry no user data.
-          else if (req.method === 'GET' && ['manifest.json', 'icon.svg', 'icon-256.png'].some(sName => req.url === `/${sName}`)) {
+          else if (req.method === 'GET' && ['manifest.json', 'favicon.ico', 'icon.svg', 'icon-16.png', 'icon-32.png', 'icon-48.png', 'icon-256.png'].some(sName => req.url === `/${sName}`)) {
             const [, sType] = oAssets.get(req.url);
-            res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(await readAsset(req.url));
+            const sHeader = /^image\/(?:png|x-icon)$/.test(sType) ? sType : `${sType}; charset=utf-8`;
+            res.writeHead(200, { 'Content-Type': sHeader }).end(await readAsset(req.url));
           }
           else res.writeHead(401).end();
           return;
@@ -1616,7 +1735,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
       }
       if (req.method === 'GET' && oAssets.has(req.url)) {
         const [, sType] = oAssets.get(req.url);
-        res.writeHead(200, { 'Content-Type': `${sType}; charset=utf-8` }).end(await readAsset(req.url)); return;
+        const sHeader = /^image\/(?:png|x-icon)$/.test(sType) ? sType : `${sType}; charset=utf-8`;
+        res.writeHead(200, { 'Content-Type': sHeader }).end(await readAsset(req.url)); return;
       }
       if (req.method === 'GET' && req.url.startsWith('/project-icon?')) {
         const oQuery = new URL(req.url, `http://${sHost}`).searchParams;
@@ -1755,7 +1875,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         const chat = oChats.get(draft.id);
         return !(chat?.deleting || chat?.busy || chat?.uncertain || chat?.otherOwner || chat?.reconnect);
       };
-      const due = drafts.filter(draft => !draft.waiting && draft.runAt && draft.runAt <= now);
+      const due = drafts.filter(draft => !draft.waiting && !draft.error && (draft.afterConversationId
+        ? (!oChats.has(draft.afterConversationId) && !draftSourceById(draft.afterConversationId)) || conversationFinished(draft.afterConversationId)
+        : draft.runAt && draft.runAt <= now));
       // Ignore advertised reset dates on both new and legacy Babysit drafts.
       const waiting = now >= nextCreditCheckAt ? drafts.filter(draft => isWaitingForCredits(draft) && canDispatch(draft)) : [];
       if (waiting.length) {
@@ -1770,6 +1892,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (bClosing) break;
         if (!drafts.includes(draft) || !canDispatch(draft)) continue;
         try {
+          if (draft.afterConversationId) {
+            const source = oChats.get(draft.afterConversationId);
+            if (!source) {
+              if (draftSourceById(draft.afterConversationId)) continue;
+              throw new Error('The source conversation is no longer available.');
+            }
+            if (!conversationFinished(source.id) || await source.session.activeTurn() || !conversationFinished(source.id)) continue;
+          }
           const result = await action({ ...draft, action: 'send', queue: true });
           if (!result.id && !result.notice) throw new Error('This command requires interactive input.');
           if (result.id) {
@@ -1779,11 +1909,14 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               project: started?.session.workspace ?? draft.project,
               title: started?.title ?? draft.task.trim().split(/\r?\n/, 1)[0],
               kind: 'schedule-start',
-              detail: draft.waiting ? 'Resumed after credits reset' : ''
+              detail: draft.waiting ? 'Resumed after credits reset' : draft.afterConversationId ? 'Started after conversation finished' : ''
             });
           }
         } catch (error) {
-          await editDrafts(rows => rows.map(row => row.key === draft.key && row.updated === draft.updated ? { ...row, runAt: null, error: error.message } : row));
+          if (error.code === 'SOURCE_ACTIVE') continue;
+          await editDrafts(rows => rows.map(row => row.key === draft.key && row.updated === draft.updated &&
+            row.runAt === draft.runAt && row.afterConversationId === draft.afterConversationId
+            ? { ...row, runAt: null, afterConversationId: undefined, error: error.message } : row));
           emitStatusToast({
             id: draft.id || '',
             project: draft.project,

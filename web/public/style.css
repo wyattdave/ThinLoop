@@ -22,6 +22,7 @@ kbd,nav small{margin-left:auto}.eyebrow{letter-spacing:.14em;font-size:10px}
 nav,.lists details>div,#dialogBody{display:grid;gap:2px} nav button{display:flex;align-items:center;font-size:14px}
 #newRow{display:flex;align-items:center;gap:4px} #newRow #new{flex:1;min-width:0;gap:6px}
 #unreadFilter{flex:none;gap:5px;padding:7px 8px;font-size:12px;color:var(--muted);white-space:nowrap}
+#markAllUnread{flex:none;width:30px;height:30px;padding:0;color:var(--muted)}
 #unreadFilter>span:first-child{font-size:9px}
 #unreadFilter[aria-pressed=true]{color:var(--accent);font-weight:650}
 #unreadFilter[data-badge]:not([data-badge=''])::after{content:attr(data-badge);margin-left:5px;font:650 10px/1 Consolas,monospace;color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));border-radius:8px;padding:2px 5px}
@@ -59,8 +60,8 @@ header{height:57px;flex:none;padding:0 20px;border-bottom:1px solid var(--line);
 .attachment img{display:block;width:46px;height:46px;object-fit:cover;border-radius:5px;background:var(--bg)}
 .attachmentToken{font:600 12px/1.3 Consolas,monospace;color:var(--accent);max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .attachment>small{font:11px/1.3 Consolas,monospace;color:var(--muted);max-width:12em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.attachment button{flex:none;font-size:15px;line-height:1;width:20px;height:20px;text-align:center;padding:0;color:var(--muted);border-radius:50%}
-.attachment button:hover{background:#e06c6022;color:#e06c60}
+.attachment button:not(.promptImageTrigger){flex:none;font-size:15px;line-height:1;width:20px;height:20px;text-align:center;padding:0;color:var(--muted);border-radius:50%}
+.attachment button:not(.promptImageTrigger):hover{background:#e06c6022;color:#e06c60}
 #popup{position:absolute;left:12px;right:12px;bottom:calc(100% + 8px);z-index:3;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 28px #0006;max-height:min(345px,48vh);overflow:auto;padding:4px}
 :root[data-theme=light] #popup{box-shadow:0 12px 28px #0003}
 #popup ul{list-style:none;margin:0;padding:0;display:grid;gap:1px}
@@ -71,7 +72,7 @@ header{height:57px;flex:none;padding:0 20px;border-bottom:1px solid var(--line);
 #popup li small{font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #popup .pickerHint{margin:2px 4px 6px;padding:6px 8px 2px;font:11px Consolas,monospace;color:var(--muted);display:flex;justify-content:space-between;gap:10px}
 #popup .pickerHint kbd{color:var(--text)}
-:root[data-theme=light] .attachment button:hover{color:#b3261e}
+:root[data-theme=light] .attachment button:not(.promptImageTrigger):hover{color:#b3261e}
 #task{resize:vertical;width:100%;height:130px;min-height:130px;border:0;background:transparent;outline:none;padding:4px;max-height:40vh}
 .composerFoot{gap:8px}.composerFoot select{font:12px Consolas,monospace;min-width:0;max-width:29%;text-overflow:ellipsis}
 .composerFoot #keyHint{margin-left:auto;white-space:nowrap}
@@ -158,15 +159,17 @@ button.splitPromptTag{padding:2px 0;border:0;background:none;font:inherit;font-w
 #creditSummary{width:auto;max-width:45vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;height:auto;font:12px Consolas,monospace;color:var(--accent);padding:6px}
 #panelBody .card{margin:12px 0;gap:5px}#panelBody .card>div{display:flex;align-items:center;justify-content:space-between;overflow-wrap:anywhere}
 progress{width:100%;accent-color:var(--accent)}
-.copilotAllowance{display:grid;gap:4px;font:11px/1.4 Consolas,monospace;font-variant-numeric:tabular-nums}
-.copilotAllowanceBar{display:flex;height:20px;overflow:hidden;border-radius:4px;background:var(--line)}
-.copilotAllowanceSegment{display:grid;place-items:center;container-type:inline-size;min-width:0;overflow:hidden;color:var(--bg);font-weight:650;white-space:nowrap}
-.copilotAllowanceSegment.inPace{background:var(--accent)}
-.copilotAllowanceSegment.excess{background:var(--danger)}
-.copilotAllowanceSegment.remaining{background:#b9bdba;background:light-dark(#d8dad7,#b9bdba);color:#151617}
-.copilotAllowanceSegment span{display:none}
-@container (min-width: 7ch){.copilotAllowanceSegment span{display:block}}
+.copilotAllowance{display:grid;gap:6px;font:11px/1.4 Consolas,monospace;font-variant-numeric:tabular-nums}
+.copilotAllowanceBar{--pace-color:var(--accent);position:relative;height:18px;margin-inline:5px;border:1px solid var(--line);border-radius:10px;background:linear-gradient(90deg,color-mix(in srgb,var(--danger) 14%,var(--rail)),color-mix(in srgb,var(--accent) 12%,var(--rail)) 50%,color-mix(in srgb,var(--info) 16%,var(--rail)))}
+.copilotAllowanceBar[data-pace=fast]{--pace-color:var(--danger)}
+.copilotAllowanceBar[data-pace=spare]{--pace-color:var(--info)}
+.copilotPaceFill{position:absolute;inset:3px calc(100% - var(--pace-end)) 3px var(--pace-start);border-radius:8px;background:var(--pace-color)}
+.copilotPaceCenter{position:absolute;top:-3px;bottom:-3px;left:50%;transform:translateX(-50%);width:2px;background:var(--text);border-radius:2px}
+.copilotPaceMarker{position:absolute;top:50%;left:var(--pace-position);transform:translate(-50%,-50%);width:11px;height:11px;border:2px solid var(--pace-color);border-radius:50%;background:var(--bg)}
 .copilotAllowanceTotals{display:flex;justify-content:space-between;flex-wrap:wrap;gap:0 8px;color:var(--muted)}
+.copilotPaceScale{display:grid;grid-template-columns:1fr auto 1fr;gap:4px}
+.copilotPaceScale span:nth-child(2){color:var(--accent)}
+.copilotPaceScale span:last-child{text-align:right}
 #sidebar{width:clamp(255px,24vw,380px)}
 #searchBox{display:grid;gap:6px}
 #searchBox input{width:100%}
@@ -250,6 +253,7 @@ progress{width:100%;accent-color:var(--accent)}
 .mailRow .draftRow{grid-row:1 / 4}
 .draftRow .mailMain{flex:1;min-width:0;display:grid;gap:2px;overflow:hidden;text-align:left}
 .draftRow .mailAction{grid-row:auto;width:auto;flex:none;font-size:13px;padding:4px 7px}
+.draftActions{display:flex;align-items:center;gap:2px;flex:none}
 .mailAction:hover{color:var(--text)}
 /* Pin icons: clean white SVG glyph stacked cleanly with archive */
 .pinIcon{display:inline-flex;align-items:center;justify-content:center;color:#fff;opacity:.6;padding:3px 6px}
@@ -364,7 +368,12 @@ button.projectPickerTrigger{display:flex;align-items:center;justify-content:spac
 #updateDot{display:inline-block;margin-left:8px;font:11px Consolas,monospace;color:var(--accent);border:1px solid var(--accent);border-radius:50%;width:15px;height:15px;line-height:13px;text-align:center;padding:0;vertical-align:middle}
 .card a{color:var(--accent)}
 .sentImages{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 8px}
-.sentImages img{width:110px;height:110px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:var(--rail)}
+.promptImageTrigger{padding:0;display:block;border:0;background:none;cursor:zoom-in}
+.promptImageTrigger:hover{background:none}
+dialog.imageReview{width:min(960px,calc(100vw - 24px));max-height:90dvh}
+.promptImagePreview{display:block;max-width:100%;max-height:68dvh;object-fit:contain;margin-inline:auto}
+.cleanupActions{flex-wrap:wrap}
+.sentImages img{display:block;width:110px;height:110px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:var(--rail)}
 
 /* Optional 2-column split conversation view */
 #canvas.active.splitView,
@@ -768,8 +777,9 @@ article[data-type=error] strong{color:inherit}
   #sidebar.collapsed{width:54px;padding:14px 7px;align-items:center;gap:10px}
   #sidebar.collapsed :is(.brand,.menuLabel,#searchBox,#mailFolders,#mailRows,#searchResults,#projectTree,.railGrip){display:none}
   #sidebar.collapsed .sidebarFoot{margin-top:auto;flex-direction:column}
-  #sidebar.collapsed :is(#new,#unreadFilter,#settings,#searchConversations,#shutdown){width:36px;height:36px;justify-content:center;text-align:center;font-size:19px;padding:0}
-  #sidebar.collapsed #newRow{gap:10px}
+  #sidebar.collapsed :is(#new,#unreadFilter,#markAllUnread,#settings,#searchConversations,#shutdown){width:36px;height:36px;justify-content:center;text-align:center;font-size:19px;padding:0}
+  #sidebar.collapsed #newRow{gap:10px;flex-direction:column}
+  #sidebar.collapsed #newRow #new{flex:none}
   #sidebar.collapsed #updateDot{position:absolute;top:0;right:0;margin:0}
   #panel{flex-basis:var(--railWidth,min(36vw,530px))}
   .railGrip{display:block;position:absolute;inset:0 -5px 0 auto;width:9px;cursor:ew-resize;touch-action:none;z-index:5}
@@ -903,7 +913,7 @@ article[data-type=error] strong{color:inherit}
     padding:0 12px max(6px,env(safe-area-inset-bottom));gap:8px
   }
   #mobileConversationTabs {
-    display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) minmax(0,1.2fr);
+    display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) minmax(0,1.35fr);
     flex:none;margin-inline:-12px;padding-inline:12px;
     border-bottom:1px solid var(--line);background:var(--rail)
   }
@@ -917,12 +927,14 @@ article[data-type=error] strong{color:inherit}
   }
   #mobileConversationTabs button:focus-visible,
   .mobileConversation [role=tabpanel]:focus-visible {outline-offset:-2px}
-  .mobileConversation :is(#splitLeft,#mobileResponses,#splitRight) {
+  .mobileConversation :is(#mobileLatest,#splitLeft,#mobileResponses,#splitRight) {
     flex:1 0 96px;min-height:0;min-width:0;overflow:auto;scroll-padding:4px
   }
   .mobileConversation #splitRight {display:flex}
-  .mobileConversation :is(#splitLeft,#mobileResponses) {display:grid;align-content:start;gap:8px;padding:4px}
+  .mobileConversation :is(#mobileLatest,#splitLeft,#mobileResponses) {display:grid;align-content:start;gap:8px;padding:4px}
   .mobileConversation #mobileResponses {position:relative}
+  #mobileLatest > section > .eyebrow {margin:0 0 4px}
+  #mobileLatest .splitPromptBody {overflow-wrap:anywhere}
   .mobileConversation #splitFollowList {overflow:visible;padding:0}
   .mobileConversation .splitFollow {overflow:visible}
   .mobileConversation .splitFollowBar {display:none}
@@ -946,6 +958,10 @@ article[data-type=error] strong{color:inherit}
   #canvas.mobileConversation.active #meter {flex:none;padding:0}
 }
 
+#conversationMenu{position:fixed;inset:auto;margin:0;width:min(180px,calc(100vw - 8px));padding:4px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);box-shadow:0 8px 24px #0005}
+#conversationMenu button{display:block;width:100%;padding:8px 10px;text-align:left}
+.composerFoot button[type=submit].triggeredSend{width:auto;border-radius:6px;padding:0 10px;font-size:13px}
+.conversationTrigger{padding:6px 8px;border-left:2px solid var(--info);color:var(--info);font-size:12px;overflow-wrap:anywhere}
 .mobilePairingDetails{display:grid;gap:10px;justify-items:start}
 .mobilePairingDetails p{margin:0;color:var(--muted)}
 .mobilePairingDetails small{color:var(--muted)}

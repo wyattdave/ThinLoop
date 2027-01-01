@@ -5,24 +5,25 @@ import { usageWindows } from '../providers/usage.js';
 
 const allowanceOn = (date, remaining = 35, reset = null) => monthlyAllowance({ remaining, reset }, new Date(date));
 
-test('Copilot allowance separates in-pace, excess and remaining usage', () => {
-  assert.deepEqual(allowanceOn('2026-04-16T12:30Z'), { actual: 65, expected: 50, green: 50, red: 15, grey: 35 });
-  assert.deepEqual(allowanceOn('2026-04-16T12:30Z', 65), { actual: 35, expected: 50, green: 35, red: 0, grey: 65 });
-  assert.equal(allowanceOn('2026-04-16', -1).grey, 0);
-  assert.equal(allowanceOn('2026-04-16', 101).actual, 0);
+test('Copilot pacing diverges around the midpoint and handles first- and last-day extremes', () => {
+  assert.deepEqual(allowanceOn('2026-04-15', 50), { actual: 50, expected: 50, difference: 0, position: 50 });
+  assert.deepEqual(allowanceOn('2026-04-15', 25), { actual: 75, expected: 50, difference: -25, position: 37.5 });
+  assert.deepEqual(allowanceOn('2026-04-15', 75), { actual: 25, expected: 50, difference: 25, position: 62.5 });
+  assert.ok(allowanceOn('2026-04-01', -1).position < 2);
+  assert.equal(allowanceOn('2026-04-30', 101).position, 100);
   assert.equal(allowanceOn('2026-04-16', null), null);
   assert.equal(monthlyAllowance({ remaining: 100, unlimited: true }), null);
 });
 
 test('pacing follows UTC calendar days, leap years and the provider reset', () => {
-  assert.equal(allowanceOn('2024-02-15').expected, (14 / 29) * 100);
-  assert.equal(allowanceOn('2026-02-15').expected, 50);
-  assert.equal(allowanceOn('2026-01-16').expected, (15 / 31) * 100);
-  assert.equal(allowanceOn('2026-04-01').expected, 0);
+  assert.equal(allowanceOn('2024-02-15').expected, (15 / 29) * 100);
+  assert.equal(allowanceOn('2026-02-15').expected, (15 / 28) * 100);
+  assert.equal(allowanceOn('2026-01-16').expected, (16 / 31) * 100);
   const reset = Date.parse('2026-05-10T00:00:00Z');
-  assert.equal(allowanceOn('2026-04-25', 35, reset).expected, 50);
-  assert.equal(allowanceOn('2026-04-24T23:59:59Z', 35, reset).expected, (14 / 30) * 100);
-  assert.equal(allowanceOn('2026-06-16', 35, reset).expected, 50, 'stale reset falls back to the current calendar month');
+  assert.ok(allowanceOn('2026-04-10', 0, reset).position < 2);
+  assert.equal(allowanceOn('2026-05-09', 100, reset).position, 100);
+  assert.equal(allowanceOn('2026-04-24T23:59:59Z', 35, reset).expected, 50);
+  assert.equal(allowanceOn('2026-06-15', 35, reset).expected, 50, 'stale reset falls back to the current calendar month');
 });
 
 test('Copilot usage keeps Coding first and does not report a completion allowance', () => {

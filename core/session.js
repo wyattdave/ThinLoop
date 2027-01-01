@@ -7,8 +7,9 @@ import path from 'node:path';
 import { savedJobResult } from '../tools/shell.js';
 import { serializeShellResult } from '../tools/shell-result.js';
 
-export async function createSession(sWorkspace, sSessionsRoot = path.join(homedir(), '.myharness', 'sessions')) {
-  const sDirectory = path.join(sSessionsRoot, randomUUID());
+export async function createSession(sWorkspace, sSessionsRoot = path.join(homedir(), '.myharness', 'sessions'), sSessionId = null) {
+  if (sSessionId !== null && !isSessionId(sSessionId)) throw new Error('Invalid conversation ID.');
+  const sDirectory = path.join(sSessionsRoot, sSessionId ?? randomUUID());
   await mkdir(sDirectory, { recursive: true });
   const iStarted = Date.now();
   await writeFile(path.join(sDirectory, 'workspace.json'), JSON.stringify({ workspace: sWorkspace, started: iStarted }));

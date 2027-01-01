@@ -5,7 +5,12 @@
   <link rel="stylesheet" href="/xterm.css">
   <title>thinloop · workbench</title><link rel="stylesheet" href="/style.css">
   <link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#151617">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 256x256">
+  <link rel="icon" href="/icon-32.png" type="image/png" sizes="32x32">
+  <link rel="icon" href="/icon-48.png" type="image/png" sizes="48x48">
+  <link rel="icon" href="/icon-256.png" type="image/png" sizes="256x256">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-256.png">
 </head>
 <body data-mobile-view="menu">
 <a class="skip" href="#task">Skip to composer</a>
@@ -19,6 +24,7 @@
     <div id="newRow">
       <button id="new" aria-label="New conversation" title="New conversation"><span aria-hidden="true">＋</span><span class="menuLabel">New conversation</span></button>
       <button id="unreadFilter" type="button" aria-pressed="false" aria-label="Filter by unread" title="Filter by unread"><span aria-hidden="true">●</span><span class="menuLabel">Unread</span></button>
+      <button id="markAllUnread" class="iconButton" type="button" disabled aria-label="Mark all as unread" title="Mark all as unread"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 15v4a2 2 0 0 0 2 2h14V9M16 5H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M2 7l8 5 4-2.5"/><circle cx="20" cy="4" r="2" fill="currentColor" stroke="none"/></svg></button>
     </div>
   </nav>
   <div id="searchBox" role="search">
@@ -52,11 +58,22 @@
   <section id="diffView" hidden aria-label="File changes"></section>
   <section id="canvas">
     <div id="mobileConversationTabs" role="tablist" aria-label="Conversation views" hidden>
-      <button type="button" role="tab" id="mobileComposeTab" aria-controls="composer" aria-selected="true">Compose</button>
+      <button type="button" role="tab" id="mobileLatestTab" aria-controls="mobileLatest" aria-selected="true">Latest</button>
+      <button type="button" role="tab" id="mobileComposeTab" aria-controls="composer" aria-selected="false" tabindex="-1">Compose</button>
       <button type="button" role="tab" id="mobilePromptsTab" aria-controls="splitLeft" aria-selected="false" tabindex="-1">Prompts</button>
       <button type="button" role="tab" id="mobileResponsesTab" aria-controls="mobileResponses" aria-selected="false" tabindex="-1">Responses</button>
       <button type="button" role="tab" id="mobileTotalsTab" aria-controls="splitStats" aria-selected="false" tabindex="-1">Totals</button>
       <button type="button" role="tab" id="mobileWorkTab" aria-controls="splitFeedSection" aria-selected="false" tabindex="-1">Work in progress</button>
+    </div>
+    <div id="mobileLatest" hidden>
+      <section aria-label="Latest prompt">
+        <h2 class="eyebrow">LATEST PROMPT</h2>
+        <div id="mobileLatestPrompt" class="splitCard"></div>
+      </section>
+      <section class="mobileResponse" aria-labelledby="mobileLatestResponseHeading">
+        <h2 id="mobileLatestResponseHeading" class="eyebrow">LATEST RESPONSE</h2>
+        <div id="mobileLatestResponse" class="message markdown"></div>
+      </section>
     </div>
     <div id="welcome">
       <h1><span class="mark" aria-hidden="true">∞</span>thinloop</h1>
@@ -100,6 +117,7 @@
       </div>
     </div>
     <form id="composer">
+      <div id="conversationTrigger" class="conversationTrigger" hidden></div>
       <div id="activity" hidden><strong id="activityLabel" role="status"></strong><div id="activitySummary"></div></div>
       <div id="attachments" hidden aria-label="Attached images and files"></div>
       <div id="queueBox" hidden aria-label="Queued prompts"></div>
@@ -112,7 +130,7 @@
         <button type="button" id="draft">Draft</button>
         <button type="button" id="schedule">Schedule</button>
         <label title="Check every minute for subscription credits and resume automatically"><input type="checkbox" id="babysit"> Babysit</label>
-        <span id="keyHint">Ctrl Enter · queue</span><button type="button" id="rollbackTurn" hidden title="Clear this cancelled turn and bring the prompt back to the composer">↩ Rollback</button><button type="button" id="stopTurn" hidden title="Stop this conversation and clear its queue">■ Stop</button><button type="submit" title="Send" aria-label="Send">↑</button>
+        <span id="keyHint">Ctrl Enter · queue</span><button type="button" id="rollbackTurn" hidden title="Clear this cancelled turn and bring the prompt back to the composer">↩ Rollback</button><button type="button" id="stopTurn" hidden title="Stop this conversation and clear its queue">■ Stop</button><button type="submit" id="sendPrompt" title="Send" aria-label="Send">↑</button>
       </div>
     </form>
     <div id="meter" aria-live="polite"></div>
@@ -143,4 +161,5 @@
 <div id="notice" role="status" hidden></div>
 <div id="toastStack" aria-live="polite" aria-label="Conversation notifications"></div>
 <script type="module" src="/app.js"></script>
+<div id="conversationMenu" popover="manual" role="dialog" aria-label="Conversation actions"></div>
 </body></html>

@@ -22,7 +22,7 @@ import { startMenuShortcut } from '../web/startmenu.js';
 const exec = promisify(execFile);
 
 test('workbench browser modules parse before the UI initializes', async () => {
-  for (const sFile of ['app.js', 'terminal.js', 'copilot-allowance.js', 'metrics.js', 'project-picker.js', 'mailbox.js']) {
+  for (const sFile of ['app.js', 'terminal.js', 'archive-cleanup.js', 'copilot-allowance.js', 'metrics.js', 'project-picker.js', 'mailbox.js']) {
     const sPath = fileURLToPath(new URL(`../web/public/${sFile}`, import.meta.url));
     await exec(process.execPath, ['--check', sPath], { windowsHide: true });
   }
@@ -455,22 +455,15 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await until(() => evalJs(`document.querySelector('.copilotAllowanceBar')?.offsetWidth`));
   assert.deepEqual(await evalJs(`(() => {
     const bar = document.querySelector('.copilotAllowanceBar');
-    return { widths: [...bar.children].map(segment => segment.style.flexBasis),
-      tooltip: bar.title.split('\\n'), totals: [...bar.nextElementSibling.children].map(label => label.textContent),
+    return { pace: bar.dataset.pace, role: bar.getAttribute('role'),
+      tooltip: bar.title,
+      summary: [...bar.previousElementSibling.children].map(label => label.textContent),
+      scale: [...bar.nextElementSibling.children].map(label => label.textContent),
       originalCharts: [...bar.closest('.card').querySelectorAll('progress')].map(chart => chart.value),
       noCompletions: !document.querySelector('#panelBody').textContent.includes('completions') };
-  })()`), { widths: ['50%', '15%', '35%'], tooltip: ['Actual usage: 65%', 'Expected usage: 50%', 'Excess usage: 15%', 'Remaining allowance: 35%'],
-    totals: ['65% used', '35% remaining'], originalCharts: [35, 75], noCompletions: true });
-  assert.deepEqual(await evalJs(`(() => {
-    const bar = document.querySelector('.copilotAllowanceBar');
-    const redLabel = bar.querySelector('.excess span');
-    bar.style.width = '400px';
-    const wide = getComputedStyle(redLabel).display;
-    bar.style.width = '180px';
-    const narrow = getComputedStyle(redLabel).display;
-    bar.style.removeProperty('width');
-    return { wide, narrow, label: redLabel.textContent };
-  })()`), { wide: 'block', narrow: 'none', label: '+15%' });
+  })()`), { pace: 'fast', role: 'meter', tooltip: '65% used · 53.3% of cycle · Using faster by 11.7 percentage points',
+    summary: ['Monthly pacing', '65% used · 53.3% of cycle'],
+    scale: ['Using faster', 'On pace', 'Spare quota'], originalCharts: [35, 75], noCompletions: true });
   await evalJs(`fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action: 'preferences', mode: 'update', preferences: { splitView: false } }) }).then(response => response.json())`);
 
@@ -481,10 +474,15 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.equal(await visible('main'), false, 'The mobile workbench should open to Inbox');
   assert.equal(await evalJs(`document.querySelector('#mailFolders [aria-pressed=true]').textContent`), 'Inbox');
   await evalJs(`[...document.querySelectorAll('#mailRows .mailMain')].find(button => button.textContent.includes('Mobile test prompt one')).click()`);
+  await until(async () => await visible('#mobileLatestResponse') && await evalJs(`Boolean(document.getElementById('mobileLatestResponse').textContent)`));
+  await until(() => evalJs(`document.activeElement.id === 'mobileLatestTab'`));
+  assert.equal(await evalJs(`document.querySelector('#mobileLatestPrompt .splitPromptBody').textContent`), mobilePrompts.at(-1));
+  assert.equal(await evalJs(`document.getElementById('mobileLatestResponse').textContent`), mobileResponses.at(-1));
+  assert.equal(await visible('#task'), false);
+  await evalJs(`document.getElementById('mobileComposeTab').click()`);
   await until(() => visible('#task'));
-  await until(() => evalJs(`document.activeElement.id === 'mobileComposeTab'`));
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`),
-    ['Compose', 'Prompts', 'Responses', 'Totals', 'Work in progress']);
+    ['Latest', 'Compose', 'Prompts', 'Responses', 'Totals', 'Work in progress']);
   assert.equal(await evalJs(`document.getElementById('task').enterKeyHint`), 'enter');
   await evalJs(`document.getElementById('task').focus()`);
   await cdp('Input.insertText', { text: 'First line' });
@@ -509,7 +507,7 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Prompts');
   await evalJs(`getSelection().removeAllRanges(); document.querySelector('#splitFollowList .splitPromptTag').click()`);
   assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Responses');
-  assert.deepEqual(await evalJs(`[...document.querySelectorAll('.mobileResponse .message')].map(node => node.textContent)`),
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('#mobileResponses .mobileResponse .message')].map(node => node.textContent)`),
     mobileResponses);
   assert.equal(await evalJs(`document.querySelector('.mobileResponse.selected .message').textContent`), 'Mobile test answer two');
   assert.equal(await evalJs(`document.activeElement.matches('.mobileResponse.selected')`), true);
@@ -530,7 +528,26 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await evalJs(`document.getElementById('openMenu').click()`);
   assert.equal(await visible('#mailRows'), true);
   assert.equal(await visible('main'), false);
-  await evalJs(`document.getElementById('new').click()`);
+  await evalJs(`[...document.querySelectorAll('#mailRows .mailMain')].find(button => button.textContent.includes('Mobile test prompt one')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 100, clientY: 100 }))`);
+  await until(() => visible('#conversationMenu'));
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('#conversationMenu button')].map(button => button.textContent)`), ['Copy ID', 'Start after']);
+  await evalJs(`document.querySelector('#conversationMenu button:last-child').click()`);
+  await until(() => visible('#conversationTrigger'));
+  assert.equal(await evalJs(`document.getElementById('conversationTrigger').title`), path.basename(session.directory));
+  assert.equal(await evalJs(`document.getElementById('sendPrompt').textContent`), 'Queue');
+  await evalJs(`document.getElementById('schedule').click()`);
+  await until(async () => !await visible('#conversationTrigger'));
+  await evalJs(`document.getElementById('openMenu').click()`);
+  await clickFolder('Drafts');
+  await until(() => evalJs(`Boolean(document.querySelector('#mailRows .draftRow .draftActions button[title="Conversation actions"]'))`));
+  await evalJs(`document.querySelector('#mailRows .draftRow .draftActions button[title="Conversation actions"]').click()`);
+  await until(() => visible('#conversationMenu'));
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('#conversationMenu button')].map(button => button.textContent)`), ['Copy ID', 'Start after']);
+  await evalJs(`document.querySelector('#conversationMenu button:last-child').click()`);
+  await until(() => visible('#conversationTrigger'));
+  assert.equal(await evalJs(`document.getElementById('sendPrompt').textContent`), 'Queue');
+  await evalJs(`document.getElementById('schedule').click()`);
+  await until(async () => !await visible('#conversationTrigger'));
   await until(() => visible('#welcome'));
   assert.equal(await visible('#mobileConversationTabs'), false);
   assert.equal(await visible('#composer'), true);
@@ -878,6 +895,12 @@ test('the web port falls back when busy and the desktop workbench manifest is se
   const oIcon = await fetch(`${oUrl.origin}/icon.svg`);
   assert.equal(oIcon.status, 200);
   assert.match((oIcon.headers.get('content-type') || ''), /svg/);
+  const oFavicon = await fetch(`${oUrl.origin}/favicon.ico`);
+  assert.equal(oFavicon.status, 200);
+  assert.equal(oFavicon.headers.get('content-type'), 'image/x-icon');
+  const oPng = await fetch(`${oUrl.origin}/icon-256.png`);
+  assert.equal(oPng.status, 200);
+  assert.equal(oPng.headers.get('content-type'), 'image/png');
 });
 
 test('browser selection respects flag, environment, config and default in order', async t => {
@@ -1261,6 +1284,7 @@ test('only idle archived conversations can be deleted and their drafts are remov
   await assert.rejects(call('delete-conversation', { id }), /archive the conversation/i);
   await call('archive', { id });
   await assert.rejects(call('delete-conversation', { id }), /wait for the conversation/i);
+  await assert.rejects(call('archive-cleanup', { rules: { project: home, before: null, keyword: '' }, ids: [id] }), /wait for the conversation/i);
   turn.resolve();
   for (let i = 0; i < 100 && (await call('detail', { id })).busy; i++) await delay(50);
   await call('unarchive', { id });
@@ -1281,6 +1305,48 @@ test('only idle archived conversations can be deleted and their drafts are remov
   const saved = JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8'));
   assert.deepEqual(saved.archived, []);
   assert.equal(Object.hasOwn(saved.babysit, id), false);
+});
+
+test('archive cleanup rechecks the confirmed match set and removes only the matching archives', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'thinloop-archive-cleanup-'));
+  const other = path.join(home, 'other');
+  await mkdir(other);
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({ projects: [other] }));
+  const provider = { async *stream() { yield { textDelta: 'Done' }; } };
+  const { url, server } = await startWeb({ port: 0, cwd: home, home, model: 'fixture', provider, updateStatus: async () => null });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await rm(home, { recursive: true, force: true });
+  });
+  async function call(action, fields = {}) {
+    const response = await fetch(new URL('/api', url), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, project: home, ...fields }) });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+  }
+  async function conversation(task, project = home, archive = true) {
+    const { id } = await call('send', { task, project });
+    for (let i = 0; i < 100 && (await call('detail', { id })).busy; i++) await delay(20);
+    if (archive) await call('archive', { id });
+    return id;
+  }
+  const first = await conversation('Weekly Report');
+  const second = await conversation('Another weekly report');
+  const keep = await conversation('Unrelated');
+  const outside = await conversation('Weekly report', other);
+  const inbox = await conversation('Weekly report', home, false);
+  const rules = { project: home, before: Date.now() + 60_000, keyword: ' WEEKLY REPORT ' };
+  await assert.rejects(call('archive-cleanup', { rules: { project: '', before: null, keyword: '' }, ids: [first] }), /at least one cleanup rule/i);
+  await assert.rejects(call('archive-cleanup', { rules, ids: [first] }), /matches have changed/);
+  await assert.rejects(call('archive-cleanup', { rules: { ...rules, before: 1 }, ids: [first, second] }), /matches have changed/);
+  await assert.rejects(call('archive-cleanup', { rules, ids: [first, inbox] }), /matches have changed/);
+  const { deleted, error } = await call('archive-cleanup', { rules, ids: [first, second] });
+  assert.deepEqual(new Set(deleted), new Set([first, second]));
+  assert.equal(error, '');
+  assert.deepEqual(new Set((await call('state')).chats.map(row => row.id)), new Set([keep, outside, inbox]));
+  for (const id of deleted) await assert.rejects(stat(path.join(home, 'sessions', id)), { code: 'ENOENT' });
 });
 
 test('running a saved draft consumes just that key and restores its conversation to Inbox', async t => {

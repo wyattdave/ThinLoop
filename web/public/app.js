@@ -1,5 +1,6 @@
 import { showTerminal } from '/terminal.js';
 import { usageMetricsView } from '/metrics.js';
+import { matchesArchiveCleanup } from '/archive-cleanup.js';
 import { monthlyAllowance } from '/copilot-allowance.js';
 import { projectMatches, searchableProjectPicker } from '/project-picker.js';
 import { compareDraftRows, compareInboxRows, runningStatuses } from '/mailbox.js';
@@ -41,10 +42,14 @@ let sProject = '';
 let sId = '';
 let draftKey = '';
 let draftRunAt = null;
+let draftAfterConversationId = null;
 let usageRows = [];
 let mailboxFolder = 'Inbox';
+let archiveCleanup = null;
+let refreshCleanup = null;
 let bUnreadOnly = preferences.unreadOnly === true;
-function unseenCount() { return (oState.chats ?? []).filter(o => !o.archived && !oState.hiddenProjects.includes(o.project) && isUnseenCompleted(o)).length; }
+function inboxChats() { return oState.chats.filter(row => !row.archived && !oState.hiddenProjects.includes(row.project)); }
+function unseenCount() { return inboxChats().filter(isUnseenCompleted).length; }
 const closedProjects = new Set();
 const commitMessages = new Map();
 const sChatNotesKey = 'thinloop.chatInputs';
@@ -110,7 +115,8 @@ function isSplitView() { return !oNarrow.matches && preferences.splitView === tr
 function usesConversationPanels() { return oNarrow.matches || isSplitView(); }
 const mobileTabs = [...byId('mobileConversationTabs').children];
 const mobileComposeTabId = 'mobileComposeTab';
-let mobileTab = mobileComposeTabId;
+const mobileLatestTabId = 'mobileLatestTab';
+let mobileTab = mobileLatestTabId;
 let mobilePromptIndex = -1;
 function layoutMobileTabs() {
   const visible = oNarrow.matches && Boolean(sId);
@@ -129,7 +135,7 @@ function layoutMobileTabs() {
       panel.removeAttribute('role');
       panel.removeAttribute('aria-labelledby');
       panel.removeAttribute('tabindex');
-      panel.hidden = panel.id === 'mobileResponses';
+      panel.hidden = ['mobileLatest', 'mobileResponses'].includes(panel.id);
     }
   });
 }
@@ -395,6 +401,7 @@ function input(sType, sValue = '') {
   return eInput;
 }
 function dialog(sTitle, ...aElements) {
+  byId('dialog').classList.remove('imageReview');
   byId('dialogTitle').textContent = sTitle;
   byId('dialogBody').replaceChildren(...aElements);
   if (!byId('dialog').open) byId('dialog').showModal();
@@ -589,6 +596,69 @@ function pinIconButton(bPinned, sLabel, fn) {
   ePin.setAttribute('aria-pressed', String(bPinned));
   return ePin;
 }
+function triggerSourceId(oTarget) {
+  return oTarget.id || oTarget.key || '';
+}
+function triggerSourceTitle(oTarget) {
+  return oTarget.title || (oTarget.task || '').split(/\r?\n/, 1)[0] || triggerSourceId(oTarget);
+}
+function openConversationMenu(oTarget, anchor, x, y) {
+  const sSourceId = triggerSourceId(oTarget);
+  const menu = byId('conversationMenu');
+  if (menu.matches(':popover-open')) menu.hidePopover();
+  const copy = button('Copy ID', async () => {
+    menu.hidePopover();
+    const copied = await (canManageServer() ? copyText(sSourceId) : navigator.clipboard?.writeText(sSourceId).then(() => true, () => false));
+    if (copied) {
+      anchor.focus();
+      notice('Conversation ID copied. Paste it into a prompt to include recent context.');
+    } else {
+      const id = input('text', sSourceId);
+      id.readOnly = true;
+      dialog('Conversation ID', field('Copy this ID', id));
+      id.select();
+    }
+  });
+  const start = button('Start after', async () => {
+    menu.hidePopover();
+    await reset(oTarget.project);
+    draftAfterConversationId = sSourceId;
+    renderScheduleButton();
+  });
+  menu.replaceChildren(copy, start);
+  menu.showPopover();
+  const bounds = anchor.getBoundingClientRect();
+  menu.style.left = `${Math.max(4, Math.min(x ?? bounds.left, window.innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(4, Math.min(y ?? bounds.bottom, window.innerHeight - menu.offsetHeight - 4))}px`;
+  menu.onkeydown = event => {
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      menu.hidePopover();
+      anchor.focus();
+      if (event.key === 'Escape') event.preventDefault();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      (document.activeElement === copy ? start : copy).focus();
+    }
+  };
+  copy.focus();
+}
+function conversationMenuButton(oTarget, row, main) {
+  const more = button('⋯', () => openConversationMenu(oTarget, more));
+  more.className = 'mailAction';
+  more.title = 'Conversation actions';
+  more.setAttribute('aria-label', `Conversation actions: ${triggerSourceTitle(oTarget)}`);
+  more.setAttribute('aria-haspopup', 'dialog');
+  row.addEventListener('contextmenu', event => {
+    event.preventDefault();
+    openConversationMenu(oTarget, main, event.clientX || undefined, event.clientY || undefined);
+  });
+  main.addEventListener('keydown', event => {
+    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+    event.preventDefault();
+    openConversationMenu(oTarget, main);
+  });
+  return more;
+}
 function chatButton(oChat) {
   const eButton = button(oChat.title, () => selectChat(oChat.id));
   eButton.title = `${oChat.project} · ${oChat.title}`;
@@ -609,8 +679,9 @@ function chatRow(oChat) {
   });
   const eActions = element('div');
   eActions.className = 'chatActions';
-  eActions.append(eArchive, ePin);
-  eRow.append(chatButton(oChat), eActions);
+  const main = chatButton(oChat);
+  eActions.append(eArchive, ePin, conversationMenuButton(oChat, eRow, main));
+  eRow.append(main, eActions);
   return eRow;
 }
 function confirmHideProject(sFolder) {
@@ -679,6 +750,7 @@ function renderIndex() {
     element('p', 'No visible projects. Use Choose project… to start a conversation.'), { className: 'empty' }));
   renderUnreadFilter();
   renderSearchProject();
+  refreshCleanup?.();
   mailbox(mailboxFolder);
   renderScheduleButton();
   byId('updateDot').hidden = !(oState.update && oState.update.upToDate === false);
@@ -708,7 +780,7 @@ function syncPreferences(saved) {
   aPins.clear();
   for (const id of preferences.pins ?? []) aPins.add(id);
   bUnreadOnly = preferences.unreadOnly === true;
-  setMenuCollapsed(preferences.menuCollapsed === true);
+  setMenuCollapsed(!archiveCleanup && preferences.menuCollapsed === true);
   const themeControl = byId('appearanceTheme');
   if (themeControl) themeControl.value = preferences.theme || 'dark';
   const centerControl = byId('appearanceCenter');
@@ -897,7 +969,7 @@ async function reset(sNew = sProject, save = true) {
   if (save) await autosave();
   showMobileChat();
   closeDiff(); byId('setup').checked = false;
-  draftKey = ''; draftRunAt = null; renderScheduleButton(); byId('babysit').checked = false;
+  draftKey = ''; draftRunAt = null; draftAfterConversationId = null; renderScheduleButton(); byId('babysit').checked = false;
   if (sProject !== sNew) byId('terminal').hidden = true;
   cancelStreamRender(); bThreadRendered = false; sId = ''; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear(); sProject = sNew; sFile = ''; sFolder = '';
   byId('meter').textContent = ''; byId('thread').replaceChildren();
@@ -1139,10 +1211,7 @@ function display(sType, sText, bContinue = false, oImages = null, selection = nu
       const eStrip = element('div');
       eStrip.className = 'sentImages';
       for (const oImage of oImages) {
-        const eImg = element('img');
-        eImg.src = oImage.url;
-        eImg.alt = 'Pasted image';
-        eStrip.append(eImg);
+        eStrip.append(promptImage(oImage));
       }
       eArticle.append(eStrip);
       if (!sText.trim()) { eThread.append(eArticle); if (bScroll) scrollThread(eCanvas, eThread); return; }
@@ -1584,10 +1653,7 @@ function renderPromptCard(eTarget, oExchange, bPrimary, bSelected, onSelect) {
     const eStrip = element('div');
     eStrip.className = 'sentImages';
     for (const oImage of oExchange.images) {
-      const eImg = element('img');
-      eImg.src = oImage.url;
-      eImg.alt = 'Pasted image';
-      eStrip.append(eImg);
+      eStrip.append(promptImage(oImage));
     }
     aChildren.push(eStrip);
   }
@@ -1608,10 +1674,7 @@ function renderPromptCard(eTarget, oExchange, bPrimary, bSelected, onSelect) {
         const eSteerStrip = element('div');
         eSteerStrip.className = 'sentImages';
         for (const oImage of oSteer.images) {
-          const eImg = element('img');
-          eImg.src = oImage.url;
-          eImg.alt = 'Pasted image';
-          eSteerStrip.append(eImg);
+          eSteerStrip.append(promptImage(oImage));
         }
         aChildren.push(eSteerStrip);
       }
@@ -1736,13 +1799,36 @@ function renderMobileResponses(exchanges) {
   });
   while (list.childElementCount > exchanges.length) list.lastElementChild.remove();
 }
+function renderMobileLatest(exchanges) {
+  const latest = exchanges.at(-1);
+  const prompt = byId('mobileLatestPrompt');
+  const response = byId('mobileLatestResponse');
+  const recentResponse = exchanges.findLast(exchange => exchange.response);
+  const promptKey = JSON.stringify([latest?.index, latest?.prompt, latest?.steers, latest?.images,
+    latest?.provider, latest?.model, latest?.effort, latest?.startedAt, oDetail.editablePrompt?.id]);
+  if (prompt.dataset.rendered !== promptKey) {
+    if (selectingPrompt || hasPromptSelection(prompt)) splitPromptsDeferred = true;
+    else {
+      if (latest) renderPromptCard(prompt, latest, latest.index === 0, false, () => openMobileResponse(latest.index));
+      else prompt.replaceChildren(element('p', 'No prompts yet.'));
+      prompt.dataset.rendered = promptKey;
+    }
+  }
+  byId('mobileLatestResponseHeading').textContent = recentResponse ? `LATEST RESPONSE · #${recentResponse.index + 1}` : 'LATEST RESPONSE';
+  const text = recentResponse?.response || (oDetail.busy ? 'Waiting for response…' : 'No responses yet.');
+  if (response.dataset.rendered !== text) {
+    renderMarkdown(response, text);
+    response.dataset.rendered = text;
+  }
+}
 function renderConversationPanels() {
   if (!usesConversationPanels() || !sId || oDetail?.id !== sId) return;
   if (oNarrow.matches && mobileTab === mobileComposeTabId) return;
   const exchanges = buildSplitExchanges(oDetail);
   const total = exchanges.length;
   if (oNarrow.matches) {
-    if (mobileTab === 'mobilePromptsTab') renderMobilePrompts(exchanges);
+    if (mobileTab === mobileLatestTabId) renderMobileLatest(exchanges);
+    else if (mobileTab === 'mobilePromptsTab') renderMobilePrompts(exchanges);
     else if (mobileTab === 'mobileResponsesTab') renderMobileResponses(exchanges);
     else if (mobileTab === 'mobileTotalsTab') renderSplitTotals(total);
     else {
@@ -2125,15 +2211,20 @@ async function selectChat(id, save = true) {
   if (save) await autosave();
   const fromMailbox = oNarrow.matches && document.body.dataset.mobileView === 'menu';
   showMobileChat();
-  draftKey = ''; draftRunAt = null; byId('task').value = oChatNotes[id] || ''; clearAttachments(); closePicker();
+  draftKey = ''; draftRunAt = null; draftAfterConversationId = null; byId('task').value = oChatNotes[id] || ''; clearAttachments(); closePicker();
   byId('babysit').checked = Boolean(oChat.babysit);
   closeDialog();
   if (sProject !== oChat.project) { sFile = ''; sFolder = ''; }
   if (sProject !== oChat.project) byId('terminal').hidden = true;
   closeDiff(); byId('setup').checked = false;
   cancelStreamRender(); bThreadRendered = false; sProject = oChat.project; sId = id; oDetail = null; iSplitSelected = -1; iSplitFollowEnd = -1; aExpandedShellSteps.clear();
-  mobileTab = mobileComposeTabId;
+  mobileTab = mobileLatestTabId;
   mobilePromptIndex = -1;
+  delete byId('mobileLatestPrompt').dataset.rendered;
+  byId('mobileLatestPrompt').replaceChildren();
+  delete byId('mobileLatestResponse').dataset.rendered;
+  byId('mobileLatestResponse').replaceChildren();
+  byId('mobileLatest').scrollTop = 0;
   byId('mobileResponses').replaceChildren();
   if (oNarrow.matches) prepareMobileConversation();
   markChatSeen(oChat);
@@ -2220,14 +2311,33 @@ function removeFileAttachment(sName) {
   renderAttachments();
   rememberChatInput();
 }
+function promptImage(image) {
+  const thumbnail = element('img');
+  thumbnail.src = image.url;
+  thumbnail.alt = image.name || 'Prompt image';
+  const trigger = button('', event => { if (event.detail === 0) openPromptImage(thumbnail); });
+  trigger.type = 'button';
+  trigger.className = 'promptImageTrigger';
+  trigger.title = 'Double-click to preview image';
+  trigger.setAttribute('aria-label', `Preview ${thumbnail.alt}`);
+  trigger.ondblclick = event => { event.stopPropagation(); openPromptImage(thumbnail); };
+  trigger.append(thumbnail);
+  return trigger;
+}
+function openPromptImage(thumbnail) {
+  const preview = element('img');
+  preview.src = thumbnail.src;
+  preview.alt = thumbnail.alt;
+  preview.className = 'promptImagePreview';
+  dialog(thumbnail.alt, preview);
+  byId('dialog').classList.add('imageReview');
+}
 function renderAttachments() {
   const eBox = byId('attachments');
   const aImageNodes = aAttachments.map(o => {
     const eItem = element('div');
     eItem.className = 'attachment';
-    const eImg = element('img');
-    eImg.src = o.url;
-    eImg.alt = o.name || 'Attached image';
+    const imageTrigger = promptImage(o);
     const sSize = formatFileSize(o.bytes);
     const eMeta = element('small', o.name ? `${o.name.slice(0, 40)}${sSize ? ` · ${sSize}` : ''}` : o.token);
     eMeta.title = o.name || o.token;
@@ -2235,7 +2345,7 @@ function renderAttachments() {
     eRemove.type = 'button';
     eRemove.title = 'Remove this image';
     eRemove.setAttribute('aria-label', `Remove ${o.token}`);
-    eItem.append(eImg, eMeta, eRemove);
+    eItem.append(imageTrigger, eMeta, eRemove);
     return eItem;
   });
   const aFileNodes = aFileAttachments.map(o => {
@@ -2533,6 +2643,13 @@ async function send(bQueue) {
   bSending = true;
   try {
     if (oSavingDraft) throw new Error('Wait for the draft to finish saving before sending.');
+    if (draftAfterConversationId) {
+      await persistDraft(null);
+      rememberPrompt(sText);
+      await reset(sProject, false);
+      notice('Prompt queued to start after the conversation finishes.');
+      return;
+    }
     const key = draftKey;
     if (await localCommand(sText.trim())) {
       rememberPrompt(sText);
@@ -2557,7 +2674,7 @@ async function send(bQueue) {
     if (key) mailbox('Inbox');
     iSplitSelected = -1; iSplitFollowEnd = -1;
     await selectChat(oReply.id, false);
-    if (!byId('canvas').classList.contains('centerFocus')) eTask.focus();
+    if (!oNarrow.matches && !byId('canvas').classList.contains('centerFocus')) eTask.focus();
   } finally { bSending = false; }
 }
 byId('composer').onsubmit = oEvent => { oEvent.preventDefault(); send(false).catch(o => showError(o.message)); };
@@ -2748,30 +2865,47 @@ byId('composer').addEventListener('click', oEvent => {
   if (oEvent.target === oEvent.currentTarget) byId('task').focus();
 });
 listen(byId('new'), 'click', () => reset());
-// Sidebar unread filter: show only completed conversations not seen yet; auto-clears
-// when every remaining conversation gets read so the list never empties silently.
+// Sidebar unread filter: show only completed conversations not seen yet.
 function renderUnreadFilter() {
   const eBtn = byId('unreadFilter');
   if (!eBtn) return;
   eBtn.setAttribute('aria-pressed', String(bUnreadOnly));
   eBtn.dataset.badge = bUnreadOnly ? '' : String(unseenCount() || '');
+  byId('markAllUnread').disabled = !inboxChats().some(canMarkUnread);
 }
 byId('unreadFilter').onclick = () => {
+  clearCleanupPreview();
   bUnreadOnly = !bUnreadOnly;
   savePreference('unreadOnly', bUnreadOnly);
   renderUnreadFilter();
   if (mailboxFolder === 'Projects') renderIndex();
   queueSearch();
 };
+function canMarkUnread(row) {
+  return row.status === 'Completed' && row.id !== sId && !isUnseenCompleted(row);
+}
+byId('markAllUnread').onclick = () => {
+  const ids = new Set(inboxChats().filter(canMarkUnread).map(row => row.id));
+  if (!ids.size) return;
+  dialog('Mark all as unread?', element('p',
+    `Mark ${conversationCount(ids.size)} in the Inbox as unread? This excludes the open conversation and conversations that are not complete.`),
+  button('Cancel', closeDialog), button('Mark all unread', () => {
+    inboxChats().filter(row => ids.has(row.id) && canMarkUnread(row)).forEach(row => { delete oSeenCompleted[row.id]; });
+    saveSeenCompleted();
+    closeDialog();
+    renderIndex();
+    queueSearch();
+  }));
+};
 async function switchProjectPreservingDraft(project) {
   if (!project) return;
   const sDraft = byId('task').value;
   const setup = byId('setup').checked;
-  const key = draftKey, runAt = draftRunAt, images = aAttachments, files = aFileAttachments, babysit = byId('babysit').checked;
+  const key = draftKey, runAt = draftRunAt, afterConversationId = draftAfterConversationId, images = aAttachments, files = aFileAttachments, babysit = byId('babysit').checked;
   await reset(project, false);
   byId('setup').checked = setup;
   byId('task').value = sDraft;
-  draftKey = key; draftRunAt = runAt; aAttachments = images; aFileAttachments = files; byId('babysit').checked = babysit;
+  draftKey = key; draftRunAt = runAt; draftAfterConversationId = afterConversationId; aAttachments = images; aFileAttachments = files; byId('babysit').checked = babysit;
   renderScheduleButton(); renderAttachments();
 }
 async function chooseFolder(purpose, eTrigger = byId('project')) {
@@ -2841,9 +2975,10 @@ async function persistDraft(runAt) {
   const files = attachmentFiles();
   const result = await api('draft', { project: sProject, id: sId, key: draftKey, task: byId('task').value,
     provider: byId('provider').value, model: byId('model').value, effort: byId('effort').value, babysit: byId('babysit').checked,
-    setup: !sId && byId('setup').checked, runAt, images: attachmentUrls(), ...(files.length && { files }) });
+    setup: !sId && byId('setup').checked, runAt, afterConversationId: draftAfterConversationId, images: attachmentUrls(), ...(files.length && { files }) });
   draftKey = result.key;
   draftRunAt = result.runAt ?? null;
+  draftAfterConversationId = result.afterConversationId ?? null;
   renderScheduleButton();
   await index();
 }
@@ -2852,7 +2987,17 @@ async function autosave() {
   if (sProject && byId('task').value.trim()) await saveDraft(draftRunAt);
 }
 function renderScheduleButton() {
-  byId('schedule').textContent = draftRunAt ? 'Unschedule' : 'Schedule';
+  const active = Boolean(draftAfterConversationId);
+  byId('schedule').textContent = draftRunAt || active ? 'Unschedule' : 'Schedule';
+  const trigger = byId('conversationTrigger');
+  trigger.hidden = !active;
+  trigger.textContent = active ? `Starts after: ${conversationTriggerLabel(draftAfterConversationId)}` : '';
+  trigger.title = draftAfterConversationId ?? '';
+  const submit = byId('sendPrompt');
+  submit.classList.toggle('triggeredSend', active);
+  submit.textContent = active ? 'Queue' : '↑';
+  submit.title = active ? 'Queue to start after the conversation finishes' : 'Send';
+  submit.setAttribute('aria-label', submit.title);
 }
 listen(byId('draft'), 'click', async () => {
   await saveDraft(draftRunAt);
@@ -2860,12 +3005,33 @@ listen(byId('draft'), 'click', async () => {
   notice('Saved to Drafts.');
 });
 listen(byId('schedule'), 'click', async () => {
+  if (draftAfterConversationId) {
+    const previous = draftAfterConversationId;
+    draftAfterConversationId = null;
+    try { if (draftKey) await saveDraft(null); }
+    catch (error) { draftAfterConversationId = previous; throw error; }
+    renderScheduleButton();
+    notice('Start-after trigger removed.');
+    return;
+  }
   if (draftRunAt) {
     await saveDraft(null);
     notice('Schedule cancelled. The draft stays in Drafts.');
     return;
   }
   const time = input('datetime-local');
+  const source = input('text');
+  source.placeholder = 'Paste a conversation ID';
+  const setTrigger = button('Use conversation trigger', () => {
+    const id = source.value.trim().toLowerCase();
+    const bKnown = oState.chats.some(chat => chat.id === id) ||
+      (oState.drafts ?? []).some(draft => !draft.id && draft.key === id);
+    if (!bKnown || (draftKey && id === draftKey)) throw new Error('Paste the ID of an available conversation or draft.');
+    draftAfterConversationId = id;
+    renderScheduleButton();
+    closeDialog();
+    byId('task').focus();
+  });
   dialog('Schedule draft', field('Run at (local time)', time), element('p', 'ThinLoop will dispatch the draft while the local server is running.'),
     button('Schedule prompt', async () => {
       const when = new Date(time.value).getTime();
@@ -2873,15 +3039,22 @@ listen(byId('schedule'), 'click', async () => {
       await saveDraft(when);
       clearChatInput(sId); await reset(sProject, false);
       notice('Prompt scheduled.');
-    }));
+    }),
+    ...(!sId ? [field('Or start after a conversation finishes', source), setTrigger] : []));
 });
 function scheduledTime(runAt) {
   const date = new Date(runAt);
   const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`;
 }
+function conversationTriggerLabel(id) {
+  const chat = oState.chats.find(item => item.id === id);
+  if (chat) return chat.title;
+  const draft = (oState.drafts ?? []).find(item => !item.id && item.key === id);
+  return draft ? triggerSourceTitle(draft) : id;
+}
 function draftButton(draft) {
-  const prefix = draft.runAt ? `◷ Scheduled ${scheduledTime(draft.runAt)}` : '✎ Draft';
+  const prefix = draft.afterConversationId ? `↳ After ${conversationTriggerLabel(draft.afterConversationId)}` : draft.runAt ? `◷ Scheduled ${scheduledTime(draft.runAt)}` : '✎ Draft';
   const main = button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
     if (draftKey === draft.key) { closeDialog(); showMobileChat(); byId('task').focus(); return; }
     const detail = (draft.imageCount || draft.fileCount) && !draft.images && !draft.files
@@ -2892,6 +3065,8 @@ function draftButton(draft) {
     byId('setup').checked = Boolean(draft.setup);
     draftKey = draft.key;
     draftRunAt = draft.runAt ?? null;
+    draftAfterConversationId = draft.afterConversationId ?? null;
+    if (draft.id && oNarrow.matches) selectMobileTab(mobileComposeTabId);
     restoreSelection(draft);
     renderPicker(); checkSelectedProvider();
     byId('task').value = draft.task; byId('babysit').checked = draft.babysit;
@@ -2905,7 +3080,7 @@ function draftButton(draft) {
   const remove = button('🗑', async () => {
     await api('discard-draft', { key: draft.key });
     if (draftKey === draft.key) {
-      draftKey = ''; draftRunAt = null;
+      draftKey = ''; draftRunAt = null; draftAfterConversationId = null;
       byId('task').value = ''; byId('babysit').checked = false;
       clearAttachments(); closePicker();
       renderScheduleButton();
@@ -2917,8 +3092,11 @@ function draftButton(draft) {
   remove.title = 'Delete this draft';
   remove.setAttribute('aria-label', 'Delete this draft');
   const row = element('div');
-  row.className = `draftRow ${draft.error ? 'failed' : draft.runAt ? 'scheduled' : 'draft'}`;
-  row.append(main, remove);
+  row.className = `draftRow ${draft.error ? 'failed' : draft.runAt || draft.afterConversationId ? 'scheduled' : 'draft'}`;
+  const actions = element('div');
+  actions.className = 'draftActions';
+  actions.append(remove, conversationMenuButton(draft, row, main));
+  row.append(main, actions);
   return row;
 }
 
@@ -2928,6 +3106,7 @@ let iSidebarSearchRequest = 0;
 const eSidebarQuery = byId('searchInput');
 const eSidebarResults = byId('searchResults');
 const oSidebarProject = searchableProjectPicker({ label: 'Filter mailbox by project', onChange: () => {
+  clearCleanupPreview();
   if (mailboxFolder === 'Projects') renderIndex();
   queueSearch();
 } });
@@ -2974,7 +3153,7 @@ function queueSearch(debounce = false, resetResults = true) {
   const request = ++iSidebarSearchRequest;
   const query = eSidebarQuery.value.trim();
   const folder = mailboxFolder;
-  if (!query || folder === 'Drafts') {
+  if (archiveCleanup || !query || folder === 'Drafts') {
     if (!resetResults && eSidebarResults.hidden) return;
     eSidebarResults.hidden = true;
     eSidebarResults.replaceChildren();
@@ -2989,7 +3168,7 @@ function queueSearch(debounce = false, resetResults = true) {
   const project = oSidebarProject.value;
   iSearchTimer = setTimeout(() => void runSearch(query, project, folder, request), debounce ? 250 : 0);
 }
-eSidebarQuery.oninput = () => queueSearch(true);
+eSidebarQuery.oninput = () => { clearCleanupPreview(); queueSearch(true); };
 // Local, monochrome marks inherit both light and dark mailbox themes.
 const providerMarks = new Map([
   ['openai-responses', Array.from({ length: 6 }, (_, n) =>
@@ -3106,7 +3285,8 @@ function renderMailbox(folder) {
   const query = eSidebarQuery.value.trim().toLowerCase();
   const terms = query ? query.split(/\s+/) : [];
   const matchesDraft = row => matchesSidebarProject(row) && terms.every(term => row.task.toLowerCase().includes(term));
-  const rows = isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project) && matchesDraft(o)) :
+  const cleanupPreview = folder === 'Archive' && archiveCleanup;
+  const rows = cleanupPreview ? cleanupMatches() : isDraft ? (oState.drafts ?? []).filter(o => !o.waiting && !oState.hiddenProjects.includes(o.project) && matchesDraft(o)) :
     oState.chats.filter(o => matchesSidebarProject(o) &&
       (folder === 'Archive' ? o.archived : !o.archived && !oState.hiddenProjects.includes(o.project)) &&
       (!bUnreadOnly || isUnseenCompleted(o)));
@@ -3118,12 +3298,12 @@ function renderMailbox(folder) {
   list.replaceChildren(...rows.map(row => {
     const sender = projectName(row.project);
     const subject = (isDraft ? row.task : row.title).split(/\r?\n/, 1)[0];
-    const status = isDraft ? row.error || (row.waiting ? 'Waiting for credits' : row.runAt ? '◷ Scheduled' : '✎ Draft') :
+    const status = isDraft ? row.error || (row.waiting ? 'Waiting for credits' : row.afterConversationId ? `↳ After ${conversationTriggerLabel(row.afterConversationId)}` : row.runAt ? '◷ Scheduled' : '✎ Draft') :
       ({ Working: 'Running', Completed: 'Complete', 'Needs input': 'Input required' }[row.status] || row.status);
     // Status colour flags: live turns and scheduled drafts highlight blue, plain drafts green, failures red.
     const isPinned = !isDraft && !isArchive && aPins.has(row.id);
     const isCompact = isArchive || isPinned;
-    const flag = isDraft ? (row.error ? 'failed' : row.waiting ? 'waiting' : row.runAt ? 'scheduled' : 'draft') : statusFlag(row);
+    const flag = isDraft ? (row.error ? 'failed' : row.waiting ? 'waiting' : row.runAt || row.afterConversationId ? 'scheduled' : 'draft') : statusFlag(row);
     const main = isDraft ? draftButton(row) : chatButton(row);
     if (!isDraft) main.className = 'mailMain';
     const item = element('div');
@@ -3217,18 +3397,24 @@ function renderMailbox(folder) {
           actions.append(done);
         }
       }
+      actions.append(conversationMenuButton(row, item, main));
       item.append(actions);
     }
     return item;
   }));
   if (!rows.length) {
-    const filtered = oSidebarProject.value || (isDraft && query);
+    const filtered = cleanupPreview || oSidebarProject.value || (isDraft && query);
     const empty = isDraft ? (filtered ? 'No matching drafts.' : 'No saved drafts.') : filtered ? 'No matching conversations.' :
       folder === 'Archive' ? 'No archived conversations.' : 'No conversations yet.';
     list.append(Object.assign(element('p', empty), { className: 'empty' }));
   }
 }
-for (const tab of byId('mailFolders').children) tab.onclick = () => mailbox(tab.textContent);
+for (const tab of byId('mailFolders').children) tab.onclick = () => {
+  const changed = mailboxFolder !== tab.textContent;
+  clearCleanupPreview();
+  mailbox(tab.textContent);
+  if (!changed) queueSearch();
+};
 
 function confirmDeleteConversation(row) {
   const remove = button('Delete permanently', async () => {
@@ -3245,6 +3431,107 @@ function confirmDeleteConversation(row) {
   dialog('Delete archived conversation?',
     element('p', 'This permanently deletes the transcript and any saved drafts for this conversation. Project files are not affected.'),
     element('strong', row.title), button('Cancel', closeDialog), remove);
+}
+
+function conversationCount(count) { return `${count} conversation${count === 1 ? '' : 's'}`; }
+function cleanupMatches() {
+  return archiveCleanup ? oState.chats.filter(row => matchesArchiveCleanup(row, archiveCleanup)) : [];
+}
+function clearCleanupPreview() {
+  if (archiveCleanup) setMenuCollapsed(preferences.menuCollapsed === true);
+  archiveCleanup = null;
+  refreshCleanup?.();
+}
+function confirmArchiveCleanup() {
+  const rules = archiveCleanup;
+  const matches = cleanupMatches();
+  if (!matches.length || matches.some(row => !row.canDelete)) return;
+  const ids = matches.map(row => row.id);
+  const total = conversationCount(ids.length);
+  const remove = button(`Delete ${total}`, async () => {
+    remove.disabled = true;
+    try {
+      const { deleted, error } = await api('archive-cleanup', { rules, ids });
+      if (deleted.length) {
+        const pinned = deleted.map(id => aPins.delete(id)).some(Boolean);
+        if (pinned) savePins();
+        deleted.forEach(clearChatInput);
+      }
+      closeDialog();
+      if (deleted.length) notice(`Deleted ${conversationCount(deleted.length)}.`);
+      if (error) showError(`Archive cleanup stopped: ${error}`);
+    } catch (error) {
+      closeDialog();
+      showError(error.message);
+    } finally {
+      await index();
+      remove.disabled = false;
+    }
+  });
+  remove.className = 'danger';
+  const cancel = button('Cancel', closeDialog);
+  cancel.autofocus = true;
+  dialog(`Delete ${total}?`, element('p', `Permanently delete ${total} from Archive? Their transcripts and saved drafts will be removed. Project files will not be affected.`), cancel, remove);
+}
+function cleanupCard() {
+  const project = element('select');
+  const folders = oState.chats.filter(row => row.archived).map(row => row.project);
+  project.append(new Option('All projects', ''), ...projectOptions(folders)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.value.localeCompare(b.value))
+    .map(({ value, name }) => Object.assign(new Option(name === value ? name : `${name} — ${value}`, value), { title: value })));
+  project.value = archiveCleanup?.project || '';
+  const date = input('date', archiveCleanup?.date || '');
+  const keyword = input('search', archiveCleanup?.keyword || '');
+  keyword.placeholder = 'e.g. weekly report';
+  const count = element('p');
+  count.setAttribute('role', 'status');
+  const preview = button('View Archive matches', () => {
+    if (!archiveCleanup) applyRules();
+    if (!archiveCleanup) return;
+    if (oNarrow.matches) byId('openMenu').click();
+    else setMenuCollapsed(false);
+    byId('mailFolders').querySelector('[aria-pressed=true]')?.focus();
+  });
+  const remove = button('Delete matches…', confirmArchiveCleanup);
+  remove.className = 'danger';
+  const clear = button('Clear rules', () => {
+    project.value = date.value = keyword.value = '';
+    applyRules();
+  });
+  refreshCleanup = () => {
+    const matches = cleanupMatches();
+    const blocked = matches.filter(row => !row.canDelete).length;
+    const hasRules = Boolean(project.value || date.value || keyword.value.trim());
+    count.textContent = archiveCleanup ? `${conversationCount(matches.length)} match${matches.length === 1 ? 'es' : ''} in Archive.${blocked ? ` Wait for ${conversationCount(blocked)} to stop before deleting.` : ''}` :
+      hasRules ? 'Preview your rules to see matching conversations.' : 'Choose at least one rule to preview matches.';
+    remove.disabled = !matches.length || Boolean(blocked);
+    preview.disabled = !hasRules;
+    clear.disabled = !project.value && !date.value && !keyword.value;
+  };
+  function applyRules() {
+    const before = date.value && date.validity.valid ? new Date(`${date.value}T00:00:00`).getTime() : null;
+    const term = keyword.value.trim().toLowerCase();
+    archiveCleanup = project.value || Number.isFinite(before) || term ?
+      { project: project.value, date: date.value, before, keyword: term } : null;
+    if (archiveCleanup) {
+      eSidebarQuery.value = '';
+      oSidebarProject.setValue('');
+      if (!oNarrow.matches) setMenuCollapsed(false);
+      if (mailboxFolder !== 'Archive') mailbox('Archive');
+      else queueSearch();
+    } else {
+      setMenuCollapsed(preferences.menuCollapsed === true);
+      queueSearch();
+    }
+    refreshCleanup();
+  }
+  project.onchange = date.oninput = keyword.oninput = applyRules;
+  const actions = element('div');
+  actions.className = 'row cleanupActions';
+  actions.append(clear, preview, remove);
+  refreshCleanup();
+  return section('Clean up', element('p', 'Filter archived conversations by project, last activity before a date, or text in the title. All selected rules must match.'),
+    field('Project', project), field('Last activity before', date), field('Keyword in title', keyword), count, actions);
 }
 
 // ---- Settings page ----
@@ -3285,6 +3572,9 @@ function openSettings() {
 }
 function closeSettings() {
   bSettings = false;
+  clearCleanupPreview();
+  refreshCleanup = null;
+  queueSearch();
   oSkillDraft = null;
   iSettingsVersion++;
   layout(); renderIndex();
@@ -3412,7 +3702,7 @@ function renderUpdateCard() {
   const eCurrent = byId('updateCard');
   if (eCurrent) {
     const card = collapsibleSettingsCard(updateCard());
-    card.open = eCurrent.open;
+    card.open = !card.hidden && (eCurrent.hidden || eCurrent.open);
     eCurrent.replaceWith(card);
   }
 }
@@ -4440,9 +4730,11 @@ async function renderSettings() {
     element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),
     eWinNotify);
   const expanded = new Set([...eView.querySelectorAll('.settingsCard[open] > summary')].map(summary => summary.textContent));
+  const updateWasVisible = Boolean(eView.querySelector('#updateCard:not([hidden])'));
   const cards = [updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, ePower, portabilityCard(), remoteCard(), eAbout].filter(Boolean).map(collapsibleSettingsCard);
-  for (const card of cards) card.open = expanded.has(card.firstElementChild.textContent);
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, ePower, cleanupCard(), portabilityCard(), remoteCard(), eAbout].filter(Boolean).map(collapsibleSettingsCard);
+  for (const card of cards) card.open = expanded.has(card.firstElementChild.textContent) ||
+    (card.id === 'updateCard' && !card.hidden && !updateWasVisible);
   eView.replaceChildren(element('h1', 'Settings'), ...cards);
   const [oInst, oData] = await Promise.all([
     api('instructions-get').catch(oError => ({ file: '', codeStandards: '', setup: '', error: oError.message })),
@@ -4700,35 +4992,48 @@ function gitMainControls(project, data, panelVersion, branch) {
     'Switch to local main to sync with origin/main.' : '';
   const controls = element('div');
   controls.className = 'gitMainControls';
-  const status = element('small', reason || 'origin/main · Fast-forward pulls only');
+  const status = element('small', reason || 'Checking origin/main…');
   status.setAttribute('role', 'status');
   controls.append(status);
   const pull = button('Pull from main', () => syncMain(false));
   const push = button('Push to main', () => {
     const confirm = button('Push to main', async () => {
       closeDialog();
-      await syncMain(true);
+      if (!push.disabled && isCurrent()) await syncMain(true);
     });
     dialog('Push to origin/main?', element('p', `Publish the local main commits in ${projectName(project)} to origin/main?`),
       button('Cancel', closeDialog), confirm);
   });
   controls.append(pull, push);
-  function setDisabled(disabled) { pull.disabled = push.disabled = disabled; }
-  setDisabled(Boolean(reason));
+  function isCurrent() { return panelVersion === iPanelVersion && project === sProject && !byId('panel').hidden; }
+  async function refreshSyncStatus() {
+    pull.disabled = push.disabled = true;
+    if (reason || !isCurrent()) return;
+    try {
+      const { ahead, behind, remoteMissing } = await api('main-sync-status', { project, id: '' });
+      if (!isCurrent()) return;
+      pull.disabled = !(behind > 0 && ahead === 0) || data.conflicts.length > 0;
+      push.disabled = !(ahead > 0 && behind === 0);
+      status.textContent = remoteMissing ? 'origin/main does not exist yet.' : ahead && behind ?
+        `main has diverged from origin/main (${ahead} ahead, ${behind} behind). Reconcile the branches before syncing.` :
+        ahead || behind ? `origin/main · ${ahead} ahead, ${behind} behind${behind && data.conflicts.length ? ' · Resolve conflicts before pulling' : ''}` :
+        'Local main and origin/main are up to date.';
+    } catch (error) { status.textContent = `Could not check origin/main: ${error.message}`; }
+  }
   async function syncMain(pushing) {
-    setDisabled(true);
-    branch.disabled = true;
+    pull.disabled = push.disabled = branch.disabled = true;
     status.textContent = pushing ? 'Pushing to origin/main…' : 'Pulling from origin/main…';
     try {
       notice(await api(pushing ? 'push-main' : 'pull-main', { project, id: '' }));
-      if (panelVersion === iPanelVersion && project === sProject && !byId('panel').hidden) await showPanel('Git', true);
+      if (isCurrent()) await showPanel('Git', true);
     } catch (error) {
+      if (!isCurrent()) return;
       status.textContent = error.message;
-    } finally {
-      setDisabled(false);
-      branch.disabled = false;
-    }
+      await refreshSyncStatus();
+      if (isCurrent()) status.textContent = `${error.message} · ${status.textContent}`;
+    } finally { branch.disabled = false; }
   }
+  void refreshSyncStatus();
   return controls;
 }
 async function showPanel(sName, refresh = false) {
@@ -5054,28 +5359,34 @@ function copilotAllowanceView(window) {
   if (window?.unlimited) return element('p', 'Coding allowance: Unlimited');
   const usage = window && monthlyAllowance(window);
   if (!usage) return element('p', 'Coding allowance unavailable');
-
-  const root = element('section');
+  const percent = value => `${Number(value.toFixed(1))}%`;
+  const { actual, expected, difference, position } = usage;
+  const pacing = difference < 0 ? 'Using faster' : difference > 0 ? 'Spare quota' : 'On pace';
+  const root = element('div');
   root.className = 'copilotAllowance';
-  const bar = element('div');
-  bar.className = 'copilotAllowanceBar';
-  bar.title = `Actual usage: ${percent(usage.actual)}\nExpected usage: ${percent(usage.expected)}\nExcess usage: ${percent(usage.red)}\nRemaining allowance: ${percent(usage.grey)}`;
-  bar.setAttribute('role', 'progressbar');
-  bar.setAttribute('aria-label', 'Monthly Copilot allowance used');
-  bar.setAttribute('aria-valuenow', usage.actual);
-  bar.setAttribute('aria-valuetext', bar.title.replaceAll('\n', '; '));
-  for (const [kind, value] of [['inPace', usage.green], ['excess', usage.red], ['remaining', usage.grey]]) {
-    if (value <= 0) continue;
-    const segment = element('span');
-    segment.className = `copilotAllowanceSegment ${kind}`;
-    segment.style.flexBasis = `${value}%`;
-    segment.append(element('span', `${kind === 'excess' ? '+' : ''}${percent(value)}`));
-    bar.append(segment);
-  }
   const totals = element('div');
   totals.className = 'copilotAllowanceTotals';
-  totals.append(element('span', `${percent(usage.actual)} used`), element('span', `${percent(usage.grey)} remaining`));
-  root.append(bar, totals);
+  totals.append(element('span', 'Monthly pacing'), element('span', `${percent(actual)} used · ${percent(expected)} of cycle`));
+  const bar = element('div');
+  bar.className = 'copilotAllowanceBar';
+  bar.dataset.pace = difference < 0 ? 'fast' : difference > 0 ? 'spare' : 'even';
+  bar.setAttribute('role', 'meter');
+  bar.setAttribute('aria-label', 'Copilot usage versus monthly billing cycle');
+  bar.setAttribute('aria-valuemin', '-100');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuenow', difference);
+  const paceText = difference ? `${pacing} by ${Number(Math.abs(difference).toFixed(1))} percentage points` : pacing;
+  bar.title = `${percent(actual)} used · ${percent(expected)} of cycle · ${paceText}`;
+  bar.setAttribute('aria-valuetext', bar.title);
+  bar.style.setProperty('--pace-start', `${Math.min(position, 50)}%`);
+  bar.style.setProperty('--pace-end', `${Math.max(position, 50)}%`);
+  bar.style.setProperty('--pace-position', `${position}%`);
+  bar.append(...['Fill', 'Center', 'Marker'].map(part => Object.assign(element('span'), { className: `copilotPace${part}` })));
+  const scale = element('div');
+  scale.className = 'copilotAllowanceTotals copilotPaceScale';
+  scale.setAttribute('aria-hidden', 'true');
+  scale.append(element('span', 'Using faster'), element('span', 'On pace'), element('span', 'Spare quota'));
+  root.append(totals, bar, scale);
   return root;
 }
 function drawUsage(rows) {
