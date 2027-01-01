@@ -1,4 +1,4 @@
-const booleanKeys = ['center', 'splitView', 'menuCollapsed', 'unreadOnly'];
+const booleanKeys = ['center', 'splitView', 'menuCollapsed', 'unreadOnly', 'reasoningSummaries'];
 const widthKeys = ['width.sidebar', 'width.panel'];
 const validId = value => typeof value === 'string' && value.length <= 256 && !/[\r\n]/.test(value);
 const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);

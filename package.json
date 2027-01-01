@@ -1,10 +1,10 @@
 {
   "name": "@wyattdave/thinloop",
-  "version": "0.12.10",
+  "version": "0.12.11",
   "publishConfig": {
     "access": "public"
   },
-  "released": "2026-12-27",
+  "released": "2027-01-01",
   "type": "module",
   "description": "A Windows-native, single-tool agent CLI",
   "bin": {

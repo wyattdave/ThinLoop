@@ -29,6 +29,7 @@ test('workbench browser modules parse before the UI initializes', async () => {
 });
 
 async function findHeadlessBrowser() {
+  if (process.env.THINLOOP_TEST_BROWSER !== undefined) return process.env.THINLOOP_TEST_BROWSER;
   const aCandidates = process.platform === 'win32'
     ? [
         ...['ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA'].map(sKey => process.env[sKey]).filter(Boolean)
@@ -329,6 +330,40 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.equal((await awakeConfig()).awakeMode, 'open', 'Choosing a keep-awake mode should persist to config.json');
   await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'normal'; sel.onchange(new Event('change')); })()`);
   for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'normal') break; await delay(50); }
+  const settings = await evalJs(`(() => {
+    const toggle = document.getElementById('reasoningSummaries');
+    const initial = toggle.checked;
+    toggle.click();
+    return { initial, changed: toggle.checked };
+  })()`);
+  assert.deepEqual(settings, { initial: true, changed: false });
+  await until(async () => (await awakeConfig()).preferences?.reasoningSummaries === false);
+  await evalJs(`document.getElementById('reasoningSummaries').click()`);
+  await until(async () => (await awakeConfig()).preferences?.reasoningSummaries === true);
+  const bulkPrompt = async label => evalJs(`[...document.querySelectorAll('#dialogBody button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+  const bulk = async label => {
+    const data = await evalJs(`fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'send', project: ${JSON.stringify(project)}, id: '', task: ${JSON.stringify(label)} }) }).then(response => response.json())`);
+    assert.ok(data.id, JSON.stringify(data));
+    await until(() => evalJs(`!document.getElementById('markAllRead').disabled`));
+    const openBulk = async () => {
+      await evalJs(`document.getElementById('markAllRead').click()`);
+      assert.equal(await evalJs(`document.querySelector('#dialog[open] h2').textContent`), 'Mark all as read?');
+    };
+    await openBulk();
+    await bulkPrompt('Cancel');
+    assert.equal(await evalJs(`document.getElementById('unreadFilter').dataset.badge`), '1');
+    await openBulk();
+    await bulkPrompt('Mark all as read');
+    assert.deepEqual(await evalJs(`({
+      disabled: document.getElementById('markAllRead').disabled,
+      open: document.getElementById('dialog').open,
+      badge: document.getElementById('unreadFilter').dataset.badge,
+      seen: Boolean(JSON.parse(localStorage.getItem('thinloop.seenCompleted'))[${JSON.stringify(data.id)}])
+    })`), { disabled: true, open: false, badge: '', seen: true });
+  };
+  await bulk('First unread desktop fixture');
+  await bulk('Second unread desktop fixture');
   const oToggle = await evalJs(`(() => {
     const eUnread = document.getElementById('unreadFilter');
     const sBefore = eUnread.getAttribute('aria-pressed');
@@ -472,6 +507,8 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   const visible = selector => evalJs(`Boolean(document.querySelector(${JSON.stringify(selector)})?.getClientRects().length)`);
   await until(() => visible('#mailRows .mailMain'));
   assert.equal(await visible('main'), false, 'The mobile workbench should open to Inbox');
+  await bulk('First unread mobile fixture');
+  await bulk('Second unread mobile fixture');
   assert.equal(await evalJs(`document.querySelector('#mailFolders [aria-pressed=true]').textContent`), 'Inbox');
   await evalJs(`[...document.querySelectorAll('#mailRows .mailMain')].find(button => button.textContent.includes('Mobile test prompt one')).click()`);
   await until(async () => await visible('#mobileLatestResponse') && await evalJs(`Boolean(document.getElementById('mobileLatestResponse').textContent)`));
@@ -482,7 +519,7 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await evalJs(`document.getElementById('mobileComposeTab').click()`);
   await until(() => visible('#task'));
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('[role=tab]')].map(tab => tab.textContent)`),
-    ['Latest', 'Compose', 'Prompts', 'Responses', 'Totals', 'Work in progress']);
+    ['Latest', 'New', 'Prompts', 'Response', 'Totals', 'Live']);
   assert.equal(await evalJs(`document.getElementById('task').enterKeyHint`), 'enter');
   await evalJs(`document.getElementById('task').focus()`);
   await cdp('Input.insertText', { text: 'First line' });
@@ -506,7 +543,7 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   assert.equal(await evalJs(`getSelection().toString()`), mobilePrompts[1]);
   assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Prompts');
   await evalJs(`getSelection().removeAllRanges(); document.querySelector('#splitFollowList .splitPromptTag').click()`);
-  assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Responses');
+  assert.equal(await evalJs(`document.querySelector('[role=tab][aria-selected=true]').textContent`), 'Response');
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('#mobileResponses .mobileResponse .message')].map(node => node.textContent)`),
     mobileResponses);
   assert.equal(await evalJs(`document.querySelector('.mobileResponse.selected .message').textContent`), 'Mobile test answer two');
@@ -519,6 +556,27 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await evalJs(`document.getElementById('mobileTotalsTab').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))`);
   assert.equal(await visible('#splitFeedSection'), true);
   assert.match(await evalJs(`document.getElementById('splitFeed').textContent`), /Checked the mobile work feed/);
+  const tabStripPosition = tab => evalJs(`(() => {
+    const strip = document.getElementById('mobileConversationTabs');
+    const bounds = strip.getBoundingClientRect();
+    const selected = document.getElementById(${JSON.stringify(tab)}).getBoundingClientRect();
+    return { scroll: strip.scrollLeft, fits: selected.left >= bounds.left - 1 && selected.right <= bounds.right + 1,
+      overflow: strip.scrollWidth > strip.clientWidth, pageFits: document.documentElement.scrollWidth === innerWidth };
+  })()`);
+  const setSummaries = enabled => evalJs(`fetch('/api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'preferences', mode: 'update', preferences: { reasoningSummaries: ${enabled} } }) }).then(response => response.json())`);
+  await setSummaries(false);
+  await until(() => evalJs(`!document.querySelector('#splitFeed .reasoning')`));
+  await setSummaries(true);
+  await until(() => visible('#splitFeed .reasoning'));
+  const livePosition = await tabStripPosition('mobileWorkTab');
+  assert.ok(livePosition.scroll > 0);
+  assert.equal(livePosition.overflow && livePosition.fits && livePosition.pageFits, true);
+  await evalJs(`document.getElementById('mobileWorkTab').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home' }))`);
+  const latestPosition = await tabStripPosition('mobileLatestTab');
+  assert.equal(latestPosition.scroll, 0);
+  assert.equal(latestPosition.fits, true);
+  await evalJs(`document.getElementById('mobileWorkTab').click()`);
   await cdp('Emulation.clearDeviceMetricsOverride');
   await until(() => visible('#thread article'));
   assert.equal(await visible('#mobileConversationTabs'), false);
@@ -1396,8 +1454,10 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   await writeFile(path.join(sRepo, 'fresh.txt'), 'new1\nnew2\nnew3\n');
 
   let iTurn = 0;
-  const provider = { async *stream() {
+  const summaryRequests = [];
+  const provider = { async *stream({ showSummary }) {
     iTurn++;
+    summaryRequests.push(showSummary);
     yield { summaryDelta: `Thinking step ${iTurn}` };
     yield { textDelta: `Answer ${iTurn}.` };
     yield { usage: { prompt_tokens: 10 * iTurn, completion_tokens: 5 * iTurn, cached_tokens: 4 * iTurn } };
@@ -1459,6 +1519,17 @@ test('split view metadata tracks turns, tokens, started time and git file stats 
   assert.deepEqual(oRestored.tokens, { input: 30, output: 15, cached: 12 });
   assert.equal(oRestored.turns.length, 2);
   assert.equal(oRestored.turns[1].summary, 'Thinking step 2');
+  await call('preferences', { mode: 'update', preferences: { reasoningSummaries: false } });
+  assert.equal((await call('state')).preferences.reasoningSummaries, false);
+  await call('send', { id, task: 'No summary', effort: 'low' });
+  const withoutSummary = await idle(id);
+  assert.ok(!withoutSummary.turns[2].summary);
+  assert.equal(withoutSummary.selection.effort, 'low');
+  assert.equal(withoutSummary.messages.at(-1).content, 'Answer 3.');
+  await call('preferences', { mode: 'update', preferences: { reasoningSummaries: true } });
+  await call('send', { id, task: 'Restore summary', effort: 'low' });
+  assert.equal((await idle(id)).turns[3].summary, 'Thinking step 4');
+  assert.deepEqual(summaryRequests, [true, true, false, true]);
 });
 
 test('rollback clears a stopped turn with no edits and returns the prompt, but is blocked once files are edited', async t => {

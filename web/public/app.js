@@ -102,25 +102,26 @@ function isUnseenCompleted(oRow) {
   return iUpdated > 0 ? iUpdated > iSeenAt : !iSeenAt;
 }
 function markChatSeen(oRow) {
-  if (!oRow || !oRow.id || oRow.status !== 'Completed') return;
+  if (!oRow || !oRow.id || oRow.status !== 'Completed') return false;
   const iMark = Number(oRow.updated || Date.now());
-  if ((oSeenCompleted[oRow.id] || 0) >= iMark) return;
+  if ((oSeenCompleted[oRow.id] || 0) >= iMark) return false;
   oSeenCompleted[oRow.id] = iMark;
-  saveSeenCompleted();
+  return true;
 }
 const oNarrow = matchMedia('(max-width:950px)');
 const bMobileDevice = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 function usesMobileComposer() { return oNarrow.matches || bMobileDevice; }
 function isSplitView() { return !oNarrow.matches && preferences.splitView === true; }
 function usesConversationPanels() { return oNarrow.matches || isSplitView(); }
-const mobileTabs = [...byId('mobileConversationTabs').children];
+const mobileTabStrip = byId('mobileConversationTabs');
+const mobileTabs = [...mobileTabStrip.children];
 const mobileComposeTabId = 'mobileComposeTab';
 const mobileLatestTabId = 'mobileLatestTab';
 let mobileTab = mobileLatestTabId;
 let mobilePromptIndex = -1;
 function layoutMobileTabs() {
   const visible = oNarrow.matches && Boolean(sId);
-  byId('mobileConversationTabs').hidden = !visible;
+  mobileTabStrip.hidden = !visible;
   mobileTabs.forEach(tab => {
     const selected = tab.id === mobileTab;
     const panel = byId(tab.getAttribute('aria-controls'));
@@ -139,9 +140,21 @@ function layoutMobileTabs() {
     }
   });
 }
+function revealMobileTab() {
+  const selected = byId(mobileTab);
+  if (!mobileTabStrip.clientWidth) return;
+  const strip = mobileTabStrip.getBoundingClientRect();
+  const tab = selected.getBoundingClientRect();
+  const inset = getComputedStyle(mobileTabStrip);
+  const left = strip.left + parseFloat(inset.paddingLeft);
+  const right = strip.right - parseFloat(inset.paddingRight);
+  const offset = tab.left < left ? tab.left - left : Math.max(0, tab.right - right);
+  if (offset) mobileTabStrip.scrollLeft += offset;
+}
 function selectMobileTab(tabId) {
   mobileTab = tabId;
   layout();
+  revealMobileTab();
   renderConversationPanels();
   if (mobileTab === 'mobileTotalsTab') void refreshSplitFileStats();
 }
@@ -153,7 +166,7 @@ mobileTabs.forEach((tab, index) => {
     if (!Object.hasOwn(destinations, event.key)) return;
     event.preventDefault();
     selectMobileTab(mobileTabs[destinations[event.key]].id);
-    mobileTabs[destinations[event.key]].focus();
+    mobileTabs[destinations[event.key]].focus({ preventScroll: true });
   };
 });
 function setMobileView(sView) { document.body.dataset.mobileView = sView; }
@@ -193,8 +206,11 @@ oNarrow.addEventListener('change', () => {
     else if (sId || bSettings) setMobileView('chat');
   }
   layout();
-  if (usesConversationPanels()) { renderConversationPanels(); void refreshSplitFileStats(); }
-  else if (oDetail && !bThreadRendered) renderThreadFromDetail();
+  if (usesConversationPanels()) {
+    if (oNarrow.matches) revealMobileTab();
+    renderConversationPanels();
+    void refreshSplitFileStats();
+  } else if (oDetail && !bThreadRendered) renderThreadFromDetail();
   if (bSettings) void renderSettings();
 });
 let sTab = 'Changes';
@@ -771,6 +787,7 @@ function syncPreferences(saved) {
   const next = { ...saved, ...Object.fromEntries([...pendingPreferences].map(([key, change]) => [key, change.value])) };
   const pickerChanged = JSON.stringify(next.picker) !== JSON.stringify(preferences.picker);
   const layoutChanged = next.splitView !== preferences.splitView;
+  const summariesChanged = (next.reasoningSummaries !== false) !== (preferences.reasoningSummaries !== false);
   preferences = next;
   if (pickerChanged) {
     const picker = structuredClone(preferences.picker ?? {});
@@ -787,6 +804,9 @@ function syncPreferences(saved) {
   if (centerControl) centerControl.checked = preferences.center === true;
   const splitControl = byId('appearanceSplit');
   if (splitControl) splitControl.checked = preferences.splitView === true;
+  const summariesControl = byId('reasoningSummaries');
+  if (summariesControl) summariesControl.checked = preferences.reasoningSummaries !== false;
+  if (summariesChanged) refreshReasoningDisplay();
   byId('canvas').classList.toggle('centerFocus', preferences.center === true);
   syncRailWidths();
   theme();
@@ -841,7 +861,7 @@ async function index() {
     saveSeenCompleted();
   } else if (sId) {
     const oCurrent = oState.chats.find(o => o.id === sId);
-    if (oCurrent?.status === 'Completed') markChatSeen(oCurrent);
+    if (markChatSeen(oCurrent)) saveSeenCompleted();
   }
   byId('settings').disabled = false;
   const eSearchBtn = byId('searchConversations');
@@ -1113,7 +1133,18 @@ function scrollThread(eCanvas, eThread) {
   eCanvas.scrollTop = eCanvas.scrollHeight;
   eThread.scrollTop = eThread.scrollHeight;
 }
+function refreshReasoningDisplay() {
+  if (oDetail?.busy) {
+    const summary = byId('activitySummary');
+    summary.replaceChildren();
+    summary.hidden = true;
+    showActivity('user');
+    oDetail.live.forEach(event => showActivity(event.type, event.text));
+  }
+  if (usesConversationPanels()) renderConversationPanels();
+}
 function showActivity(type, text = '') {
+  if (type === 'summary' && preferences.reasoningSummaries === false) return;
   const labels = { user: 'Waiting for model', summary: 'Model summary', command: 'Running shell command', result: 'Waiting for model', text: 'Writing reply' };
   const label = type === 'recovery' ? text : labels[type];
   if (!label) return;
@@ -1553,6 +1584,7 @@ function editPromptButton(userIndex) {
       resubmit.disabled = true;
       try {
         await savingSelection;
+        await savingPreferences;
         await api('send', { id, editId, task });
         closeDialog();
         rememberPrompt(task);
@@ -1972,9 +2004,10 @@ function renderSplitWork(oActive, iActive, iTotal) {
   const eFeed = byId('splitFeed');
   const eFeedState = byId('splitFeedState');
   const bFeedNearBottom = eFeed.scrollHeight - eFeed.scrollTop - eFeed.clientHeight < 60;
+  const work = (oActive?.work ?? []).filter(step => preferences.reasoningSummaries !== false || step.kind !== 'reasoning');
   eFeedState.textContent = oActive?.live && oDetail.busy ? (byId('activityLabel').textContent || 'Working') :
-    oActive ? `Prompt #${oActive.index + 1} · ${oActive.work.length} step${oActive.work.length === 1 ? '' : 's'}` : '';
-  const sFeedSig = `${oDetail.id}:${iActive}:${oDetail.busy ? 1 : 0}:${oDetail.error || ""}:${(oActive?.work ?? []).map(s => `${s.kind}:${(s.text || "").length}:${(s.issue || "").length}`).join(",")}`;
+    oActive ? `Prompt #${oActive.index + 1} · ${work.length} step${work.length === 1 ? '' : 's'}` : '';
+  const sFeedSig = `${oDetail.id}:${iActive}:${oDetail.busy ? 1 : 0}:${oDetail.error || ""}:${work.map(s => `${s.kind}:${(s.text || "").length}:${(s.issue || "").length}`).join(",")}`;
   if (eFeed.dataset.rendered !== sFeedSig) {
   const shellPreview = sCmd => {
     const aLines = String(sCmd ?? '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -1985,6 +2018,7 @@ function renderSplitWork(oActive, iActive, iTotal) {
   const aFeedNodes = [];
   if (oActive) {
     oActive.work.forEach((oStep, iStep) => {
+      if (oStep.kind === 'reasoning' && preferences.reasoningSummaries === false) return;
       if (oStep.kind === 'command') {
         const sKey = `${oActive.index}:${iStep}`;
         const eDet = element('details');
@@ -2047,7 +2081,7 @@ function renderSplitWork(oActive, iActive, iTotal) {
     aFeedNodes.push(eErr);
   }
   if (!aFeedNodes.length) {
-    const eEmpty = element('p', oDetail.busy && oActive?.live ? 'Waiting for model reasoning or tool activity…' : 'No tool calls or reasoning recorded for this prompt.');
+    const eEmpty = element('p', oDetail.busy && oActive?.live ? 'Waiting for model or tool activity…' : 'No activity to show for this prompt.');
     eEmpty.className = 'empty';
     aFeedNodes.push(eEmpty);
   }
@@ -2226,8 +2260,11 @@ async function selectChat(id, save = true) {
   byId('mobileLatestResponse').replaceChildren();
   byId('mobileLatest').scrollTop = 0;
   byId('mobileResponses').replaceChildren();
-  if (oNarrow.matches) prepareMobileConversation();
-  markChatSeen(oChat);
+  if (oNarrow.matches) {
+    prepareMobileConversation();
+    mobileTabStrip.scrollLeft = 0;
+  }
+  if (markChatSeen(oChat)) saveSeenCompleted();
   restoreSelection(oChat.selection);
   // Picking a conversation from the sidebar means leaving Settings: auto-hide it.
   if (bSettings) closeSettings();
@@ -2663,6 +2700,7 @@ async function send(bQueue) {
     const oSelection = oProfile ? { provider: oProfile.id, model, effort: byId('effort').value } : {};
     const target = { id: sId, setup: !sId && byId('setup').checked, project: sProject, babysit: byId('babysit').checked };
     await savingSelection;
+    await savingPreferences;
     const oReply = await api('send', { ...target, task: sText, queue: bQueue, ...oSelection, key, ...(aImages.length && { images: aImages }), ...(aFiles.length && { files: aFiles }) });
     rememberPrompt(sText);
     clearChatInput(sId);
@@ -2870,8 +2908,9 @@ function renderUnreadFilter() {
   const eBtn = byId('unreadFilter');
   if (!eBtn) return;
   eBtn.setAttribute('aria-pressed', String(bUnreadOnly));
-  eBtn.dataset.badge = bUnreadOnly ? '' : String(unseenCount() || '');
-  byId('markAllUnread').disabled = !inboxChats().some(canMarkUnread);
+  const count = unseenCount();
+  eBtn.dataset.badge = bUnreadOnly ? '' : String(count || '');
+  byId('markAllRead').disabled = !count;
 }
 byId('unreadFilter').onclick = () => {
   clearCleanupPreview();
@@ -2881,20 +2920,18 @@ byId('unreadFilter').onclick = () => {
   if (mailboxFolder === 'Projects') renderIndex();
   queueSearch();
 };
-function canMarkUnread(row) {
-  return row.status === 'Completed' && row.id !== sId && !isUnseenCompleted(row);
-}
-byId('markAllUnread').onclick = () => {
-  const ids = new Set(inboxChats().filter(canMarkUnread).map(row => row.id));
-  if (!ids.size) return;
-  dialog('Mark all as unread?', element('p',
-    `Mark ${conversationCount(ids.size)} in the Inbox as unread? This excludes the open conversation and conversations that are not complete.`),
-  button('Cancel', closeDialog), button('Mark all unread', () => {
-    inboxChats().filter(row => ids.has(row.id) && canMarkUnread(row)).forEach(row => { delete oSeenCompleted[row.id]; });
+byId('markAllRead').onclick = () => {
+  const unread = inboxChats().filter(isUnseenCompleted);
+  if (!unread.length) return;
+  dialog('Mark all as read?', element('p',
+    `Mark ${conversationCount(unread.length)} in the Inbox as read?`),
+  button('Cancel', closeDialog), button('Mark all as read', () => {
+    unread.forEach(markChatSeen);
     saveSeenCompleted();
     closeDialog();
     renderIndex();
     queueSearch();
+    notice(`Marked ${conversationCount(unread.length)} as read.`);
   }));
 };
 async function switchProjectPreservingDraft(project) {
@@ -3274,7 +3311,7 @@ function mailbox(folder) {
 }
 async function completeMailboxChat(row) {
   await api('mark-complete', { id: row.id });
-  markChatSeen({ ...row, status: 'Completed' });
+  if (markChatSeen({ ...row, status: 'Completed' })) saveSeenCompleted();
   await index();
 }
 function renderMailbox(folder) {
@@ -4680,6 +4717,18 @@ async function renderSettings() {
   const eSplit = element('label');
   eSplit.className = 'inlineCheck desktopOnly';
   eSplit.append(split, 'Two-column conversation view (prompts on left, stats/activity & response on right)');
+  const summaries = input('checkbox');
+  summaries.id = 'reasoningSummaries';
+  summaries.checked = preferences.reasoningSummaries !== false;
+  summaries.onchange = () => {
+    savePreference('reasoningSummaries', summaries.checked);
+    refreshReasoningDisplay();
+  };
+  const summaryLabel = element('label');
+  summaryLabel.className = 'inlineCheck';
+  summaryLabel.append(summaries, 'Show reasoning summaries');
+  const conversationSettings = section('Conversation', summaryLabel, element('p',
+    'Show provider reasoning summaries in the activity and work feeds. Turning this off stops requesting optional summaries on new turns without changing reasoning effort. Savings depend on the provider.'));
   const winNotify = input('checkbox');
   winNotify.checked = Boolean(oState.windowsNotifications);
   winNotify.disabled = oState.windowsNotificationsSupported === false;
@@ -4732,7 +4781,7 @@ async function renderSettings() {
   const expanded = new Set([...eView.querySelectorAll('.settingsCard[open] > summary')].map(summary => summary.textContent));
   const updateWasVisible = Boolean(eView.querySelector('#updateCard:not([hidden])'));
   const cards = [updateCard(), shellCard(), eAccounts, modelsCard(oProfile), instructionsCard(), skillsCard(),
-    section('Appearance', field('Theme', eTheme), eCenter, eSplit), eNotifications, ePower, cleanupCard(), portabilityCard(), remoteCard(), eAbout].filter(Boolean).map(collapsibleSettingsCard);
+    section('Appearance', field('Theme', eTheme), eCenter, eSplit), conversationSettings, eNotifications, ePower, cleanupCard(), portabilityCard(), remoteCard(), eAbout].filter(Boolean).map(collapsibleSettingsCard);
   for (const card of cards) card.open = expanded.has(card.firstElementChild.textContent) ||
     (card.id === 'updateCard' && !card.hidden && !updateWasVisible);
   eView.replaceChildren(element('h1', 'Settings'), ...cards);

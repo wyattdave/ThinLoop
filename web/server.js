@@ -604,7 +604,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
               onPrune: o => appendLive(oChat, 'recovery', `Pruned ${o.prunedCount} stale shell output${o.prunedCount === 1 ? '' : 's'} from context (~${o.beforeTokens.toLocaleString()} → ~${o.afterTokens.toLocaleString()} est. tokens · recent turns kept verbatim)`),
               onOverflow: sMessage => appendLive(oChat, 'recovery', 'Context exceeded the model window — compacting and retrying once.'),
               onTool: s => { iTurnShellCount++; appendLive(oChat, 'command', s); },
-              onSummary: s => {
+              onSummary: savedPreferences.reasoningSummaries === false ? undefined : s => {
                 sTurnSummary += s;
                 const oLastSum = aTurnSummaries.at(-1);
                 if (oLastSum && oLastSum.beforeShell === iTurnShellCount) oLastSum.text += s;

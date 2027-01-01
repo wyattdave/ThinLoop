@@ -24,7 +24,7 @@
     <div id="newRow">
       <button id="new" aria-label="New conversation" title="New conversation"><span aria-hidden="true">＋</span><span class="menuLabel">New conversation</span></button>
       <button id="unreadFilter" type="button" aria-pressed="false" aria-label="Filter by unread" title="Filter by unread"><span aria-hidden="true">●</span><span class="menuLabel">Unread</span></button>
-      <button id="markAllUnread" class="iconButton" type="button" disabled aria-label="Mark all as unread" title="Mark all as unread"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 15v4a2 2 0 0 0 2 2h14V9M16 5H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M2 7l8 5 4-2.5"/><circle cx="20" cy="4" r="2" fill="currentColor" stroke="none"/></svg></button>
+      <button id="markAllRead" class="iconButton" type="button" disabled aria-label="Mark all as read" title="Mark all as read"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 15v4a2 2 0 0 0 2 2h14V9M16 5H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4M2 7l8 5 4-2.5"/><path d="m17 5 2 2 4-4"/></svg></button>
     </div>
   </nav>
   <div id="searchBox" role="search">
@@ -59,11 +59,11 @@
   <section id="canvas">
     <div id="mobileConversationTabs" role="tablist" aria-label="Conversation views" hidden>
       <button type="button" role="tab" id="mobileLatestTab" aria-controls="mobileLatest" aria-selected="true">Latest</button>
-      <button type="button" role="tab" id="mobileComposeTab" aria-controls="composer" aria-selected="false" tabindex="-1">Compose</button>
+      <button type="button" role="tab" id="mobileComposeTab" aria-controls="composer" aria-selected="false" tabindex="-1">New</button>
       <button type="button" role="tab" id="mobilePromptsTab" aria-controls="splitLeft" aria-selected="false" tabindex="-1">Prompts</button>
-      <button type="button" role="tab" id="mobileResponsesTab" aria-controls="mobileResponses" aria-selected="false" tabindex="-1">Responses</button>
+      <button type="button" role="tab" id="mobileResponsesTab" aria-controls="mobileResponses" aria-selected="false" tabindex="-1">Response</button>
       <button type="button" role="tab" id="mobileTotalsTab" aria-controls="splitStats" aria-selected="false" tabindex="-1">Totals</button>
-      <button type="button" role="tab" id="mobileWorkTab" aria-controls="splitFeedSection" aria-selected="false" tabindex="-1">Work in progress</button>
+      <button type="button" role="tab" id="mobileWorkTab" aria-controls="splitFeedSection" aria-selected="false" tabindex="-1">Live</button>
     </div>
     <div id="mobileLatest" hidden>
       <section aria-label="Latest prompt">
