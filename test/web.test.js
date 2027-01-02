@@ -259,9 +259,16 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await clickFolder('Archive');
   await until(async () => (await sidebarTitles()).includes('Archived test prompt'));
   assert.deepEqual(await sidebarTitles(), ['Archived test prompt']);
+  const filteredActions = () => evalJs(`[...document.querySelectorAll('#searchResults .mailActions button')].map(button => button.title)`);
+  assert.deepEqual(await filteredActions(), ['Restore to Inbox', 'Delete archived conversation', 'Conversation actions']);
+  await evalJs(`document.querySelector('#searchResults button[title="Conversation actions"]').click()`);
+  await until(() => visible('#conversationMenu'));
+  assert.deepEqual(await evalJs(`[...document.querySelectorAll('#conversationMenu button')].map(button => button.textContent)`), ['Copy ID', 'Start after']);
+  await evalJs(`document.querySelector('#conversationMenu').hidePopover()`);
   await clickFolder('Inbox');
   await until(async () => (await sidebarTitles()).includes('Mobile test prompt one'));
   assert.deepEqual(await sidebarTitles(), ['Mobile test prompt one']);
+  assert.deepEqual(await filteredActions(), ['Archive conversation', 'Pin conversation', 'Conversation actions']);
   await setSearch('#searchInput', '');
 
   await evalJs(`document.getElementById('searchConversations').click()`);
@@ -270,6 +277,15 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await setSearch(`${searchPicker} input`, '@example');
   await chooseProject(searchPicker, '@example/static-app');
   await until(() => evalJs(`document.querySelector('.searchCardRow strong')?.textContent === 'Mobile test prompt one'`));
+  await evalJs(`(() => {
+    const clipboard = navigator.clipboard;
+    const writeText = clipboard.writeText;
+    clipboard.writeText = async text => { window.copiedConversationId = text; clipboard.writeText = writeText; };
+    document.querySelector('.searchCardActions button').click();
+  })()`);
+  await until(() => evalJs(`document.querySelector('.searchCardActions [role="status"]').textContent === 'ID copied.'`));
+  assert.equal(await evalJs('window.copiedConversationId'), path.basename(session.directory));
+  assert.equal(await visible('#dialog'), true, 'Copying should keep the search popup open');
   await evalJs(`[...document.querySelectorAll('.searchQueryRow button')].find(button => button.textContent === 'Clear').click()`);
   assert.equal(await evalJs(`document.querySelector('.searchFilterRow .projectPickerTrigger').textContent`), 'All projects');
   await evalJs(`document.getElementById('closeDialog').click()`);
@@ -323,11 +339,12 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
     return sel ? { value: sel.value, options: [...sel.options].map(o => o.value) } : null;
   })()`);
   const power = await awakeCard();
-  assert.deepEqual(power, { value: 'normal', options: ['normal', 'active', 'open'] }, 'Power card should expose the three keep-awake modes with normal as default');
-  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'open'; sel.onchange(new Event('change')); })()`);
+  assert.deepEqual(power, { value: 'normal', options: ['normal', 'active', 'scheduled', 'open'] }, 'Power card should expose the keep-awake modes with normal as default');
+  await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'scheduled'; sel.onchange(new Event('change')); })()`);
+  assert.match(await evalJs(`([...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power')).textContent`), /only work while plugged in, not on battery/);
   const awakeConfig = async () => JSON.parse(await readFile(path.join(home, 'config.json'), 'utf8').catch(() => '{}'));
-  for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'open') break; await delay(50); }
-  assert.equal((await awakeConfig()).awakeMode, 'open', 'Choosing a keep-awake mode should persist to config.json');
+  for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'scheduled') break; await delay(50); }
+  assert.equal((await awakeConfig()).awakeMode, 'scheduled', 'Choosing a keep-awake mode should persist to config.json');
   await evalJs(`(() => { const power = [...document.querySelectorAll('#settingsInner .settingsCard')].find(c => c.querySelector('summary').textContent === 'Power'); const sel = power.querySelector('select'); sel.value = 'normal'; sel.onchange(new Event('change')); })()`);
   for (let i = 0; i < 40; i++) { if ((await awakeConfig()).awakeMode === 'normal') break; await delay(50); }
   const settings = await evalJs(`(() => {
@@ -598,7 +615,20 @@ test('workbench UI boots in a real browser, toggles unread, previews a site, and
   await evalJs(`document.getElementById('openMenu').click()`);
   await clickFolder('Drafts');
   await until(() => evalJs(`Boolean(document.querySelector('#mailRows .draftRow .draftActions button[title="Conversation actions"]'))`));
-  await evalJs(`document.querySelector('#mailRows .draftRow .draftActions button[title="Conversation actions"]').click()`);
+  const openDraftMenu = () => evalJs(`document.querySelector('#mailRows .draftRow .draftActions button[title="Conversation actions"]').click()`);
+  await openDraftMenu();
+  await until(() => visible('#conversationMenu'));
+  const outsideMenu = await evalJs(`(() => {
+    const { left, top, width, height } = document.getElementById('searchInput').getBoundingClientRect();
+    return { x: Math.round(left + width / 2), y: Math.round(top + height / 2) };
+  })()`);
+  await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...outsideMenu });
+  await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...outsideMenu });
+  assert.equal(await visible('#conversationMenu'), true, 'An outside click alone should not close a popup');
+  await clickFolder('Inbox');
+  assert.equal(await visible('#conversationMenu'), false, 'Switching folders should dismiss the conversation menu');
+  await clickFolder('Drafts');
+  await openDraftMenu();
   await until(() => visible('#conversationMenu'));
   assert.deepEqual(await evalJs(`[...document.querySelectorAll('#conversationMenu button')].map(button => button.textContent)`), ['Copy ID', 'Start after']);
   await evalJs(`document.querySelector('#conversationMenu button:last-child').click()`);

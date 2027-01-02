@@ -174,12 +174,14 @@ progress{width:100%;accent-color:var(--accent)}
 #searchBox{display:grid;gap:6px}
 #searchBox input{width:100%}
 #searchResults{overflow:auto;min-height:0;flex:1;max-height:35rem;border-bottom:1px solid var(--line)}
-.searchRow{width:100%;display:grid;gap:1px;padding:6px 12px;border-bottom:1px solid var(--line);border-left:3px solid transparent}
+.searchRow{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;padding-right:6px;border-bottom:1px solid var(--line);border-left:3px solid transparent}
 .searchRow[aria-current=true]{border-left-color:var(--accent);background:var(--surface)}
-.searchRow strong,.searchRow b,.searchRow small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.searchRow strong{font-size:13px}
-.searchRow b{font-size:13px;color:var(--accent)}
-.searchRow small{font-size:12px;color:var(--muted)}
+.searchMain{display:grid;grid-template-columns:minmax(0,1fr);gap:1px;padding:6px 9px;min-width:0}
+.searchRow .mailActions{grid-column:2;grid-row:1}
+.searchMain strong,.searchMain b,.searchMain small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.searchMain strong{font-size:13px}
+.searchMain b{font-size:13px;color:var(--accent)}
+.searchMain small{font-size:12px;color:var(--muted)}
 #searchResults>.empty{padding:12px}
 .panelAction button{border:1px solid var(--line);border-radius:5px;font-size:13px;margin:4px 0;width:100%;text-align:center}
 #mailFolders{display:flex;flex:none;overflow-x:auto;gap:4px;border-bottom:1px solid var(--line)}
@@ -832,8 +834,12 @@ article[data-type=error] strong{color:inherit}
 .searchFilterRow{align-items:center}
 .searchDateRow{align-items:end}
 .searchCardResults{max-height:46vh}
-.searchCardRow{width:100%;display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--rail);text-align:left;color:var(--text)}
-.searchCardRow:hover{border-color:var(--muted);background:var(--surface)}
+.searchCard{display:grid;grid-template-columns:minmax(0,1fr);border:1px solid var(--line);border-radius:8px;background:var(--rail)}
+.searchCardRow{width:100%;display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:10px 12px;text-align:left;color:var(--text)}
+.searchCardActions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 12px 8px;color:var(--muted);font-size:12px}
+.searchCardActions button{border:1px solid var(--line);color:var(--text);padding:3px 8px}
+.searchCardActions input{min-width:0;max-width:100%}
+.searchCardRow:hover{background:var(--surface)}
 .searchCardSnippet{display:flex;align-items:baseline;gap:8px;font-size:12.5px;line-height:1.4;color:var(--muted);min-width:0}
 .searchCardSnippet>span:last-child{overflow-wrap:anywhere;min-width:0}
 .searchCardSnippet mark{background:color-mix(in srgb,var(--accent) 26%,transparent);color:var(--text);border-radius:3px;padding:0 2px}

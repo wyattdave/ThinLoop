@@ -43,7 +43,7 @@ test('usage metrics preserve turn attribution across model switches and keep leg
   assert.deepEqual(projectNames, { [project]: '@example/workbench' });
   assert.equal(rows.length, 3);
   assert.deepEqual(rows.find(row => row.model === 'first'), {
-    conversation: path.basename(mixed.directory), project, provider: 'copilot', model: 'first', turns: 1,
+    conversation: path.basename(mixed.directory), project, harness: 'ThinLoop 0.12.11', provider: 'copilot', model: 'first', turns: 1,
     inputTokens: 20, outputTokens: 5, cachedInputTokens: 12, elapsedMs: 200, created: 1, edited: 1, deleted: 0
   });
   const second = rows.find(row => row.model === 'second');
@@ -53,7 +53,7 @@ test('usage metrics preserve turn attribution across model switches and keep leg
   assert.equal(second.edited, 1);
   assert.equal(second.deleted, 1);
   assert.deepEqual(rows.find(row => row.provider === null), {
-    conversation: path.basename(legacy.directory), project: home, provider: null, model: null, turns: 1,
+    conversation: path.basename(legacy.directory), project: home, harness: 'ThinLoop 0.12.11', provider: null, model: null, turns: 1,
     inputTokens: 10, outputTokens: 8, cachedInputTokens: null, elapsedMs: 45, created: 1, edited: 0, deleted: 0
   });
 });

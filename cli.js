@@ -121,6 +121,7 @@ async function main() {
             workspace: o.workspace,
             started: o.started,
             updated: o.updated,
+            harness: o.sourceLabel || null,
             selection: o.selection,
             title: o.title,
             messages: o.messages,

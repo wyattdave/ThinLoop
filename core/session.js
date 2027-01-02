@@ -7,12 +7,14 @@ import path from 'node:path';
 import { savedJobResult } from '../tools/shell.js';
 import { serializeShellResult } from '../tools/shell-result.js';
 
+const sHarnessVersion = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 export async function createSession(sWorkspace, sSessionsRoot = path.join(homedir(), '.myharness', 'sessions'), sSessionId = null) {
   if (sSessionId !== null && !isSessionId(sSessionId)) throw new Error('Invalid conversation ID.');
   const sDirectory = path.join(sSessionsRoot, sSessionId ?? randomUUID());
   await mkdir(sDirectory, { recursive: true });
   const iStarted = Date.now();
-  await writeFile(path.join(sDirectory, 'workspace.json'), JSON.stringify({ workspace: sWorkspace, started: iStarted }));
+  await writeFile(path.join(sDirectory, 'workspace.json'), JSON.stringify({ workspace: sWorkspace, started: iStarted, harnessVersion: sHarnessVersion }));
   const sTemplate = await readFile(new URL('../prompt.md', import.meta.url), 'utf8');
   const sPrompt = sTemplate.trim().replace(/\{\{(workspace|session)\}\}/g,
     (_, sKey) => sKey === 'workspace' ? sWorkspace : sDirectory);
@@ -97,7 +99,12 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
     directory: sDirectory, workspace: sWorkspace, started: iStarted, read, append, replace: aMessages => save(aMessages), activeTurn,
     readModelContext, saveModelContext,
     remove: () => exclusive(() => rm(sDirectory, { recursive: true })),
-    saveSelection: selection => save({ workspace: sWorkspace, started: iStarted, selection }, path.join(sDirectory, 'workspace.json')),
+    // Selection writes happen outside the turn lock, so preserve any existing
+    // harness attribution instead of overwriting it with the running version.
+    saveSelection: selection => (async () => {
+      const oCurrent = JSON.parse(await readFile(path.join(sDirectory, 'workspace.json'), 'utf8').catch(() => ({})));
+      await save({ workspace: sWorkspace, started: iStarted, harnessVersion: oCurrent.harnessVersion ?? sHarnessVersion, harness: oCurrent.harness, selection }, path.join(sDirectory, 'workspace.json'));
+    })(),
     cancelRetry: id => exclusive(async () => {
       const marker = await activeTurn();
       if (marker?.id === id && marker.retryAt) {
@@ -221,12 +228,14 @@ export function openSession(sDirectory, sWorkspace, iStarted = null) {
 }
 
 export async function sessionInfo(sDirectory) {
-  let sWorkspace, selection;
+  let sWorkspace, selection, harnessVersion, harness;
   let iStarted = null;
   try {
     const oMeta = JSON.parse(await readFile(path.join(sDirectory, 'workspace.json'), 'utf8'));
     sWorkspace = oMeta.workspace;
     selection = oMeta.selection;
+    harnessVersion = typeof oMeta.harnessVersion === 'string' && oMeta.harnessVersion ? oMeta.harnessVersion : null;
+    harness = typeof oMeta.harness === 'string' && oMeta.harness ? oMeta.harness : null;
     if (Number.isFinite(oMeta.started)) iStarted = oMeta.started;
   } catch (oError) {
     if (oError.code !== 'ENOENT') throw oError;
@@ -236,7 +245,7 @@ export async function sessionInfo(sDirectory) {
   if (!sWorkspace || !path.isAbsolute(sWorkspace)) throw new Error('Session has no valid workspace.');
   const oStat = await stat(path.join(sDirectory, 'transcript.json'));
   const iBirth = oStat.birthtimeMs > 0 ? oStat.birthtimeMs : oStat.mtimeMs;
-  return { workspace: sWorkspace, selection, updated: oStat.mtimeMs, started: iStarted ?? iBirth };
+  return { workspace: sWorkspace, selection, harnessVersion, harness, updated: oStat.mtimeMs, started: iStarted ?? iBirth };
 }
 
 export const isSessionId = s => /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(s);

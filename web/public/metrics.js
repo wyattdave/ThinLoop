@@ -1,6 +1,6 @@
 import { searchableProjectPicker } from './project-picker.js';
 
-const dimensions = [ ['provider', 'Providers'], ['model', 'Models'], ['project', 'Projects'] ];
+const dimensions = [ ['provider', 'Providers'], ['model', 'Models'], ['project', 'Projects'], ['harness', 'Harnesses'] ];
 const measures = [ ['conversations', 'Conversations'], ['turns', 'Turns'], ['tokens', 'Total tokens'], ['inputTokens', 'Tokens in'], ['cachedInputTokens', 'Tokens cached'], ['outputTokens', 'Tokens out'], ['elapsedMs', 'Run time'], ['files', 'File changes'] ];
 const colors = ['#66ad89', '#669ddd', '#d69b55', '#b887cb', '#df8275', '#75b8bd', '#b9ac58', '#a59381'];
 const count = new Intl.NumberFormat();

@@ -113,6 +113,8 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   let sInstalledVersion;
   let bUpdating = false;
   let dispatching = false;
+  let dispatchingScheduledPrompt = false;
+  const scheduledConversations = new Set();
   function isWorking() {
     return iActiveRequests > 0 || dispatching || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
   }
@@ -177,9 +179,22 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
   function conversationActive() {
     return dispatching || drafts.some(isWaitingForCredits) || [...oChats.values()].some(oChat => oChat.busy || oChat.reconnect);
   }
+  function scheduledWorkPending() {
+    return dispatchingScheduledPrompt || scheduledConversations.size > 0 ||
+      drafts.some(draft => !draft.error && (draft.runAt || draft.afterConversationId));
+  }
   function applyAwakeMode() {
+    if (!dispatchingScheduledPrompt) {
+      for (const chat of scheduledConversations) {
+        if (!chat.busy && !chat.reconnect && !drafts.some(draft => draft.id === chat.id && isWaitingForCredits(draft))) {
+          scheduledConversations.delete(chat);
+        }
+      }
+    }
     if (!oAwake) return;
-    oAwake.setAwake(!bClosing && (sAwakeMode === 'open' || (sAwakeMode === 'active' && conversationActive())));
+    oAwake.setAwake(!bClosing && (sAwakeMode === 'open' ||
+      (sAwakeMode === 'active' && conversationActive()) ||
+      (sAwakeMode === 'scheduled' && scheduledWorkPending())));
   }
   applyAwakeMode();
   let mutation = Promise.resolve();
@@ -826,7 +841,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     }
     publish({ type: 'index' });
   }
-  async function action(oBody) {
+  async function action(oBody, { scheduled = false } = {}) {
     let oChat = oChats.get(oBody.id);
     if (oBody.action === 'stop') {
       if (!oChat) throw new Error('Conversation not found.');
@@ -1214,6 +1229,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
                 workspace: o.workspace,
                 started: o.started,
                 updated: o.updated,
+                harness: o.sourceLabel || null,
                 selection: o.selection,
                 title: o.title,
                 messages: o.messages,
@@ -1615,6 +1631,7 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
     else if (oBody.waiting && oBody.key) oChat.queue.unshift({ task: sTask, userContent: oUser, selection, resume: true, ephemeral: sEphemeral });
     else oChat.queue.push({ id: randomUUID(), prompt: sPrompt, setup, task: sTask, userContent: oUser, ...(aFiles.length && { files: aFiles }), selection, shell, ephemeral: sEphemeral, startedAt: Date.now() });
     oChat.updated = Date.now();
+    if (scheduled) scheduledConversations.add(oChat);
     if (!bQueueWhileWaiting) startDrain(oChat);
     if (aDraftFollowUps.length) {
       for (const oFollow of aDraftFollowUps) {
@@ -1856,7 +1873,6 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
         if (!chat.busy && chat.reconnect?.retryAt <= Date.now()) {
           const marker = chat.reconnect;
           chat.reconnect = null;
-          applyAwakeMode();
           chat.queue.unshift({ ...marker.task, recoveryId: marker.id });
           startDrain(chat);
         }
@@ -1900,7 +1916,9 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             }
             if (!conversationFinished(source.id) || await source.session.activeTurn() || !conversationFinished(source.id)) continue;
           }
-          const result = await action({ ...draft, action: 'send', queue: true });
+          const scheduled = Boolean(draft.runAt || draft.afterConversationId || scheduledConversations.has(oChats.get(draft.id)));
+          dispatchingScheduledPrompt = scheduled;
+          const result = await action({ ...draft, action: 'send', queue: true }, { scheduled });
           if (!result.id && !result.notice) throw new Error('This command requires interactive input.');
           if (result.id) {
             const started = oChats.get(result.id);
@@ -1924,10 +1942,16 @@ export async function startWeb({ provider, prices, model, registry, port = 4321,
             kind: 'error',
             detail: error.message
           });
+        } finally {
+          dispatchingScheduledPrompt = false;
+          applyAwakeMode();
         }
       }
     } catch (error) { console.error(`Draft dispatch: ${error.message}`); }
-    finally { dispatching = false; applyAwakeMode(); }
+    finally {
+      dispatching = false;
+      applyAwakeMode();
+    }
   }, 2000);
   timer.unref();
   void refreshUpdate();

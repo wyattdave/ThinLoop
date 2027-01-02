@@ -46,24 +46,6 @@ thinloop checks npm for a newer version when it starts (and hourly afterwards). 
 
 The preference is saved in `%USERPROFILE%\.myharness\config.json` (`"updateChannel": "test"`) and survives restarts. To leave the program, switch Early Release off and Thinloop installs the current `latest` version the same way.
 
-### Publishing and promoting builds (maintainers)
-
-Run these commands in your own terminal from the ThinLoop checkout. If npm needs you to sign in, run `npm login --registry=https://registry.npmjs.org/` and retry. npm handles browser approval and MFA; the release script does not collect passwords, tokens, or codes.
-
-```powershell
-# On main with a clean working tree, choose a new unused version:
-npm run release:test -- 0.12.7
-
-# Later, after testing that exact build:
-npm run release:stable -- 0.12.7
-```
-
-The test command bumps `package.json` and `package-lock.json` without creating a Git commit or tag, runs the tests, shows the tarball contents, and asks before publishing to the `test` tag. After publishing, review and commit the version bump. If you cancel or a check fails after the bump, review the two files and either commit the bump or revert it before retrying. If npm reports a write error, check `npm dist-tag ls @wyattdave/thinloop` before retrying; the registry may have received the write.
-
-The stable command requires `test` to point to the exact version you specify. After confirmation it moves `latest` to the same published tarball without rebuilding or republishing. It does not change `test` or your local files. Neither command pushes to GitHub.
-
-Test builds are public. These commands use normal versions so you can promote the exact artifact you tested. Default installs and ThinLoop's stable update channel follow `latest`, but a dependency range such as `^0.12.0` can also match a build tagged `test`.
-
 ### Updating or rolling back from the terminal
 
 If the web UI cannot be used to trigger an update (or you want to roll back to an earlier release), manage the global install from PowerShell:
@@ -209,7 +191,7 @@ An OpenAI-compatible endpoint remains available to the CLI only: `thinloop --pro
 - **Draft & Schedule** — *Draft* saves the composer; *Schedule* dispatches it later while the server runs. Opening a scheduled draft keeps the schedule and turns the button into **Unschedule**. **Babysit** checks the provider every minute while a turn is waiting for credits and resumes it as soon as the provider reports credits are available.
 - **Terminal** — `Ctrl+J` toggles an interactive PowerShell panel. Each project has its own session in the current window, separate from model commands. Hiding it keeps commands running; refreshing or closing the window ends the sessions. Use Tab for completion, ↑ for history, Ctrl+click to open links, and Ctrl+C to copy a selection or interrupt a command. Drag the top edge to resize. Interactive commands like `npm login` can wait for browser authentication without a 30-second cutoff.
 - **Side panel** — tabs for **Changes**, **Files**, **Git** (staging, commits, and syncing local `main` with `origin/main` via fast-forward-only pulls and non-force pushes), **Usage** (subscription allowances, including a monthly pacing bar for Copilot Coding; the top bar prioritizes Weekly for Codex, Coding for Copilot and rolling for OpenCode Go), **Preview** (launch or open a local workspace in a sandboxed browser panel) and **Conversation** (view context, copy transcript, export JSON).
-- **Settings** — provider accounts with status pills and live model discovery, model visibility shared across browsers and saved in `config.json` (existing visibility is imported when you open the previous browser and address), skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt. **Power** (Windows) sets when the computer stays awake: sleep normally (default), stay awake while a conversation is active, or stay awake while the workbench is open — the display can still turn off and manual sleep always works.
+- **Settings** — provider accounts with status pills and live model discovery, model visibility shared across browsers and saved in `config.json` (existing visibility is imported when you open the previous browser and address), skills with a folder shortcut, appearance (dark/light/system), and **About** with the version, release date and the system prompt. **Power** (Windows) sets when the computer stays awake: sleep normally (default), stay awake while a conversation is active, stay awake while scheduled prompts are pending or running, or stay awake while the workbench is open. Keep-awake modes only apply while plugged in, allow the screen to turn off normally, and do not override manual sleep or lid-close settings. Leave ThinLoop running for scheduled prompts.
 - **Usage metrics** (Settings → Providers) — explore saved conversations, tokens in/out, turn run time, and recorded file changes. Click a provider slice, model bar, or project bar to cross-filter the report. Projects are labeled using their root `package.json` name when available, otherwise their folder name.
 
 Hover a sent message to see its provider, model and reasoning setting. Conversation errors appear inline. Scheduled cards show the local run time, plus the date for other days. On desktop, drag either sidebar divider to resize it; the browser remembers the widths. On mobile, opening a conversation shows **Latest** with its newest prompt and response. Use **Compose** to reply or **Prompts** and **Responses** to browse the history.

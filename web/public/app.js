@@ -618,13 +618,22 @@ function triggerSourceId(oTarget) {
 function triggerSourceTitle(oTarget) {
   return oTarget.title || (oTarget.task || '').split(/\r?\n/, 1)[0] || triggerSourceId(oTarget);
 }
+function closeConversationMenu() {
+  const menu = byId('conversationMenu');
+  if (menu.matches(':popover-open')) menu.hidePopover();
+}
+async function copyConversationId(id) {
+  if (canManageServer()) return copyText(id);
+  try { await navigator.clipboard.writeText(id); return true; }
+  catch { return false; }
+}
 function openConversationMenu(oTarget, anchor, x, y) {
   const sSourceId = triggerSourceId(oTarget);
   const menu = byId('conversationMenu');
-  if (menu.matches(':popover-open')) menu.hidePopover();
+  closeConversationMenu();
   const copy = button('Copy ID', async () => {
     menu.hidePopover();
-    const copied = await (canManageServer() ? copyText(sSourceId) : navigator.clipboard?.writeText(sSourceId).then(() => true, () => false));
+    const copied = await copyConversationId(sSourceId);
     if (copied) {
       anchor.focus();
       notice('Conversation ID copied. Paste it into a prompt to include recent context.');
@@ -641,6 +650,8 @@ function openConversationMenu(oTarget, anchor, x, y) {
     draftAfterConversationId = sSourceId;
     renderScheduleButton();
   });
+  copy.setAttribute('role', 'menuitem');
+  start.setAttribute('role', 'menuitem');
   menu.replaceChildren(copy, start);
   menu.showPopover();
   const bounds = anchor.getBoundingClientRect();
@@ -663,7 +674,7 @@ function conversationMenuButton(oTarget, row, main) {
   more.className = 'mailAction';
   more.title = 'Conversation actions';
   more.setAttribute('aria-label', `Conversation actions: ${triggerSourceTitle(oTarget)}`);
-  more.setAttribute('aria-haspopup', 'dialog');
+  more.setAttribute('aria-haspopup', 'menu');
   row.addEventListener('contextmenu', event => {
     event.preventDefault();
     openConversationMenu(oTarget, main, event.clientX || undefined, event.clientY || undefined);
@@ -986,6 +997,7 @@ function renderQueue() {
   eBox.replaceChildren(...aChildren);
 }
 async function reset(sNew = sProject, save = true) {
+  closeConversationMenu();
   if (save) await autosave();
   showMobileChat();
   closeDiff(); byId('setup').checked = false;
@@ -2239,6 +2251,7 @@ function prepareMobileConversation() {
   byId('splitLeft').scrollTop = 0;
 }
 async function selectChat(id, save = true) {
+  closeConversationMenu();
   await savingSelection;
   const oChat = oState.chats.find(o => o.id === id);
   if (!oChat) return;
@@ -3093,6 +3106,7 @@ function conversationTriggerLabel(id) {
 function draftButton(draft) {
   const prefix = draft.afterConversationId ? `↳ After ${conversationTriggerLabel(draft.afterConversationId)}` : draft.runAt ? `◷ Scheduled ${scheduledTime(draft.runAt)}` : '✎ Draft';
   const main = button(`${prefix} · ${draft.task.slice(0, 70)}${draft.error ? ` · ${draft.error}` : ''}`, async () => {
+    closeConversationMenu();
     if (draftKey === draft.key) { closeDialog(); showMobileChat(); byId('task').focus(); return; }
     const detail = (draft.imageCount || draft.fileCount) && !draft.images && !draft.files
       ? await api('draft-detail', { key: draft.key }) : draft;
@@ -3140,6 +3154,7 @@ function draftButton(draft) {
 // ---- Sidebar filters: project and prompt text in the active mailbox ----
 let iSearchTimer;
 let iSidebarSearchRequest = 0;
+let sidebarMatches = null;
 const eSidebarQuery = byId('searchInput');
 const eSidebarResults = byId('searchResults');
 const oSidebarProject = searchableProjectPicker({ label: 'Filter mailbox by project', onChange: () => {
@@ -3169,21 +3184,30 @@ async function runSearch(query, project, folder, request) {
   try {
     const { matches } = await api('search', { query, project, mailbox: folder });
     if (request !== iSidebarSearchRequest) return;
-    const rows = matches.filter(row => !bUnreadOnly || isUnseenCompleted(row)).map(oMatch => {
-      const eRow = button('', () => selectChat(oMatch.id));
-      eRow.className = 'searchRow';
-      eRow.title = `${oMatch.project}\n${oMatch.snippet}`;
-      eRow.setAttribute('aria-current', String(oMatch.id === sId));
-      eRow.append(element('strong', projectName(oMatch.project)), element('b', oMatch.title), element('small', oMatch.snippet));
-      return eRow;
-    });
-    if (!rows.length) rows.push(Object.assign(element('p', 'No matching conversations.'), { className: 'empty' }));
-    eSidebarResults.replaceChildren(...rows);
+    sidebarMatches = matches;
+    renderSidebarMatches();
   } catch (error) {
     if (request !== iSidebarSearchRequest) return;
+    sidebarMatches = null;
     eSidebarResults.replaceChildren(Object.assign(element('p', 'Could not search conversations.'), { className: 'empty' }));
     showError(error.message);
   }
+}
+function renderSidebarMatches() {
+  if (!sidebarMatches || eSidebarResults.hidden) return;
+  const rows = sidebarMatches.filter(row => !bUnreadOnly || isUnseenCompleted(row)).map(match => {
+    const item = element('div');
+    item.className = 'searchRow';
+    item.setAttribute('aria-current', String(match.id === sId));
+    const main = button('', () => selectChat(match.id));
+    main.className = 'searchMain';
+    main.title = `${match.project}\n${match.snippet}`;
+    main.append(element('strong', projectName(match.project)), element('b', match.title), element('small', match.snippet));
+    item.append(main, mailboxConversationActions(match, item, main, true));
+    return item;
+  });
+  if (!rows.length) rows.push(Object.assign(element('p', 'No matching conversations.'), { className: 'empty' }));
+  eSidebarResults.replaceChildren(...rows);
 }
 function queueSearch(debounce = false, resetResults = true) {
   clearTimeout(iSearchTimer);
@@ -3191,6 +3215,7 @@ function queueSearch(debounce = false, resetResults = true) {
   const query = eSidebarQuery.value.trim();
   const folder = mailboxFolder;
   if (archiveCleanup || !query || folder === 'Drafts') {
+    sidebarMatches = null;
     if (!resetResults && eSidebarResults.hidden) return;
     eSidebarResults.hidden = true;
     eSidebarResults.replaceChildren();
@@ -3198,6 +3223,7 @@ function queueSearch(debounce = false, resetResults = true) {
     return;
   }
   if (resetResults || eSidebarResults.hidden) {
+    sidebarMatches = null;
     eSidebarResults.replaceChildren(Object.assign(element('p', 'Searching conversations…'), { className: 'empty' }));
     eSidebarResults.hidden = false;
     layoutSidebar();
@@ -3314,10 +3340,51 @@ async function completeMailboxChat(row) {
   if (markChatSeen({ ...row, status: 'Completed' })) saveSeenCompleted();
   await index();
 }
+function mailboxConversationActions(row, item, main, showComplete) {
+  const isArchive = row.archived;
+  const action = button(isArchive ? '↩' : '🗄', async () => {
+    await api(isArchive ? 'unarchive' : 'archive', { id: row.id });
+    await index();
+  });
+  action.className = 'mailAction';
+  action.title = isArchive ? 'Restore to Inbox' : 'Archive conversation';
+  if (isArchive && oState.hiddenProjects.includes(row.project)) {
+    action.disabled = true;
+    action.title = 'Start a new conversation in this project before restoring';
+  }
+  action.setAttribute('aria-label', action.title);
+  const actions = element('div');
+  actions.className = 'mailActions';
+  if (isArchive) {
+    const remove = button('🗑', () => confirmDeleteConversation(row));
+    remove.className = 'mailAction danger';
+    remove.title = 'Delete archived conversation';
+    remove.setAttribute('aria-label', remove.title);
+    actions.append(action, remove);
+  } else {
+    const pin = pinIconButton(aPins.has(row.id), 'conversation', () => {
+      toggleChatPin(row.id);
+      notice(aPins.has(row.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
+    });
+    actions.append(action, pin);
+    if (showComplete && row.status === 'Needs input') {
+      const done = button('✓', () => completeMailboxChat(row));
+      done.className = 'mailAction markCompleteBtn';
+      done.title = 'Mark conversation as complete';
+      done.setAttribute('aria-label', done.title);
+      actions.append(done);
+    }
+  }
+  actions.append(conversationMenuButton(row, item, main));
+  return actions;
+}
 function renderMailbox(folder) {
   layoutSidebar();
   const list = byId('mailRows');
-  if (list.hidden) return;
+  if (list.hidden) {
+    renderSidebarMatches();
+    return;
+  }
   const isDraft = folder === 'Drafts';
   const query = eSidebarQuery.value.trim().toLowerCase();
   const terms = query ? query.split(/\s+/) : [];
@@ -3400,43 +3467,7 @@ function renderMailbox(folder) {
       eMainTarget.replaceChildren(element('strong', sender), element('b', subject), eStatus);
     }
     item.append(avatar, main, time);
-    if (!isDraft) {
-      const action = button(isArchive ? '↩' : '🗄', async () => {
-        await api(isArchive ? 'unarchive' : 'archive', { id: row.id });
-        await index();
-      });
-      action.className = 'mailAction';
-      action.title = isArchive ? 'Restore to Inbox' : 'Archive conversation';
-      if (isArchive && oState.hiddenProjects.includes(row.project)) {
-        action.disabled = true;
-        action.title = 'Start a new conversation in this project before restoring';
-      }
-      action.setAttribute('aria-label', action.title);
-      const actions = element('div');
-      actions.className = 'mailActions';
-      if (isArchive) {
-        const remove = button('🗑', () => confirmDeleteConversation(row));
-        remove.className = 'mailAction danger';
-        remove.title = 'Delete archived conversation';
-        remove.setAttribute('aria-label', remove.title);
-        actions.append(action, remove);
-      } else {
-        const pin = pinIconButton(aPins.has(row.id), 'conversation', () => {
-          toggleChatPin(row.id);
-          notice(aPins.has(row.id) ? 'Conversation pinned.' : 'Conversation unpinned.');
-        });
-        actions.append(action, pin);
-        if (isPinned && row.status === 'Needs input') {
-          const done = button('✓', () => completeMailboxChat(row));
-          done.className = 'mailAction markCompleteBtn';
-          done.title = 'Mark conversation as complete';
-          done.setAttribute('aria-label', done.title);
-          actions.append(done);
-        }
-      }
-      actions.append(conversationMenuButton(row, item, main));
-      item.append(actions);
-    }
+    if (!isDraft) item.append(mailboxConversationActions(row, item, main, isPinned));
     return item;
   }));
   if (!rows.length) {
@@ -3448,6 +3479,7 @@ function renderMailbox(folder) {
 }
 for (const tab of byId('mailFolders').children) tab.onclick = () => {
   const changed = mailboxFolder !== tab.textContent;
+  if (changed) closeConversationMenu();
   clearCleanupPreview();
   mailbox(tab.textContent);
   if (!changed) queueSearch();
@@ -3941,6 +3973,30 @@ function highlightTextNode(eTarget, sText, aTerms) {
   }
   if (iLast < sText.length) eTarget.append(document.createTextNode(sText.slice(iLast)));
 }
+function searchResultCopyControl(match) {
+  const controls = element('div');
+  controls.className = 'searchCardActions';
+  const status = element('span');
+  status.setAttribute('role', 'status');
+  const copy = button('Copy ID', async () => {
+    if (await copyConversationId(match.id)) {
+      manualCopy.hidden = true;
+      status.textContent = 'ID copied.';
+    } else {
+      status.textContent = 'Copy this ID:';
+      manualCopy.hidden = false;
+      manualCopy.focus();
+      manualCopy.select();
+    }
+  });
+  const manualCopy = input('text', match.id);
+  manualCopy.hidden = true;
+  manualCopy.readOnly = true;
+  manualCopy.setAttribute('aria-label', 'Conversation ID');
+  copy.setAttribute('aria-label', `Copy ID: ${triggerSourceTitle(match)}`);
+  controls.append(copy, status, manualCopy);
+  return controls;
+}
 function buildConversationSearchContent() {
   const eQuery = input('search', '');
   eQuery.placeholder = 'Search keywords across prompts and responses…';
@@ -4077,7 +4133,10 @@ function buildConversationSearchContent() {
           aParts.push(eSnip);
         }
         eRow.append(...aParts);
-        return eRow;
+        const card = element('div');
+        card.className = 'searchCard';
+        card.append(eRow, searchResultCopyControl(oMatch));
+        return card;
       }));
     } catch (oError) {
       if (iReq === iSearchReq) {
@@ -4755,7 +4814,8 @@ async function renderSettings() {
   awakeSelect.setAttribute('aria-label', 'Keep computer awake');
   awakeSelect.disabled = oState.awakeSupported === false;
   for (const [sValue, sLabel] of [['normal', 'Sleep normally (default)'],
-    ['active', 'Stay awake while a conversation is active'], ['open', 'Stay awake while the workbench is open']])
+    ['active', 'Stay awake while a conversation is active'], ['scheduled', 'Stay awake for scheduled prompts'],
+    ['open', 'Stay awake while the workbench is open']])
     awakeSelect.add(new Option(sLabel, sValue));
   awakeSelect.value = oState.awakeMode ?? 'normal';
   awakeSelect.onchange = async () => {
@@ -4764,7 +4824,7 @@ async function renderSettings() {
     try {
       await api('awake-mode', { mode: sNext });
       oState.awakeMode = sNext;
-      notice(sNext === 'normal' ? 'Sleep settings restored.' : 'Computer will stay awake as configured.');
+      notice(sNext === 'normal' ? 'Sleep settings restored.' : 'Keep-awake mode saved.');
     } catch (oError) {
       awakeSelect.value = oState.awakeMode ?? 'normal';
       showError(oError.message);
@@ -4773,7 +4833,7 @@ async function renderSettings() {
     }
   };
   const ePower = section('Power',
-    element('p', 'Control when ThinLoop keeps the computer from going to sleep. Displays can still turn off; manual sleep always works.'),
+    element('p', 'Keep-awake modes only work while plugged in, not on battery. The screen can turn off normally. For scheduled prompts, leave ThinLoop running; it keeps the computer awake while a prompt is waiting or running. Windows still controls manual sleep and lid-close behavior.'),
     field('Keep computer awake', awakeSelect));
   const eNotifications = section('Notifications',
     element('p', 'Status toasts appear in the bottom-right corner when a conversation completes, asks a question, errors, or starts from a schedule. Enable Windows notifications to send the same alerts to Windows Action Center.'),

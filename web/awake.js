@@ -1,18 +1,55 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 
-export const AWAKE_MODES = ['normal', 'active', 'open'];
+export const AWAKE_MODES = ['normal', 'active', 'scheduled', 'open'];
 export const awakeSupported = () => process.platform === 'win32';
 
-// ES_CONTINUOUS | ES_SYSTEM_REQUIRED: stops the system from idling into sleep while the
-// calling thread lives, without requesting ES_DISPLAY_REQUIRED. The hidden helper waits for
-// stdin to close so it also releases its request if the parent process exits unexpectedly.
-const AWAKE_SCRIPT = [
-  "$ErrorActionPreference = 'Stop'",
-  "Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class ThinLoopPower { [DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint state); }'",
-  "if ([ThinLoopPower]::SetThreadExecutionState(2147483649) -eq 0) { throw 'SetThreadExecutionState failed' }",
-  '[void][Console]::In.ReadLine()'
-].join('; ');
+// Keep this loop on one thread: SetThreadExecutionState applies to the calling thread.
+// Poll the power source even while a request is held, and treat unknown power as unplugged.
+// The parent owns the input pipe, so EOF releases the request even after an unexpected exit.
+const AWAKE_SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+
+public static class ThinLoopPower {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PowerStatus {
+        public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag;
+        public uint BatteryLifeTime, BatteryFullLifeTime;
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetSystemPowerStatus(out PowerStatus status);
+    [DllImport("kernel32.dll")]
+    private static extern uint SetThreadExecutionState(uint flags);
+    private const uint Continuous = 0x80000000;
+    private const uint SystemRequired = 0x00000001;
+
+    public static void Run() {
+        Task parentClosed = Task.Run(() => { Console.In.ReadLine(); });
+        bool holding = false;
+        try {
+            while (!parentClosed.IsCompleted) {
+                PowerStatus status;
+                bool pluggedIn = GetSystemPowerStatus(out status) && status.ACLineStatus == 1;
+                if (pluggedIn != holding) {
+                    if (SetThreadExecutionState(Continuous | (pluggedIn ? SystemRequired : 0u)) == 0)
+                        throw new InvalidOperationException("SetThreadExecutionState failed");
+                    holding = pluggedIn;
+                }
+                if (parentClosed.Wait(2000)) break;
+            }
+        } finally {
+            if (holding) SetThreadExecutionState(Continuous);
+        }
+    }
+}
+'@
+[ThinLoopPower]::Run()
+`;
 
 function defaultSpawnAwake(sScript) {
   const sExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');

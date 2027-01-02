@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,9 +9,11 @@ import { AWAKE_MODES, awakeController, awakeSupported } from '../web/awake.js';
 
 function fakeAwakeController() {
   const aCalls = [];
-  return { calls: aCalls, ...awakeController({
-    spawnAwake: () => {
+  const scripts = [];
+  return { calls: aCalls, scripts, ...awakeController({
+    spawnAwake: script => {
       aCalls.push('spawn');
+      scripts.push(script);
       const oFake = { on: () => {}, kill: () => aCalls.push('kill'), unref: () => {} };
       return oFake;
     }
@@ -48,25 +49,16 @@ test('awake controller clears a dead helper so the next request can spawn one', 
   assert.equal(oAwake.isAwake(), true);
 });
 
-test('keep-awake requests system idle prevention only, and ignores exits from an old helper', () => {
-  const children = [];
-  const awake = awakeController({ spawnAwake: script => {
-    assert.match(script, /SetThreadExecutionState\(2147483649\)/); // ES_CONTINUOUS | ES_SYSTEM_REQUIRED
-    const child = new EventEmitter();
-    child.kill = () => {};
-    children.push(child);
-    return child;
-  } });
+test('Windows awake helper requests system idle prevention only while plugged in', () => {
+  const awake = fakeAwakeController();
   awake.setAwake(true);
-  awake.setAwake(false);
-  awake.setAwake(true);
-  children[0].emit('exit');
-  assert.equal(awake.isAwake(), true);
-  children[1].emit('exit');
-  assert.equal(awake.isAwake(), false);
+  assert.match(awake.scripts[0], /GetSystemPowerStatus\(out status\) && status\.ACLineStatus == 1/);
+  assert.match(awake.scripts[0], /Continuous \| \(pluggedIn \? SystemRequired : 0u\)/);
+  assert.match(awake.scripts[0], /SystemRequired = 0x00000001/);
+  assert.match(awake.scripts[0], /finally \{\s*if \(holding\) SetThreadExecutionState\(Continuous\);/);
 });
 
-test('awake mode setting persists, validates, and drives keep-awake with conversation activity', async t => {
+test('awake mode setting persists, validates, and drives keep-awake with conversation activity and schedules', { timeout: 12_000 }, async t => {
   const sTemp = await mkdtemp(path.join(os.tmpdir(), 'thinloop-awake-'));
   t.after(() => rm(sTemp, { recursive: true, force: true, maxRetries: 5 }));
   const sHome = path.join(sTemp, 'home');
@@ -132,11 +124,38 @@ test('awake mode setting persists, validates, and drives keep-awake with convers
   await call('awake-mode', { mode: 'normal' });
   assert.equal(oAwake.isAwake(), false);
 
-  // The choice persists in config.json.
-  await call('awake-mode', { mode: 'active' });
+  // Scheduled mode ignores manual turns and unscheduled drafts.
+  assert.equal((await call('awake-mode', { mode: 'scheduled' })).awakeMode, 'scheduled');
+  const manualStream = prepareTurn();
+  await call('send', { id, task: 'manual turn' });
+  await manualStream;
+  assert.equal(oAwake.isAwake(), false);
+  finish();
+  await untilIdle(call, id);
+  await call('draft', { task: 'not scheduled' });
+  assert.equal(oAwake.isAwake(), false);
+
+  // A pending schedule acquires the request, and cancellation releases it.
+  const pendingDraft = await call('draft', { task: 'cancel me', runAt: Date.now() + 60_000 });
+  assert.equal(oAwake.isAwake(), true);
+  await call('discard-draft', { key: pendingDraft.key });
+  assert.equal(oAwake.isAwake(), false);
+
+  // Keep the same helper from scheduling through execution, then release it.
+  const scheduledStream = prepareTurn();
+  const callCount = oAwake.calls.length;
+  await call('draft', { id, task: 'scheduled turn', runAt: Date.now() + 150 });
+  assert.equal(oAwake.isAwake(), true);
+  await scheduledStream;
+  assert.equal(oAwake.isAwake(), true);
+  assert.deepEqual(oAwake.calls.slice(callCount), ['spawn']);
+  finish();
+  await untilIdle(call, id);
+  assert.deepEqual(oAwake.calls.slice(callCount), ['spawn', 'kill']);
+
   const oConfig = JSON.parse(await readFile(path.join(sHome, 'config.json'), 'utf8'));
-  assert.equal(oConfig.awakeMode, 'active');
-  assert.deepEqual(AWAKE_MODES, ['normal', 'active', 'open']);
+  assert.equal(oConfig.awakeMode, 'scheduled');
+  assert.deepEqual(AWAKE_MODES, ['normal', 'active', 'scheduled', 'open']);
 });
 
 async function untilIdle(call, id) {

@@ -1,6 +1,6 @@
 {
   "name": "@wyattdave/thinloop",
-  "version": "0.12.11",
+  "version": "0.13.0",
   "publishConfig": {
     "access": "public"
   },
@@ -23,9 +23,7 @@
   ],
   "scripts": {
     "start": "node cli.js",
-    "test": "node --test",
-    "release:test": "node scripts/release.js test",
-    "release:stable": "node scripts/release.js stable"
+    "test": "node --test"
   },
   "engines": {
     "node": ">=24"

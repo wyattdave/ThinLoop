@@ -16,14 +16,16 @@ function metric(value) { return Number.isFinite(value) && value >= 0 ? value : n
 function identifier(value) { return typeof value === 'string' && value ? value : null; }
 
 async function sessionMetrics(directory, conversation) {
-  const { workspace: project } = await sessionInfo(directory);
+  const { workspace: project, harnessVersion, harness } = await sessionInfo(directory);
+  // A native ThinLoop conversation reports its version; imports report the origin harness.
+  const origin = harnessVersion ? 'ThinLoop ' + harnessVersion : harness;
   const turns = (await readRows(path.join(directory, 'turns.jsonl'))).filter(turn => Number.isFinite(turn.finishedAt));
   const rows = new Map();
   function group(provider, model) {
     provider = identifier(provider);
     model = identifier(model);
     const key = JSON.stringify([provider, model]);
-    if (!rows.has(key)) rows.set(key, { conversation, project, provider, model, turns: 0,
+    if (!rows.has(key)) rows.set(key, { conversation, project, harness: identifier(origin), provider, model, turns: 0,
       inputTokens: null, outputTokens: null, cachedInputTokens: null, elapsedMs: null, created: 0, edited: 0, deleted: 0 });
     return rows.get(key);
   }

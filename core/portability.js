@@ -146,6 +146,8 @@ export async function exportConversationsBundle(sHome = harnessHome, { ids = nul
         workspace: oInfo.workspace,
         started: oInfo.started,
         updated: oInfo.updated,
+        harnessVersion: oInfo.harnessVersion ?? null,
+        harness: oInfo.harness ?? null,
         selection: oInfo.selection ?? null,
         archived: oArchived.has(sId),
         babysit: Boolean(oBabysit[sId]),
@@ -243,6 +245,8 @@ async function writeImportedSession(sHome, oRecord, { targetProject = '', projec
   }
 
   const oMeta = { workspace: sWorkspace, started: iStarted };
+  if (typeof oRecord.harnessVersion === 'string' && oRecord.harnessVersion) oMeta.harnessVersion = oRecord.harnessVersion;
+  if (typeof oRecord.harness === 'string' && oRecord.harness) oMeta.harness = oRecord.harness;
   if (oRecord.selection && typeof oRecord.selection === 'object') oMeta.selection = oRecord.selection;
   await writeFile(path.join(sDir, 'workspace.json'), JSON.stringify(oMeta), 'utf8');
   await writeFile(path.join(sDir, 'transcript.json'), JSON.stringify(aFinalMessages, null, 2), 'utf8');
@@ -1252,6 +1256,7 @@ export async function importExternalSessions(sHome = harnessHome, aKeys, { targe
         id: randomUUID(),
         workspace: oParsed.workspace,
         started: oParsed.started,
+        harness: oParsed.sourceLabel,
         selection: oParsed.selection,
         title: oParsed.title,
         messages: oParsed.messages,
